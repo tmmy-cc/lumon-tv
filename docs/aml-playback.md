@@ -97,3 +97,11 @@ The first version switched `dv_enable` off straight after the browser was stoppe
 4. `dv_policy` 1, `enable_hdr10plus` 1, `dv_enable` 0, then the `dv_debug` commands `enable_fel 0`, `enable_mel 0`, `force_unmap`.
 
 lumen follows it: stop ends the player first and only then writes the restore request; the supervisor waits for the status properties (`drm-set.py --wait`) before it stops the browser, then applies step 4; the decoder gives `tsync` back when it closes.
+
+## Seeking
+
+`POST /api/seek {"positionMs": n}` continues from a position; the UI sends it for Left (-10 s), Right (+30 s, also with the overlay hidden) and the skip buttons. A seek ends the current segment of the session: the demuxer is opened again and positioned on the last keyframe at or before the target (`HevcDemuxer::seek` reads from six seconds earlier and keeps the access units since the latest keyframe, because the container seek lands on the first frame after a timestamp), the decoder is reset with `codec_reset` as Kodi's reset does (codec and video queue stay open), and the display loop decodes but drops the frames of that keyframe's group before the target. `blackout_policy` is 0 for the session so the last frame stays on screen meanwhile. The position in the status changes at once.
+
+matroska-demuxer 0.8.1 fails to seek in files whose cues carry `CueRelativePosition` (mkvmerge output); `third_party/matroska-demuxer` is the crate with a one-line fix, see its PATCHES.md.
+
+Measured on the box (profile 7 file, Dolby Vision, 2160p24): a jump to 1:00, to 0:10 and to 1:55 landed at 60.9 s, 10.8 s and 118.7 s (the keyframe before the target); the new position is prepared in 64-104 ms and the first frame of the new segment shows 22-237 ms later; the HDMI and Dolby Vision state did not change during the jumps. A short black flash and the overlay vanishing for a moment were still seen on the TV; with `blackout_policy` 0 and the decoder reset the flash is shorter than with a decoder close and reopen.
