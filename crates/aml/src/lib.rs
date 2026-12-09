@@ -14,7 +14,7 @@ mod source;
 mod video;
 
 pub use demux::{parse_hdr10_sei, AccessUnit, Hdr10, HevcDemuxer, Transfer, VideoInfo};
-pub use player::{Player, State, Status};
+pub use player::{ModeRequest, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
 pub use video::{Frame, VideoOutput};
 

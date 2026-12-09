@@ -19,6 +19,8 @@ const END_GRACE: Duration = Duration::from_millis(1500);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Loading,
+    /// The file needs another display mode; the owner of the display was asked to switch.
+    Switching,
     Playing,
     Paused,
     Ended,
@@ -29,6 +31,7 @@ impl State {
     pub fn name(self) -> &'static str {
         match self {
             State::Loading => "loading",
+            State::Switching => "switching",
             State::Playing => "playing",
             State::Paused => "paused",
             State::Ended => "ended",
@@ -55,6 +58,9 @@ pub struct Status {
     pub wanted_mode: Option<String>,
 }
 
+/// Asks the owner of the display for a mode.
+pub type ModeRequest = Box<dyn Fn(&str) + Send + Sync>;
+
 struct Shared {
     status: Mutex<Status>,
     stop: AtomicBool,
@@ -68,7 +74,9 @@ pub struct Player {
 
 impl Player {
     /// Starts a session and returns at once; the status starts as `Loading`.
-    pub fn start(source: Source) -> Player {
+    /// `on_mode` is called with the display mode a file needs when the display is in another one; the
+    /// session then ends in the `Switching` state and is started again once the mode has changed.
+    pub fn start(source: Source, on_mode: Option<ModeRequest>) -> Player {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
                 state: State::Loading,
@@ -89,7 +97,7 @@ impl Player {
         });
         let session = shared.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(message) = run(&session, source) {
+            if let Err(message) = run(&session, source, on_mode) {
                 let mut status = session.status.lock().unwrap();
                 status.state = State::Error;
                 status.message = Some(message);
@@ -163,7 +171,7 @@ fn set_state(shared: &Shared, state: State) {
     shared.status.lock().unwrap().state = state;
 }
 
-fn run(shared: &Shared, source: Source) -> Result<()> {
+fn run(shared: &Shared, source: Source, on_mode: Option<ModeRequest>) -> Result<()> {
     let (mut demuxer, info) = HevcDemuxer::open(source.open()?)?;
     let first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
     let origin_pts = first.pts_us;
@@ -189,6 +197,15 @@ fn run(shared: &Shared, source: Source) -> Result<()> {
     let advertised = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/disp_cap").unwrap_or_default();
     shared.status.lock().unwrap().wanted_mode = pick_mode(info.width, info.height, info.fps_num, info.fps_den, &advertised);
     let mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default().trim().to_string();
+    // the lock is released before the state changes below, which take it again
+    let wanted = shared.status.lock().unwrap().wanted_mode.clone();
+    if let (Some(request), Some(wanted)) = (&on_mode, wanted) {
+        if wanted != mode {
+            request(&wanted);
+            set_state(shared, State::Switching);
+            return Ok(());
+        }
+    }
     let (width, height) = display_size(&mode);
     write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
 
@@ -197,8 +214,9 @@ fn run(shared: &Shared, source: Source) -> Result<()> {
 
     let eof = AtomicBool::new(false);
     let display_done = AtomicBool::new(false);
+    let writer_done = AtomicBool::new(false);
     let writer_error: Mutex<Option<String>> = Mutex::new(None);
-    let (eof, display_done, writer_error) = (&eof, &display_done, &writer_error);
+    let (eof, display_done, writer_done, writer_error) = (&eof, &display_done, &writer_done, &writer_error);
 
     let mut outcome = Ok(());
     std::thread::scope(|scope| {
@@ -237,10 +255,21 @@ fn run(shared: &Shared, source: Source) -> Result<()> {
             while !display_done.load(Ordering::Relaxed) && !shared.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(20));
             }
+            writer_done.store(true, Ordering::Relaxed);
         });
 
         outcome = display_loop(shared, &output, eof, writer_error);
         display_done.store(true, Ordering::Relaxed);
+        // a writer blocked on a full decoder only continues when frames leave the queue: keep it
+        // moving until the writer is done
+        while !writer_done.load(Ordering::Relaxed) {
+            match output.dequeue() {
+                Ok(Some(frame)) => {
+                    let _ = output.queue(frame.index, false);
+                }
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
     });
 
     write_sysfs("/sys/class/video/disable_video", "1");
