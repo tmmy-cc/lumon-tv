@@ -1,0 +1,185 @@
+use crate::{Client, Item, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// The local copy of the Jellyfin library, kept in step by [`Library::sync`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Library {
+    items: HashMap<String, Item>,
+    last_sync: Option<String>,
+}
+
+/// What one sync changed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Delta {
+    pub upserted: usize,
+    pub removed: Vec<String>,
+}
+
+impl Library {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Item> {
+        self.items.get(id)
+    }
+
+    pub fn from_items(items: Vec<Item>) -> Library {
+        Library { items: items.into_iter().map(|i| (i.id.clone(), i)).collect(), last_sync: None }
+    }
+
+    /// Items of one kind (`"movie"` or `"series"`), most recently added first, at most `limit`.
+    pub fn recent(&self, kind: &str, limit: usize) -> Vec<Item> {
+        let mut items: Vec<&Item> = self.items.values().filter(|i| i.kind == kind).collect();
+        items.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.title.cmp(&b.title)));
+        items.into_iter().take(limit).cloned().collect()
+    }
+
+    /// Fetches what changed since the last sync and drops what is gone from the server.
+    pub fn sync(&mut self, client: &Client) -> Result<Delta> {
+        let changed = client.items_since(self.last_sync.as_deref())?;
+        let ids = client.all_ids()?;
+
+        let removed: Vec<String> = self.items.keys().filter(|id| !ids.contains(*id)).cloned().collect();
+        for id in &removed {
+            self.items.remove(id);
+        }
+
+        let newest = changed.iter().filter_map(|item| item.saved.clone()).max();
+        let upserted = changed.len();
+        for item in changed {
+            self.items.insert(item.id.clone(), item);
+        }
+        if newest.is_some() {
+            self.last_sync = newest;
+        }
+        Ok(Delta { upserted, removed })
+    }
+
+    pub fn load(path: &Path) -> Library {
+        std::fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    /// Answers `count` requests. The first route whose pattern occurs in the request line wins; each
+    /// route holds a queue of bodies, one per matching request. Returns the base URL and the request lines.
+    fn mock(count: usize, mut routes: Vec<(&'static str, Vec<String>)>) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = request.lines().next().unwrap_or("").to_string();
+                let body = routes
+                    .iter_mut()
+                    .find(|route| line.contains(route.0) && !route.1.is_empty())
+                    .map(|route| route.1.remove(0))
+                    .unwrap_or_else(|| panic!("unexpected request: {line}"));
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                seen.push(line);
+            }
+            seen
+        });
+        (base, handle)
+    }
+
+    fn api_item(id: &str, name: &str, saved: &str) -> String {
+        format!(r#"{{"Id":"{id}","Type":"Movie","Name":"{name}","DateLastSaved":"{saved}"}}"#)
+    }
+
+    fn page(items: &[String]) -> String {
+        format!(r#"{{"Items":[{}],"TotalRecordCount":{}}}"#, items.join(","), items.len())
+    }
+
+    #[test]
+    fn first_sync_loads_everything_and_the_second_asks_only_for_changes() {
+        let a = api_item("AAA", "Alpha", "2026-12-01T10:00:00.0000000Z");
+        let b = api_item("BBB", "Beta", "2026-12-02T10:00:00.0000000Z");
+        let c = api_item("CCC", "Gamma", "2026-12-03T10:00:00.0000000Z");
+        let c2 = api_item("CCC", "Gamma Extended", "2026-12-05T10:00:00.0000000Z");
+        let (base, server) = mock(
+            4,
+            vec![
+                ("MinDateLastSaved", vec![page(&[c2])]),
+                ("Limit=200", vec![page(&[a.clone(), b.clone(), c.clone()])]),
+                ("Limit=1000", vec![page(&[a.clone(), b, c.clone()]), page(&[a, c])]),
+            ],
+        );
+
+        let client = Client::new(&base, "token", "user");
+        let mut library = Library::default();
+
+        let first = library.sync(&client).unwrap();
+        assert_eq!(first, Delta { upserted: 3, removed: vec![] });
+        assert_eq!(library.len(), 3);
+
+        let second = library.sync(&client).unwrap();
+        assert_eq!(second, Delta { upserted: 1, removed: vec!["bbb".to_string()] });
+        assert_eq!(library.len(), 2);
+        assert_eq!(library.get("ccc").unwrap().title, "Gamma Extended");
+        assert!(library.get("bbb").is_none());
+
+        let seen = server.join().unwrap();
+        assert!(!seen[0].contains("MinDateLastSaved"), "the first sync fetches everything: {}", seen[0]);
+        assert!(seen[2].contains("MinDateLastSaved=2026-12-03"), "the second sync resumes at the newest change: {}", seen[2]);
+    }
+
+    #[test]
+    fn recent_lists_the_newest_first() {
+        let mut library = Library::default();
+        for (id, saved) in [("a", "2026-12-01"), ("b", "2026-12-03"), ("c", "2026-12-02")] {
+            let item: Item = serde_json::from_str::<crate::model::ApiItem>(&api_item(id, id, saved)).unwrap().into();
+            library.items.insert(item.id.clone(), item);
+        }
+        let ids: Vec<String> = library.recent("movie", 2).into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["b", "c"]);
+    }
+
+    #[test]
+    fn library_survives_a_save_and_load() {
+        let dir = std::env::temp_dir().join(format!("lumen-lib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.json");
+        let mut library = Library::default();
+        let item: Item = serde_json::from_str::<crate::model::ApiItem>(&api_item("a", "Alpha", "2026-12-01")).unwrap().into();
+        library.items.insert(item.id.clone(), item);
+        library.last_sync = Some("2026-12-01".to_string());
+        library.save(&path).unwrap();
+        let loaded = Library::load(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded.last_sync.as_deref(), Some("2026-12-01"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

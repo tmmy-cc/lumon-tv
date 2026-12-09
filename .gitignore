@@ -1,0 +1,7 @@
+target/
+build/
+ui/node_modules/
+ui/dist/
+# artwork of the user's library, fetched by tools/fetch-artwork.sh
+ui/public/art/
+/library.json
