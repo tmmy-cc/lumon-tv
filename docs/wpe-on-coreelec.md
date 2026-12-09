@@ -83,3 +83,9 @@ With `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` (Skia rasterising tiles on the Mali GP
 | backdrop fade 300 ms instead of 600 ms | 53.8 | 50% | 9% |
 
 The backdrop crossfade is the largest cost: the cost follows the number of frames in which two full-screen layers blend, not the image size (pre-scaled 1920x1080 images changed nothing) and not the overlap order (fading the new image over an opaque old one changed nothing). The hero logo's `drop-shadow` filter costs about 2.6 fps, which is rasterised again at every focus change. Without any backdrop fade the demo averages 55.4 fps.
+
+## Colour check over HDR video
+
+`POST /api/note` (body = text, empty clears it) makes the player screen show the text large in rainbow colours with a strip of pure sRGB swatches under it; `GET /api/player` returns it as `note`. With it, VPP settings can be changed live while the picture is judged on the TV (`tools/wpe/session.sh` with a background loop that writes `/sys/module/aml_media/parameters/*` and posts a note per step; busybox `wget` does not talk to the server, use `curl`).
+
+Result on the box with the HDR10 file at 2160p24: the overlay colours look right with the stock settings (`gamut_conv_enable=0`, `sdr_saturation_offset=20`, `hdr_policy=1`, `sdr_ref_mode=0`). Changing `gamut_conv_enable`, `sdr_saturation_offset` or `sdr_ref_mode` made no visible difference; `hdr_policy=2` did not change `hdmi_hdr_status` while the video played. The plane format `AB24` is DRM ABGR8888 (bytes R, G, B, A), which `fb2png.py` decodes by default.
