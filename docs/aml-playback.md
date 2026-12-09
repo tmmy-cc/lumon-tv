@@ -105,3 +105,23 @@ lumen follows it: stop ends the player first and only then writes the restore re
 matroska-demuxer 0.8.1 fails to seek in files whose cues carry `CueRelativePosition` (mkvmerge output); `third_party/matroska-demuxer` is the crate with a one-line fix, see its PATCHES.md.
 
 Measured on the box (profile 7 file, Dolby Vision, 2160p24): a jump to 1:00, to 0:10 and to 1:55 landed at 60.9 s, 10.8 s and 118.7 s (the keyframe before the target); the new position is prepared in 64-104 ms and the first frame of the new segment shows 22-237 ms later; the HDMI and Dolby Vision state did not change during the jumps. The TV showed a black flash and the overlay vanishing at each jump. The overlay vanishing comes from the HDMI transmitter: `/sys/class/amhdmitx/amhdmitx0/hdr_mute_frame` (20 by default) mutes the whole output, overlay included, for that many frames whenever the stream restarts. With it set to 0 the overlay stays on screen at a jump, and only the video is black for the restart (the decoder reset, 0.1-0.3 s). The player sets it to 0 once playback has run for 24 frames, so the mute still hides the change of the HDR signalling at the start, and puts it back before the decoder closes at the end. `blackout_policy` 0 and the decoder reset made the flash shorter than closing and reopening the decoder.
+
+### Profile 7 with an enhancement layer
+
+The lossless path (both layers, stream path) works for playback but does not survive a seek well: after the decoder is reset or reopened the picture came back black for seconds, and the decoder counted decode errors (14, 18) in the first second of a new segment. The same file played as its HDR10 base layer seeks perfectly (zero errors), and so does the converted file below.
+
+With the setting `convertDvTo81` (Settings > Video > Convert profile 7 to 8.1) the demuxer drops the enhancement layer (NAL unit type 63) and rewrites each RPU (type 62) to profile 8.1 with the `dolby_vision` crate (the library of dovi_tool, `ConversionMode::To81`); the stream then plays like any single-layer Dolby Vision file on the frame path (`DvMode::Rpu`, `dolbyVisionConverted` true in the status). `crates/aml/tests/p7_rpu.nal` is a real profile 7 RPU (376 bytes, 163 bytes after the conversion) used by the tests. Off keeps both layers. The setting is off by default.
+
+Measured on the box (profile 7 FEL file, converted): `hdmi_hdr_status` `DolbyVision-Std`, `dv_status` 3, `dv_video_on` 1, and jumps to 1:10, 0:40, 0:15, 0:50 and 0:15 again were seen as perfect on the projector, with the overlay staying on screen (`hdr_mute_frame` 0 while the decoder is reset, not reopened).
+
+## Settings
+
+`GET /api/settings` and `POST /api/settings` (a JSON object with the keys to change) read and change the settings, which are kept in the file named by `LUMEN_SETTINGS` (`settings.json` in the browser's storage on the box). `GET /api/display` reports what the display supports, read from `hdr_cap` and `dv_cap` of the HDMI transmitter.
+
+| key | default | meaning |
+|---|---|---|
+| `dolbyVision` | on | output Dolby Vision; off plays the HDR10 base layer |
+| `convertDvTo81` | off | play profile 7 files as profile 8.1 |
+| `hdr10Plus` | on | output HDR10+ when the display supports it (the supervisor sets `enable_hdr10plus` from the fourth line of the mode request) |
+
+The UI shows them under Settings (Enter on the Settings tab) > Video; a mode the display does not support is shown locked, and a line lists what it does support.
