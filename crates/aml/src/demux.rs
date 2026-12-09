@@ -52,6 +52,27 @@ pub struct Hdr10 {
     pub min_luminance: Option<f64>,
 }
 
+/// An audio track of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioInfo {
+    /// The track number, for `select_audio`.
+    pub track: u64,
+    /// The Matroska codec id, for example `A_AC3`, `A_EAC3`, `A_DTS`, `A_TRUEHD`.
+    pub codec: String,
+    pub channels: u32,
+    pub sample_rate: u32,
+    pub language: Option<String>,
+    /// The file marks the track as the default one.
+    pub default: bool,
+}
+
+/// One packet of the selected audio track: a frame of the codec as stored in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPacket {
+    pub pts_us: u64,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoInfo {
     pub width: u32,
@@ -60,6 +81,7 @@ pub struct VideoInfo {
     pub fps_den: u32,
     pub duration_us: u64,
     pub transfer: Transfer,
+    pub audio: Vec<AudioInfo>,
 }
 
 #[derive(Debug)]
@@ -82,6 +104,8 @@ pub struct HevcDemuxer<R: Read + Seek> {
     frame: Frame,
     dv: DvHandling,
     duration_us: u64,
+    audio_track: Option<u64>,
+    audio_out: VecDeque<AudioPacket>,
     /// Access units read ahead by `seek`, handed out before the file is read again.
     pending: VecDeque<AccessUnit>,
 }
@@ -115,6 +139,20 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             _ => Transfer::Sdr,
         };
 
+        let audio = mkv
+            .tracks()
+            .iter()
+            .filter(|t| t.track_type() == TrackType::Audio)
+            .map(|t| AudioInfo {
+                track: t.track_number().get(),
+                codec: t.codec_id().to_string(),
+                channels: t.audio().map(|a| a.channels().get() as u32).unwrap_or(0),
+                sample_rate: t.audio().map(|a| a.sampling_frequency() as u32).unwrap_or(0),
+                language: t.language().map(str::to_string),
+                default: t.flag_default(),
+            })
+            .collect();
+
         let info = VideoInfo {
             width: video.pixel_width().get() as u32,
             height: video.pixel_height().get() as u32,
@@ -122,9 +160,10 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             fps_den,
             duration_us,
             transfer,
+            audio,
         };
         let number = track.track_number().get();
-        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, pending: VecDeque::new() }, info))
+        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, audio_out: VecDeque::new(), pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -138,6 +177,7 @@ impl<R: Read + Seek> HevcDemuxer<R> {
         // a longer keyframe distance than this is not buffered; the first keyframe after the target is used
         const MAX_BUFFERED: usize = 480;
         self.pending.clear();
+        self.audio_out.clear();
         // a target at or past the end plays the last second
         let target_us = if self.duration_us > 0 { target_us.min(self.duration_us.saturating_sub(1_000_000)) } else { target_us };
         let from_ns = target_us.saturating_sub(LEAD_US) * 1000;
@@ -166,7 +206,24 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             // delta frames without a keyframe before them cannot be decoded and are skipped
         }
         self.pending = queue;
-        Ok(self.pending.front().map(|au| au.pts_us))
+        let start = self.pending.front().map(|au| au.pts_us);
+        // audio read while looking for the keyframe that is older than the start is not needed
+        if let Some(start) = start {
+            self.audio_out.retain(|packet| packet.pts_us + 100_000 >= start);
+        }
+        Ok(start)
+    }
+
+    /// Chooses the audio track whose packets `take_audio` returns, `None` for no audio.
+    pub fn select_audio(&mut self, track: Option<u64>) {
+        self.audio_track = track;
+        self.audio_out.clear();
+    }
+
+    /// The packets of the selected audio track read so far, in file order. They are collected while the
+    /// video is read, so a caller takes them after each access unit.
+    pub fn take_audio(&mut self) -> Vec<AudioPacket> {
+        self.audio_out.drain(..).collect()
     }
 
     /// The next access unit in decode order, `None` at the end of the file.
@@ -183,6 +240,10 @@ impl<R: Read + Seek> HevcDemuxer<R> {
                 return Ok(None);
             }
             if self.frame.track != self.track {
+                if Some(self.frame.track) == self.audio_track {
+                    let pts_us = self.frame.timestamp * self.scale_ns / 1000;
+                    self.audio_out.push_back(AudioPacket { pts_us, data: self.frame.data.clone() });
+                }
                 continue;
             }
             let pts_us = self.frame.timestamp * self.scale_ns / 1000;
@@ -496,6 +557,67 @@ mod tests {
         let broken = [0, 0, 0, 5, 62 << 1, 1, 1, 2, 3];
         let (out, _, _, _) = to_annex_b(&broken, 4, &[], DvHandling::ConvertTo81).unwrap();
         assert_eq!(nal_types(&out), [35]);
+    }
+
+    const AUDIO_FIXTURE: &[u8] = include_bytes!("../tests/hdr10-audio.mkv");
+
+    #[test]
+    fn the_audio_tracks_are_listed_with_their_codec_channels_and_language() {
+        let (_, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        assert_eq!(info.audio.len(), 2);
+        assert_eq!((info.audio[0].codec.as_str(), info.audio[0].channels, info.audio[0].sample_rate), ("A_AC3", 6, 48000));
+        assert_eq!(info.audio[0].language.as_deref(), Some("eng"));
+        assert_eq!((info.audio[1].codec.as_str(), info.audio[1].language.as_deref()), ("A_EAC3", Some("deu")));
+        assert_ne!(info.audio[0].track, info.audio[1].track);
+        // a file without audio has none
+        let (_, plain) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        assert!(plain.audio.is_empty());
+    }
+
+    #[test]
+    fn the_packets_of_the_selected_track_come_with_the_video_in_order() {
+        let (mut d, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        d.select_audio(Some(info.audio[0].track));
+        let mut packets = Vec::new();
+        let mut video = 0;
+        while d.next_access_unit().unwrap().is_some() {
+            video += 1;
+            packets.extend(d.take_audio());
+        }
+        // the audio after the last picture is read by the call that finds the end of the file
+        packets.extend(d.take_audio());
+        assert_eq!(video, 48);
+        // two seconds of 1536-sample frames at 48 kHz
+        assert!(packets.len() >= 62 && packets.len() <= 64, "{}", packets.len());
+        assert!(packets.windows(2).all(|w| w[1].pts_us == w[0].pts_us + 32_000), "32 ms apart");
+        assert!(packets.iter().all(|p| crate::is_ac3(&p.data) && crate::pack_ac3(&p.data).is_some()));
+        // another track, or none
+        let (mut d, _) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        while d.next_access_unit().unwrap().is_some() {
+            assert!(d.take_audio().is_empty(), "no track selected");
+        }
+        let (mut d, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        d.select_audio(Some(info.audio[1].track));
+        let mut e = Vec::new();
+        while d.next_access_unit().unwrap().is_some() {
+            e.extend(d.take_audio());
+        }
+        assert!(e.iter().all(|p| crate::eac3_blocks(&p.data) == Some(6)));
+    }
+
+    #[test]
+    fn after_a_seek_the_audio_starts_with_the_video_keyframe() {
+        let (mut d, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        d.select_audio(Some(info.audio[0].track));
+        let start = d.seek(1_100_000).unwrap().expect("a start keyframe");
+        let mut packets = d.take_audio();
+        while d.next_access_unit().unwrap().is_some() {
+            packets.extend(d.take_audio());
+        }
+        packets.extend(d.take_audio());
+        assert!(!packets.is_empty());
+        assert!(packets.iter().all(|p| p.pts_us + 100_000 >= start), "nothing much older than the video start: {start} vs {}", packets[0].pts_us);
+        assert!(packets.last().unwrap().pts_us > 1_900_000, "and up to the end");
     }
 
     fn keyframe_times(demuxer: &mut HevcDemuxer<Cursor<Vec<u8>>>) -> Vec<u64> {
