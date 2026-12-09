@@ -45,6 +45,8 @@ pub struct App {
     pub default_mode: String,
     /// The item played last, for the page shown after the mode is restored.
     pub last_played: Arc<Mutex<String>>,
+    /// The Dolby Vision state the display owner was last asked for: empty, "rpu" or "layered".
+    pub dv_state: Arc<Mutex<String>>,
     /// A line of text the player screen shows large (POST /api/note), for on-screen tests.
     pub note: Arc<Mutex<String>>,
     /// Keys from game controllers, streamed to the page by /api/input.
@@ -170,6 +172,7 @@ async fn main() {
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
+        dv_state: Arc::new(Mutex::new(String::new())),
         note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
     };
@@ -206,6 +209,7 @@ pub(crate) mod tests {
             mode_request: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
+            dv_state: Arc::new(Mutex::new(String::new())),
             note: Arc::new(Mutex::new(String::new())),
             input: tokio::sync::broadcast::channel(64).0,
         }

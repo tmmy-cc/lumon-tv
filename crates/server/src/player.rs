@@ -31,6 +31,7 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
         })),
         "framesShown": s.frames_shown,
         "hdmiHdr": s.hdmi_hdr,
+        "dolbyVision": if s.dv == aml::DvMode::Off { Value::Null } else { Value::String(s.dv.name().to_string()) },
         "wantedMode": s.wanted_mode,
     })
 }
@@ -63,10 +64,11 @@ pub fn page_for(route: &str, id: &str) -> String {
     format!("index.html?video=1&state={}", url_encode(&state.to_string()))
 }
 
-/// Asks the display owner for a mode: the file holds the mode on the first line and the page to load on the second.
-pub fn write_mode_request(path: &std::path::Path, mode: &str, page: &str) {
+/// Asks the display owner for a mode: the file holds the mode on the first line, the page to load on the
+/// second and the Dolby Vision state ("", "rpu" or "layered") on the third.
+pub fn write_mode_request(path: &std::path::Path, mode: &str, page: &str, dv: &str) {
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, format!("{mode}\n{page}\n")).is_ok() {
+    if std::fs::write(&tmp, format!("{mode}\n{page}\n{dv}\n")).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
 }
@@ -78,6 +80,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let source = resolve_source(&app, &request.id).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let player = app.player.clone();
     let mode_request = app.mode_request.clone();
+    let dv_state = app.dv_state.clone();
     let id = request.id.clone();
     *app.last_played.lock().unwrap() = request.id.clone();
     // stopping a running session joins its threads, which can take a moment
@@ -86,9 +89,15 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         if let Some(mut old) = slot.take() {
             old.stop();
         }
-        let on_mode: Option<aml::ModeRequest> = mode_request.map(|path| {
+        let on_mode = mode_request.map(|path| {
             let page = page_for("player", &id);
-            Box::new(move |mode: &str| write_mode_request(&path, mode, &page)) as aml::ModeRequest
+            let state = dv_state.clone();
+            let current_dv = dv_state.lock().unwrap().clone();
+            let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
+                *state.lock().unwrap() = dv.to_string();
+                write_mode_request(&path, mode, &page, dv);
+            });
+            aml::ModeControl { current_dv, request }
         });
         *slot = Some(aml::Player::start(source, on_mode));
         status_json(&slot)
@@ -100,14 +109,16 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
 
 pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
     let player = app.player.clone();
-    let (mode_request, default_mode) = (app.mode_request.clone(), app.default_mode.clone());
+    let (mode_request, default_mode, dv_state) = (app.mode_request.clone(), app.default_mode.clone(), app.dv_state.clone());
     let id = app.last_played.lock().unwrap().clone();
     tokio::task::spawn_blocking(move || {
         // the restore request goes first: ending the session can take a moment
         if let Some(path) = mode_request {
             let current = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
-            if !current.trim().is_empty() && current.trim() != default_mode {
-                write_mode_request(&path, &default_mode, &page_for("detail", &id));
+            let mut dv = dv_state.lock().unwrap();
+            if (!current.trim().is_empty() && current.trim() != default_mode) || !dv.is_empty() {
+                write_mode_request(&path, &default_mode, &page_for("detail", &id), "");
+                dv.clear();
             }
         }
         if let Some(mut old) = player.lock().unwrap().take() {
@@ -178,8 +189,8 @@ mod tests {
     #[test]
     fn a_mode_request_holds_the_mode_and_the_page_and_replaces_the_file_whole() {
         let path = std::env::temp_dir().join(format!("lumen-mode-{}", std::process::id()));
-        write_mode_request(&path, "2160p24hz", "index.html?x=1");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2160p24hz\nindex.html?x=1\n");
+        write_mode_request(&path, "2160p24hz", "index.html?x=1", "layered");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2160p24hz\nindex.html?x=1\nlayered\n");
         assert!(!path.with_extension("tmp").exists());
         let _ = std::fs::remove_file(path);
     }
