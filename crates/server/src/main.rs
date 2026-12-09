@@ -10,11 +10,14 @@
 //!   LUMEN_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
 //!   LUMEN_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
 //!   LUMEN_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
+//!   LUMEN_SETTINGS      JSON file the user's settings are kept in
 //!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 
+mod display;
 mod input;
 mod player;
 mod rows;
+mod settings;
 
 use axum::{
     extract::State,
@@ -47,6 +50,9 @@ pub struct App {
     pub last_played: Arc<Mutex<String>>,
     /// The Dolby Vision state the display owner was last asked for: empty, "rpu" or "layered".
     pub dv_state: Arc<Mutex<String>>,
+    /// The user's settings and the file they are kept in (LUMEN_SETTINGS).
+    pub settings: Arc<RwLock<settings::Settings>>,
+    pub settings_path: Option<PathBuf>,
     /// A line of text the player screen shows large (POST /api/note), for on-screen tests.
     pub note: Arc<Mutex<String>>,
     /// Keys from game controllers, streamed to the page by /api/input.
@@ -63,6 +69,8 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/stop", post(player::stop))
         .route("/api/player", get(player::status))
         .route("/api/note", post(player::note))
+        .route("/api/settings", get(settings::get).post(settings::post))
+        .route("/api/display", get(display::get))
         .route("/api/input", get(input_stream))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
@@ -174,6 +182,8 @@ async fn main() {
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
         dv_state: Arc::new(Mutex::new(String::new())),
+        settings: Arc::new(RwLock::new(env("LUMEN_SETTINGS").map(|p| settings::Settings::load(std::path::Path::new(&p))).unwrap_or_default())),
+        settings_path: env("LUMEN_SETTINGS").map(PathBuf::from),
         note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
     };
@@ -211,6 +221,8 @@ pub(crate) mod tests {
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
             dv_state: Arc::new(Mutex::new(String::new())),
+            settings: Arc::new(RwLock::new(settings::Settings::default())),
+            settings_path: None,
             note: Arc::new(Mutex::new(String::new())),
             input: tokio::sync::broadcast::channel(64).0,
         }
@@ -254,6 +266,21 @@ pub(crate) mod tests {
         let (status, json) = post_json(app, "/api/seek", r#"{"positionMs": 60000}"#).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn settings_are_read_and_changed_over_the_api_and_kept_in_the_file() {
+        let path = std::env::temp_dir().join(format!("lumen-api-settings-{}.json", std::process::id()));
+        let mut state = fixture_app(None);
+        state.settings_path = Some(path.clone());
+        let app = router(state, &std::env::temp_dir());
+        assert_eq!(get_json(app.clone(), "/api/settings").await["convertDvTo81"], false);
+        let (status, json) = post_json(app.clone(), "/api/settings", r#"{"convertDvTo81": true}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["convertDvTo81"], true);
+        assert_eq!(get_json(app, "/api/settings").await["convertDvTo81"], true);
+        assert!(settings::Settings::load(&path).convert_dv_to_81, "the file has the new value");
+        let _ = std::fs::remove_file(path);
     }
 
     #[tokio::test]
