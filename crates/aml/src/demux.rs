@@ -8,6 +8,7 @@
 
 use crate::Result;
 use matroska_demuxer::{Frame, MatroskaFile, TrackType};
+use std::collections::VecDeque;
 use std::io::{Read, Seek};
 
 const CODEC_ID_HEVC: &str = "V_MPEGH/ISO/HEVC";
@@ -68,6 +69,9 @@ pub struct HevcDemuxer<R: Read + Seek> {
     scale_ns: u64,
     frame: Frame,
     keep_dv: bool,
+    duration_us: u64,
+    /// Access units read ahead by `seek`, handed out before the file is read again.
+    pending: VecDeque<AccessUnit>,
 }
 
 impl<R: Read + Seek> HevcDemuxer<R> {
@@ -109,11 +113,60 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             transfer,
         };
         let number = track.track_number().get();
-        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), keep_dv }, info))
+        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), keep_dv, duration_us, pending: VecDeque::new() }, info))
+    }
+
+    /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
+    ///
+    /// The container seek lands on the first frame after a timestamp, which can be a delta frame, so the
+    /// file is read from a few seconds earlier and the access units since the latest keyframe are kept
+    /// until one passes the target. Returns the presentation time of that keyframe, or `None` when the
+    /// file ends before the target.
+    pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> {
+        const LEAD_US: u64 = 6_000_000;
+        // a longer keyframe distance than this is not buffered; the first keyframe after the target is used
+        const MAX_BUFFERED: usize = 480;
+        self.pending.clear();
+        // a target at or past the end plays the last second
+        let target_us = if self.duration_us > 0 { target_us.min(self.duration_us.saturating_sub(1_000_000)) } else { target_us };
+        let from_ns = target_us.saturating_sub(LEAD_US) * 1000;
+        self.mkv.seek(from_ns / self.scale_ns).map_err(|e| format!("seek failed: {e}"))?;
+        // the access units since the best start keyframe so far
+        let mut queue: VecDeque<AccessUnit> = VecDeque::new();
+        while let Some(au) = self.read_access_unit()? {
+            if au.keyframe {
+                let past = au.pts_us > target_us;
+                if !past {
+                    queue.clear();
+                }
+                queue.push_back(au);
+                if past {
+                    // a keyframe after the target ends the search: the queue starts at the best earlier one, or
+                    // at this keyframe when none was found
+                    break;
+                }
+            } else if !queue.is_empty() {
+                let past = au.pts_us > target_us;
+                queue.push_back(au);
+                if past || queue.len() > MAX_BUFFERED {
+                    break;
+                }
+            }
+            // delta frames without a keyframe before them cannot be decoded and are skipped
+        }
+        self.pending = queue;
+        Ok(self.pending.front().map(|au| au.pts_us))
     }
 
     /// The next access unit in decode order, `None` at the end of the file.
     pub fn next_access_unit(&mut self) -> Result<Option<AccessUnit>> {
+        if let Some(au) = self.pending.pop_front() {
+            return Ok(Some(au));
+        }
+        self.read_access_unit()
+    }
+
+    fn read_access_unit(&mut self) -> Result<Option<AccessUnit>> {
         loop {
             if !self.mkv.next_frame(&mut self.frame).map_err(|e| format!("read error: {e}"))? {
                 return Ok(None);
@@ -389,6 +442,44 @@ mod tests {
         assert!(!rpu && !el);
     }
 
+    fn keyframe_times(demuxer: &mut HevcDemuxer<Cursor<Vec<u8>>>) -> Vec<u64> {
+        let mut times = Vec::new();
+        while let Some(au) = demuxer.next_access_unit().unwrap() {
+            if au.keyframe {
+                times.push(au.pts_us);
+            }
+        }
+        times
+    }
+
+    #[test]
+    fn seek_starts_at_the_last_keyframe_at_or_before_the_target() {
+        let (mut all, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
+        let keyframes = keyframe_times(&mut all);
+        assert!(keyframes.len() >= 4, "{keyframes:?}");
+        let (mut d, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
+        let target = keyframes[2] + 100_000;
+        let start = d.seek(target).unwrap().expect("a start keyframe");
+        assert_eq!(start, keyframes[2], "target {target}, keyframes {keyframes:?}");
+        let first = d.next_access_unit().unwrap().unwrap();
+        assert!(first.keyframe && first.pts_us == keyframes[2]);
+        assert_eq!(&first.data[..7], &AUD);
+        // everything after the start is still delivered, in order, to the end of the file
+        let rest = keyframe_times(&mut d);
+        assert_eq!(rest, keyframes[3..].to_vec());
+    }
+
+    #[test]
+    fn seek_to_the_start_and_past_the_end() {
+        let (mut d, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
+        assert_eq!(d.seek(0).unwrap(), Some(0));
+        let (mut d, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
+        // past the end the last second plays: the start is the last keyframe before it
+        let start = d.seek(60_000_000).unwrap().expect("a start keyframe");
+        assert!(start > 0 && start < 2_200_000, "{start}");
+        assert!(d.next_access_unit().unwrap().is_some());
+    }
+
     #[test]
     fn frame_rates_snap_to_the_standard_ones() {
         assert_eq!(snap_fps(1_000_000_000, 41_708_333), (24000, 1001));
@@ -409,5 +500,25 @@ mod tests {
             }
         }
         types
+    }
+}
+
+#[cfg(test)]
+mod real_file {
+    use super::*;
+
+    /// Seeks in a real file: LUMEN_TEST_MKV=/path/to/file.mkv cargo test -p aml real_file -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn seek_in_a_real_file() {
+        let Some(path) = std::env::var_os("LUMEN_TEST_MKV") else { return };
+        let (mut d, info) = HevcDemuxer::open(std::fs::File::open(&path).unwrap(), false).unwrap();
+        println!("duration {} us, {}x{}", info.duration_us, info.width, info.height);
+        for target in [0u64, 10_000_000, 60_000_000, 90_000_000] {
+            let (mut d, _) = HevcDemuxer::open(std::fs::File::open(&path).unwrap(), false).unwrap();
+            let start = d.seek(target);
+            println!("seek {target}: {start:?}");
+        }
+        let _ = d.next_access_unit();
     }
 }
