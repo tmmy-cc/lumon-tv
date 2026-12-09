@@ -125,6 +125,17 @@ impl HevcDecoder {
         unsafe { self.lib.codec_resume(&mut *self.para) };
     }
 
+    /// Empties the decoder for a new start position, as Kodi's reset does: pause, `codec_reset`, then the
+    /// delay limit again. The codec and the video path stay open, so no black frame appears in between.
+    /// Frames taken from the video queue before the reset are gone and must not be queued back.
+    pub fn reset(&mut self) {
+        unsafe {
+            self.lib.codec_pause(&mut *self.para);
+            self.lib.codec_reset(&mut *self.para);
+            self.lib.codec_set_video_delay_limited_ms(&mut *self.para, 1000);
+        }
+    }
+
     pub fn pause(&mut self) {
         unsafe { self.lib.codec_pause(&mut *self.para) };
     }
