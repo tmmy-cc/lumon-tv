@@ -326,7 +326,7 @@ function Player({ s }: { s: State }) {
           })}
           <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
           <div className="badges">{(liveBadges ?? (item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"])).slice(0, 4).map((b) => <span className="badge" key={b}>{b}</span>)}<span className="badge">EN</span></div>
-          <div className={cx("bar", s.pzone === "scrub" && "f")} style={{ ["--p" as string]: s.pos, ["--c" as string]: Math.min(1, s.pos + 0.06) }}>
+          <div className={cx("bar", s.pzone === "scrub" && "f")} style={{ ["--p" as string]: s.pos, ["--c" as string]: Math.min(1, s.pos + 0.06), ["--tr" as string]: live?.state === "playing" ? "500ms" : "260ms" }}>
             <div className="cache" /><div className="fill" /><div className="nib" style={{ transform: `translate3d(${s.pos * 1700}px, 0, 0)` }} />
           </div>
           <div className="times" style={{ left: 110 }}>{hms(s.pos * total)}</div>
