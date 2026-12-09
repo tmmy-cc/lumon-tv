@@ -7,3 +7,4 @@ import "./styles.css";
 void loadRows().then(() => createRoot(document.getElementById("root")!).render(<App />));
 
 if (new URLSearchParams(location.search).get("telemetry")) reportFrameRate();
+

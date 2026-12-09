@@ -70,3 +70,16 @@ intervals posted to `/telemetry` every two seconds); memory is PSS from
 With `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` (Skia rasterising tiles on the Mali GPU) the frames that WPE exports are incomplete: whole 512x512 tiles are missing, and untouched areas hold uninitialised memory (coloured 16x16 blocks). On the transparent player screen the parts that do repaint (the time labels, the state label, the badges, "Ends at") show as black boxes while the rest of the scrim is transparent. One painting thread (`WEBKIT_SKIA_GPU_PAINTING_THREADS=1`), disabling damage propagation (`--features=-PropagateDamagingInformation,-UnifyDamagedRegions`) and a continuously animated full-screen layer did not change this.
 
 `tools/wpe/fb-dump.py` (on the box) and `tools/wpe/fb2png.py` (on the host) write the scanned-out buffer of the OSD plane as PNG, composited over gray, which is how the defect was found. With CPU rasterisation the buffer is complete at 1080p and at 2160p during playback. The cost is frame rate: the scripted demo averaged 45-46 fps with CPU rasterisation against 53 with GPU rasterisation.
+
+## Frame time per step
+
+`?demo=1&telemetry=1` tags the frames of each scripted key press (800 ms) and reports the mean and worst frame time per step; `tools/wpe/summarize.py` prints them next to the frame-rate summary. With CPU rasterisation the profile was (scripted demo, 45 s, 1080p60):
+
+| Change | mean fps | windows >= 55 fps | windows < 45 fps |
+|---|---|---|---|
+| start | 45.5 | 5% | 45% |
+| no backdrop (experiment) | 55.6 | 60% | 0% |
+| backdrop images as layers (`will-change: opacity`), detail dimming as an overlay instead of `filter: brightness` | 51.9 | 50% | 23% |
+| backdrop fade 300 ms instead of 600 ms | 53.8 | 50% | 9% |
+
+The backdrop crossfade is the largest cost: the cost follows the number of frames in which two full-screen layers blend, not the image size (pre-scaled 1920x1080 images changed nothing) and not the overlap order (fading the new image over an opaque old one changed nothing). The hero logo's `drop-shadow` filter costs about 2.6 fps, which is rasterised again at every focus change. Without any backdrop fade the demo averages 55.4 fps.

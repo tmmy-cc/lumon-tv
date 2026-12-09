@@ -308,7 +308,7 @@ function Player({ s }: { s: State }) {
   return (
     <div className="page player">
       {!params.get("video") && (
-        <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" style={{ filter: "brightness(0.9)" }} /></div>
+        <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" /><div className="dim" /></div>
       )}
       <div className={cx("osd", !s.osd && "hidden")}>
         <div className="scrim-top" style={{ height: 320 }} />
