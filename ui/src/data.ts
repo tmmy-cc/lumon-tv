@@ -151,3 +151,35 @@ export const api = {
   seek: (positionMs: number) => post("api/seek", { positionMs }),
   player: () => call("api/player"),
 };
+
+/** The user's settings (`/api/settings`) and what the display supports (`/api/display`). */
+export type SettingsData = { dolbyVision: boolean; convertDvTo81: boolean; hdr10Plus: boolean };
+export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean };
+
+export const defaultSettings: SettingsData = { dolbyVision: true, convertDvTo81: false, hdr10Plus: true };
+/** Without a server the page shows a display that supports the common modes. */
+export const defaultDisplay: DisplayData = { dolbyVision: true, hdr10: true, hdr10Plus: false, hlg: true };
+
+const getJson = async <T,>(path: string): Promise<T | null> => {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}${path}`);
+    return response.ok ? ((await response.json()) as T) : null;
+  } catch {
+    return null;
+  }
+};
+
+export const settingsApi = {
+  get: () => getJson<SettingsData>("api/settings"),
+  display: () => getJson<DisplayData>("api/display"),
+  set: async (patch: Partial<SettingsData>): Promise<SettingsData | null> => {
+    try {
+      const response = await fetch(`${import.meta.env.BASE_URL}api/settings`, {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(patch),
+      });
+      return response.ok ? ((await response.json()) as SettingsData) : null;
+    } catch {
+      return null;
+    }
+  },
+};

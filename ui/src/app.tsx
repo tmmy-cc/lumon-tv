@@ -1,13 +1,13 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
 import {
-  api, art, audioTracks, cardSubtitle, episodes, library, metaLine, rows, subtitleTracks, tabs,
-  type Item, type PlayerStatus, type Row,
+  api, art, audioTracks, cardSubtitle, defaultDisplay, defaultSettings, episodes, library, metaLine, rows, settingsApi, subtitleTracks, tabs,
+  type DisplayData, type Item, type PlayerStatus, type Row, type SettingsData,
 } from "./data";
 
 /* ---------------------------------------------------------------- state */
 
-type Route = "home" | "detail" | "player";
+type Route = "home" | "detail" | "player" | "settings";
 type Menu = null | "audio" | "subs";
 
 export type State = {
@@ -30,6 +30,12 @@ export type State = {
   live: PlayerStatus | null;
   /** A position (fraction of the duration) the user jumped to and the server has not been told yet. */
   seek: number | null;
+  /** Settings screen: the focused row, the values and what the display supports (null until the server answered). */
+  setRow: number;
+  settings: SettingsData | null;
+  display: DisplayData | null;
+  /** A changed setting the server has not been told yet. */
+  save: Partial<SettingsData> | null;
 };
 
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
@@ -38,6 +44,7 @@ export const initialState = (): State => ({
   route: "home", zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null, seek: null,
+  setRow: 0, settings: null, display: null, save: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -50,6 +57,7 @@ export function reducer(s: State, a: Action): State {
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
   if (s.route === "home") return homeKey(s, k);
+  if (s.route === "settings") return settingsKey(s, k);
   if (s.route === "detail") return detailKey(s, k);
   return playerKey(s, k);
 }
@@ -59,6 +67,7 @@ function homeKey(s: State, k: string): State {
     if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, tabs.length - 1) };
     if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, tabs.length - 1) };
     if (k === "ArrowDown") return { ...s, zone: "rows" };
+    if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, route: "settings", setRow: 0 };
     return s;
   }
   const len = rows[s.row].items.length;
@@ -68,6 +77,42 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, rows.length - 1) };
   if (k === "Enter") return { ...s, route: "detail", detailId: rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0 };
+  return s;
+}
+
+/** The rows of Settings > Video. A row the display cannot do is shown but locked. */
+export type SettingRow = { key: keyof SettingsData; label: string; desc: string; value: boolean; enabled: boolean };
+
+export function settingRows(s: State): SettingRow[] {
+  const v = s.settings ?? defaultSettings;
+  const d = s.display ?? defaultDisplay;
+  return [
+    { key: "dolbyVision", label: "Dolby Vision", value: v.dolbyVision, enabled: d.dolbyVision,
+      desc: d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision." },
+    { key: "convertDvTo81", label: "Convert profile 7 to 8.1", value: v.convertDvTo81, enabled: d.dolbyVision && v.dolbyVision,
+      desc: "Drops the enhancement layer (FEL) and converts the metadata. Seeks cleanly; off keeps both layers." },
+    { key: "hdr10Plus", label: "HDR10+", value: v.hdr10Plus, enabled: d.hdr10Plus,
+      desc: d.hdr10Plus ? "Output HDR10+ dynamic metadata." : "The display does not support HDR10+." },
+  ];
+}
+
+export function displayLine(d: DisplayData | null): string {
+  const x = d ?? defaultDisplay;
+  const modes = [x.dolbyVision && "Dolby Vision", x.hdr10 && "HDR10", x.hdr10Plus && "HDR10+", x.hlg && "HLG"].filter(Boolean);
+  return modes.length ? `The display supports ${modes.join(", ")}.` : "The display supports SDR only.";
+}
+
+function settingsKey(s: State, k: string): State {
+  if (k === "Escape" || k === "Backspace") return { ...s, route: "home", zone: "tabs" };
+  const list = settingRows(s);
+  if (k === "ArrowUp") return { ...s, setRow: clamp(s.setRow - 1, 0, list.length - 1) };
+  if (k === "ArrowDown") return { ...s, setRow: clamp(s.setRow + 1, 0, list.length - 1) };
+  if (k === "Enter") {
+    const row = list[s.setRow];
+    if (!row?.enabled) return s;
+    const patch = { [row.key]: !row.value } as Partial<SettingsData>;
+    return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
+  }
   return s;
 }
 
@@ -212,6 +257,30 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 /* ---------------------------------------------------------------- pages */
 
 const clockText = () => new Date(2026, 11, 9, 15, 49).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+
+function Settings({ s }: { s: State }) {
+  const list = settingRows(s);
+  return (
+    <div className="page settings">
+      <div className="scrim-top" /><div className="scrim-bottom" />
+      <div className="tabs">
+        {tabs.map((t) => <div key={t} className={cx("tab", t === "Settings" && "cur")}>{t}</div>)}
+      </div>
+      <div className="clock">{clockText()}</div>
+      <div className="stitle">Settings<span className="sub"> › Video</span></div>
+      <div className="slist">
+        {list.map((r, i) => (
+          <div key={r.key} className={cx("srow", s.setRow === i && "f", !r.enabled && "off")} style={{ top: i * 132 }}>
+            <div className="slabel">{r.label}</div>
+            <div className="sdesc">{r.desc}</div>
+            <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>
+          </div>
+        ))}
+        <div className="sinfo" style={{ top: list.length * 132 + 24 }}>{displayLine(s.display)}</div>
+      </div>
+    </div>
+  );
+}
 
 function Home({ s }: { s: State }) {
   const focusRow = s.zone === "tabs" ? 0 : s.row;
@@ -432,6 +501,24 @@ export function App() {
     };
   }, [s.route, s.detailId]);
 
+  // the settings screen reads the settings and the display's capabilities when it opens
+  useEffect(() => {
+    if (s.route !== "settings") return;
+    let cancelled = false;
+    void Promise.all([settingsApi.get(), settingsApi.display()]).then(([settings, display]) => {
+      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay } });
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.route]);
+
+  // a changed setting is sent to the server once
+  useEffect(() => {
+    if (!s.save) return;
+    void settingsApi.set(s.save);
+    dispatch({ type: "set", patch: { save: null } });
+  }, [s.save]);
+
   // a jump on the bar is sent to the server once
   useEffect(() => {
     if (s.seek === null) return;
@@ -469,6 +556,7 @@ export function App() {
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
       {s.route === "home" && <Home s={s} />}
+      {s.route === "settings" && <Settings s={s} />}
       {s.route === "detail" && <Detail s={s} />}
       {s.route === "player" && <Player s={s} />}
     </div>
