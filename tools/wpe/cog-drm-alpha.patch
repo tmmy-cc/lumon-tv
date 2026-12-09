@@ -1,0 +1,11 @@
+--- a/platform/drm/cog-drm-gles-renderer.c	2026-12-09 17:15:51
++++ b/platform/drm/cog-drm-gles-renderer.c	2026-12-09 17:21:06
+@@ -208,7 +208,7 @@
+         EGL_RED_SIZE, 1,
+         EGL_GREEN_SIZE, 1,
+         EGL_BLUE_SIZE, 1,
+-        EGL_ALPHA_SIZE, 0,
++        EGL_ALPHA_SIZE, 8,
+         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+         EGL_SAMPLES, 0,
+         EGL_NONE,
