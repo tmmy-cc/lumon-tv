@@ -114,7 +114,9 @@ pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
     tokio::task::spawn_blocking(move || {
         // the player ends first: closing the decoder switches the video off, which lets the Dolby Vision
         // engine power down before the display owner is asked to leave the mode
-        if let Some(mut old) = player.lock().unwrap().take() {
+        // the lock is not held while the session ends: status polls would wait for it
+        let old = player.lock().unwrap().take();
+        if let Some(mut old) = old {
             old.stop();
         }
         if let Some(path) = mode_request {
@@ -137,6 +139,21 @@ pub async fn pause(State(app): State<App>, body: Option<Json<Value>>) -> Json<Va
     if let Some(player) = slot.as_ref() {
         let wanted = body.and_then(|b| b.get("paused").and_then(Value::as_bool)).unwrap_or(!player.is_paused());
         player.set_paused(wanted);
+    }
+    Json(status_json(&slot))
+}
+
+#[derive(Deserialize)]
+pub struct SeekRequest {
+    #[serde(rename = "positionMs")]
+    pub position_ms: u64,
+}
+
+/// Continues playback from a position; without a session this does nothing.
+pub async fn seek(State(app): State<App>, Json(request): Json<SeekRequest>) -> Json<Value> {
+    let slot = app.player.lock().unwrap();
+    if let Some(player) = slot.as_ref() {
+        player.seek(request.position_ms.saturating_mul(1000));
     }
     Json(status_json(&slot))
 }

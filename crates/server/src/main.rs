@@ -59,6 +59,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/rows", get(api_rows))
         .route("/api/play", post(player::play))
         .route("/api/pause", post(player::pause))
+        .route("/api/seek", post(player::seek))
         .route("/api/stop", post(player::stop))
         .route("/api/player", get(player::status))
         .route("/api/note", post(player::note))
@@ -245,6 +246,14 @@ pub(crate) mod tests {
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[tokio::test]
+    async fn a_seek_without_a_session_changes_nothing() {
+        let app = router(fixture_app(None), &std::env::temp_dir());
+        let (status, json) = post_json(app, "/api/seek", r#"{"positionMs": 60000}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["state"], "idle");
     }
 
     #[tokio::test]
