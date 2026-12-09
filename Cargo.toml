@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/jellyfin", "crates/server"]
+members = ["crates/jellyfin", "crates/server", "crates/aml"]
 
 [workspace.package]
 edition = "2021"

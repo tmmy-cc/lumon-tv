@@ -1,0 +1,222 @@
+//! Amlogic hardware video decoder through the vendor library `libamcodec`.
+//!
+//! The decoded frames go to the hardware video layer, below the UI plane. The open sequence
+//! follows CoreELEC's Kodi (`CAMLCodec::OpenDecoder`) for HEVC without Dolby Vision.
+//!
+//! `bindings.rs` is generated from the headers of CoreELEC's libamcodec package by
+//! `tools/gen-aml-bindings.sh`; the library is loaded with dlopen.
+
+#[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, clippy::all)]
+mod bindings;
+mod video;
+
+pub use video::{Frame, VideoOutput};
+
+pub use bindings::{buf_status, vdec_status};
+use bindings::*;
+use std::time::Duration;
+
+/// `VIDEO_DEC_FORMAT_HEVC` in `amports/vformat.h` (the 16th entry of `vdec_type_t`).
+const VIDEO_DEC_FORMAT_HEVC: u32 = 15;
+/// `am_sysinfo.param` flag: the player supplies the timestamps.
+const EXTERNAL_PTS: usize = 1;
+/// Kodi's `AV_SYNC_THRESH`: 30 seconds on the 90 kHz clock.
+const AV_SYNC_THRESH: u32 = 90_000 * 30;
+/// Frame rate unit of `am_sysinfo.rate`: 96000 / fps.
+const UNIT_FREQ: u64 = 96_000;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+/// An open HEVC decoder.
+pub struct HevcDecoder {
+    lib: amcodec,
+    para: Box<codec_para_t>,
+}
+
+// SAFETY: the raw pointers in codec_para_t are handles owned by libamcodec; the decoder is used
+// from one thread at a time, as Kodi does across its player threads.
+unsafe impl Send for HevcDecoder {}
+
+impl HevcDecoder {
+    /// Opens the decoder for a stream of `width` x `height` at `fps_num / fps_den`.
+    pub fn open(width: u32, height: u32, fps_num: u32, fps_den: u32) -> Result<HevcDecoder> {
+        let lib = unsafe { amcodec::new("libamcodec.so") }.map_err(|e| format!("libamcodec.so: {e}"))?;
+
+        // SAFETY: codec_para_t is plain data; all-zero is the state the C code expects before it is filled in.
+        let mut para: Box<codec_para_t> = Box::new(unsafe { std::mem::zeroed() });
+        para.handle = -1;
+        para.cntl_handle = -1;
+        para.sub_handle = -1;
+        para.audio_utils_handle = -1;
+        para.set_has_video(1);
+        para.set_noblock(0);
+        para.set_dv_enable(0);
+        para.video_pid = -1;
+        para.video_type = vformat_t_VFORMAT_HEVC as i32;
+        para.stream_type = stream_type_t_STREAM_TYPE_ES_VIDEO;
+        para.am_sysinfo.format = VIDEO_DEC_FORMAT_HEVC;
+        para.am_sysinfo.width = width;
+        para.am_sysinfo.height = height;
+        para.am_sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num as u64) as u32;
+        para.am_sysinfo.param = EXTERNAL_PTS as *mut std::os::raw::c_void;
+        para.dec_mode = dec_mode_t_STREAM_TYPE_FRAME;
+        para.video_path = FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO;
+
+        // frame-based decoding skips NAL units differently from stream-based decoding
+        write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", "2");
+
+        let mut decoder = HevcDecoder { lib, para };
+        let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
+        if ret != 0 {
+            // `decoder` is dropped here without an open codec; Drop only closes an open one
+            decoder.para.handle = -1;
+            return Err(format!("codec_init failed: 0x{:x}", -ret));
+        }
+        unsafe {
+            decoder.lib.codec_pause(&mut *decoder.para);
+            decoder.lib.codec_set_cntl_mode(&mut *decoder.para, 0);
+            decoder.lib.codec_set_video_delay_limited_ms(&mut *decoder.para, 1000);
+            decoder.lib.codec_set_cntl_avthresh(&mut *decoder.para, AV_SYNC_THRESH);
+            decoder.lib.codec_set_cntl_syncthresh(&mut *decoder.para, 0);
+        }
+        // the video is played disconnected from audio
+        write_sysfs("/sys/class/tsync/enable", "0");
+        write_sysfs("/sys/class/video/freerun_mode", "1");
+        Ok(decoder)
+    }
+
+    /// Starts (or resumes) output.
+    pub fn resume(&mut self) {
+        unsafe { self.lib.codec_resume(&mut *self.para) };
+    }
+
+    pub fn pause(&mut self) {
+        unsafe { self.lib.codec_pause(&mut *self.para) };
+    }
+
+    /// Writes one access unit with its presentation time in microseconds. Blocks while the decoder's buffer is full.
+    pub fn write(&mut self, data: &[u8], pts_us: u64) -> Result<()> {
+        unsafe { self.lib.codec_checkin_pts_us64(&mut *self.para, pts_us) };
+        let mut offset = 0usize;
+        let mut stalls = 0;
+        while offset < data.len() {
+            let chunk = &data[offset..];
+            let written = unsafe { self.lib.codec_write(&mut *self.para, chunk.as_ptr() as *mut _, chunk.len() as i32) };
+            if written > 0 {
+                offset += written as usize;
+                stalls = 0;
+            } else {
+                // the buffer is full: wait for the decoder to consume
+                stalls += 1;
+                if stalls > 400 {
+                    return Err("decoder buffer did not drain for two seconds".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn decoder_status(&mut self) -> Option<vdec_status> {
+        let mut status: vdec_status = unsafe { std::mem::zeroed() };
+        (unsafe { self.lib.codec_get_vdec_state(&mut *self.para, &mut status) } == 0).then_some(status)
+    }
+
+    pub fn buffer_status(&mut self) -> Option<buf_status> {
+        let mut status: buf_status = unsafe { std::mem::zeroed() };
+        (unsafe { self.lib.codec_get_vbuf_state(&mut *self.para, &mut status) } == 0).then_some(status)
+    }
+
+    /// Presentation time of the frame on screen, in microseconds.
+    pub fn video_pts_us(&mut self) -> u64 {
+        unsafe { self.lib.codec_get_vpts_u64(&mut *self.para) }
+    }
+}
+
+impl Drop for HevcDecoder {
+    fn drop(&mut self) {
+        if self.para.handle >= 0 {
+            unsafe { self.lib.codec_close(&mut *self.para) };
+        }
+    }
+}
+
+/// Writes a sysfs attribute; failures are ignored because some attributes exist on one SoC only.
+pub fn write_sysfs(path: &str, value: &str) {
+    let _ = std::fs::write(path, value);
+}
+
+/// Splits an Annex-B HEVC stream into access units at its access unit delimiters (NAL type 35).
+/// A prefix before the first delimiter is attached to the first unit.
+pub fn split_access_units(stream: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 < stream.len() {
+        if stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 1 {
+            let nal_type = (stream[i + 3] >> 1) & 0x3f;
+            if nal_type == 35 {
+                // include a four-byte start code's leading zero
+                starts.push(if i > 0 && stream[i - 1] == 0 { i - 1 } else { i });
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let mut units = Vec::with_capacity(starts.len());
+    for (n, &start) in starts.iter().enumerate() {
+        let begin = if n == 0 { 0 } else { start };
+        let end = starts.get(n + 1).copied().unwrap_or(stream.len());
+        units.push(&stream[begin..end]);
+    }
+    units
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A start code, a NAL header for the given type and a payload byte.
+    fn nal(long_start: bool, nal_type: u8, payload: u8) -> Vec<u8> {
+        let mut v = if long_start { vec![0, 0, 0, 1] } else { vec![0, 0, 1] };
+        v.extend([nal_type << 1, 1, payload]);
+        v
+    }
+
+    #[test]
+    fn splits_at_access_unit_delimiters() {
+        let mut stream = Vec::new();
+        stream.extend(nal(true, 35, 0x50)); // AUD
+        stream.extend(nal(false, 32, 1)); // VPS
+        stream.extend(nal(false, 19, 2)); // IDR slice
+        stream.extend(nal(true, 35, 0x50)); // AUD
+        stream.extend(nal(false, 1, 3)); // slice
+        stream.extend(nal(true, 35, 0x50)); // AUD
+        stream.extend(nal(false, 1, 4));
+        let units = split_access_units(&stream);
+        assert_eq!(units.len(), 3);
+        assert_eq!(units.concat(), stream, "no byte is lost or duplicated");
+        assert_eq!(units[1], [nal(true, 35, 0x50), nal(false, 1, 3)].concat());
+    }
+
+    #[test]
+    fn a_prefix_before_the_first_delimiter_stays_with_the_first_unit() {
+        let mut stream = nal(true, 32, 9);
+        stream.extend(nal(true, 35, 0x50));
+        stream.extend(nal(false, 1, 1));
+        let units = split_access_units(&stream);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0], stream.as_slice());
+    }
+
+    #[test]
+    fn a_stream_without_delimiters_yields_no_units() {
+        assert!(split_access_units(&nal(true, 1, 1)).is_empty());
+    }
+
+    #[test]
+    fn bindings_match_the_c_layout() {
+        // the generated layout checks are compile-time assertions; this pins the size the C library expects
+        assert_eq!(std::mem::size_of::<codec_para_t>(), 4368);
+    }
+}
