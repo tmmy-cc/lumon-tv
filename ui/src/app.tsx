@@ -1,0 +1,392 @@
+import { useEffect, useReducer, useRef, useState } from "react";
+import {
+  art, audioTracks, cardSubtitle, episodes, library, metaLine, rows, subtitleTracks, tabs,
+  type Item, type Row,
+} from "./data";
+
+/* ---------------------------------------------------------------- state */
+
+type Route = "home" | "detail" | "player";
+type Menu = null | "audio" | "subs";
+
+export type State = {
+  route: Route;
+  zone: "tabs" | "rows";
+  tab: number;
+  row: number;
+  cols: number[];
+  detailId: string;
+  detailZone: "button" | "episodes";
+  ep: number;
+  osd: boolean;
+  pzone: "transport" | "scrub";
+  pidx: number;
+  menu: Menu;
+  menuIdx: number;
+  playing: boolean;
+  pos: number;
+};
+
+export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
+
+export const initialState = (): State => ({
+  route: "home", zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
+  detailId: "", detailZone: "button", ep: 0,
+  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006,
+});
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+export type Action = { type: "key"; key: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> };
+
+export function reducer(s: State, a: Action): State {
+  if (a.type === "set") return { ...s, ...a.patch };
+  if (a.type === "tick") return s.route === "player" && s.playing ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
+  const k = a.key;
+  if (s.route === "home") return homeKey(s, k);
+  if (s.route === "detail") return detailKey(s, k);
+  return playerKey(s, k);
+}
+
+function homeKey(s: State, k: string): State {
+  if (s.zone === "tabs") {
+    if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, tabs.length - 1) };
+    if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, tabs.length - 1) };
+    if (k === "ArrowDown") return { ...s, zone: "rows" };
+    return s;
+  }
+  const len = rows[s.row].items.length;
+  const cols = s.cols.slice();
+  if (k === "ArrowLeft") { cols[s.row] = clamp(cols[s.row] - 1, 0, len - 1); return { ...s, cols }; }
+  if (k === "ArrowRight") { cols[s.row] = clamp(cols[s.row] + 1, 0, len - 1); return { ...s, cols }; }
+  if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
+  if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, rows.length - 1) };
+  if (k === "Enter") return { ...s, route: "detail", detailId: rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0 };
+  return s;
+}
+
+function detailKey(s: State, k: string): State {
+  const item = library.find((i) => i.id === s.detailId)!;
+  const isSeries = item.kind === "series";
+  if (k === "Escape" || k === "Backspace") return { ...s, route: "home" };
+  if (s.detailZone === "episodes") {
+    if (k === "ArrowLeft") return { ...s, ep: clamp(s.ep - 1, 0, episodes.length - 1) };
+    if (k === "ArrowRight") return { ...s, ep: clamp(s.ep + 1, 0, episodes.length - 1) };
+    if (k === "ArrowUp") return { ...s, detailZone: "button" };
+    if (k === "Enter") return startPlayer(s);
+    return s;
+  }
+  if (k === "ArrowDown" && isSeries) return { ...s, detailZone: "episodes" };
+  if (k === "Enter") return startPlayer(s);
+  return s;
+}
+
+const startPlayer = (s: State): State => ({ ...s, route: "player", osd: true, pzone: "transport", pidx: 3, menu: null, playing: true, pos: 0.0006 });
+
+function playerKey(s: State, k: string): State {
+  if (s.menu) {
+    const n = (s.menu === "audio" ? audioTracks : subtitleTracks).length + (s.menu === "subs" ? 1 : 0);
+    if (k === "ArrowUp") return { ...s, menuIdx: clamp(s.menuIdx - 1, 0, n - 1) };
+    if (k === "ArrowDown") return { ...s, menuIdx: clamp(s.menuIdx + 1, 0, n - 1) };
+    if (k === "Enter" || k === "Escape" || k === "Backspace") return { ...s, menu: null };
+    return s;
+  }
+  if (!s.osd) {
+    if (k === "Escape" || k === "Backspace") return { ...s, route: "detail" };
+    return { ...s, osd: true };
+  }
+  if (k === "Escape" || k === "Backspace") return { ...s, osd: false };
+  if (s.pzone === "scrub") {
+    if (k === "ArrowLeft") return { ...s, pos: Math.max(0, s.pos - 0.004) };
+    if (k === "ArrowRight") return { ...s, pos: Math.min(1, s.pos + 0.004) };
+    if (k === "ArrowUp" || k === "ArrowDown") return { ...s, pzone: "transport" };
+    return s;
+  }
+  if (k === "ArrowLeft") return { ...s, pidx: clamp(s.pidx - 1, 0, transport.length - 1) };
+  if (k === "ArrowRight") return { ...s, pidx: clamp(s.pidx + 1, 0, transport.length - 1) };
+  if (k === "ArrowUp" || k === "ArrowDown") return { ...s, pzone: "scrub" };
+  if (k === "Enter") {
+    const b = transport[s.pidx];
+    if (b === "play") return { ...s, playing: !s.playing };
+    if (b === "back10") return { ...s, pos: Math.max(0, s.pos - 0.003) };
+    if (b === "fwd30") return { ...s, pos: Math.min(1, s.pos + 0.008) };
+    if (b === "stop") return { ...s, route: "detail" };
+    if (b === "audio") return { ...s, menu: "audio", menuIdx: 0 };
+    if (b === "subtitles") return { ...s, menu: "subs", menuIdx: 0 };
+  }
+  return s;
+}
+
+/* ---------------------------------------------------------------- pieces */
+
+const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(" ");
+
+function Backdrop({ id }: { id: string }) {
+  const [layers, setLayers] = useState<[string, string]>([id, id]);
+  const [front, setFront] = useState(0);
+  useEffect(() => {
+    setLayers((l) => { const n: [string, string] = [l[0], l[1]]; n[1 - front] = id; return n; });
+    const t = setTimeout(() => setFront((f) => 1 - f), 30);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+  return (
+    <div className="backdrop">
+      {layers.map((l, i) => <img key={i} className={i === front ? "on" : ""} src={art(l, "backdrop.jpg")} alt="" />)}
+    </div>
+  );
+}
+
+function Badges({ item }: { item: Item }) {
+  return <>{item.badges.map((b) => <span className="badge" key={b}>{b}</span>)}</>;
+}
+
+function Meta({ item }: { item: Item }) {
+  return (
+    <>
+      <span>{metaLine(item)}</span>
+      {item.rating != null && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
+      <Badges item={item} />
+    </>
+  );
+}
+
+function Logo({ item, cls }: { item: Item; cls: string }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <div className={cls}>
+      {broken ? <span className="t">{item.title}</span> : <img src={art(item.id, "logo.png")} alt={item.title} onError={() => setBroken(true)} />}
+    </div>
+  );
+}
+
+function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; left: number; focus: boolean }) {
+  return (
+    <div className={cx("card", style, focus && "focus")} style={{ left }}>
+      <div className="shadow" />
+      <div className="face">
+        <img src={art(item.id, style === "poster" ? "poster.jpg" : "card.jpg")} alt="" />
+        <div className="gloss" />
+        {item.progress != null && <div className="pbar" style={{ ["--p" as string]: item.progress }} />}
+        {item.unwatched != null && <div className="count">{item.unwatched}</div>}
+      </div>
+      <div className="ring" />
+      <div className="label">
+        <div className="t">{item.title}</div>
+        <div className="s">{item.subtitle ?? cardSubtitle(item)}</div>
+      </div>
+    </div>
+  );
+}
+
+function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
+  size: 56 | 72 | 84 | 104; icon: string; left: number; top: number; focused: boolean; on?: boolean; iconSize?: number;
+}) {
+  const off = (size - iconSize) / 2;
+  const mask = `url(/glass/${icon}.png)`;
+  return (
+    <div className={cx("gb", focused && "f", on && "on")} style={{ left, top, width: size, height: size }}>
+      <div className="glass" style={{ backgroundImage: `url(/glass/glass_${size}.png)`, backgroundSize: `${size}px ${size}px` }} />
+      <div className="white" />
+      <div className="icon" style={{ left: off, top: off, width: iconSize, height: iconSize, WebkitMaskImage: mask, maskImage: mask }} />
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- pages */
+
+const clockText = () => new Date(2026, 11, 9, 15, 49).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+
+function Home({ s }: { s: State }) {
+  const focusRow = s.zone === "tabs" ? 0 : s.row;
+  const focusItem = rows[focusRow].items[s.cols[focusRow]];
+  const rowPitch = 440;
+  return (
+    <div className="page">
+      <Backdrop id={focusItem.id} />
+      <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
+      <div className="tabs">
+        {tabs.map((t, i) => <div key={t} className={cx("tab", i === 0 && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
+      </div>
+      <div className="clock">{clockText()}</div>
+      <div className={cx("hero", s.row > 0 && s.zone === "rows" && "hidden")}>
+        <div className="hero-in" key={focusItem.id}>
+          <Logo item={focusItem} cls="logo" />
+          <div className="meta"><Meta item={focusItem} /></div>
+          <div className="plot">{focusItem.plot}</div>
+        </div>
+      </div>
+      <div className="rows" style={{ transform: `translate3d(0, ${-s.row * rowPitch}px, 0)` }}>
+        {rows.map((r, ri) => {
+          const pitch = r.style === "poster" ? 240 : 414;
+          return (
+            <div className={cx("row", s.zone === "rows" && ri < s.row && "gone")} key={r.id} style={{ top: 600 + ri * rowPitch }}>
+              <div className="row-title">{r.title}</div>
+              <div className="track" style={{ transform: `translate3d(${-s.cols[ri] * pitch}px, 0, 0)` }}>
+                {r.items.map((it, i) => (
+                  <Card key={it.id} item={it} style={r.style} left={i * pitch} focus={s.zone === "rows" && s.row === ri && s.cols[ri] === i} />
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Detail({ s }: { s: State }) {
+  const item = library.find((i) => i.id === s.detailId)!;
+  const isSeries = item.kind === "series";
+  return (
+    <div className="page detail">
+      <Backdrop id={item.id} />
+      <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
+      <div className="clock">{clockText()}</div>
+      <div className="page-in" key={item.id}>
+        <Logo item={item} cls="logo" />
+        <div className="meta">
+          <span>{isSeries ? `S1 E1  ·  ${episodes[0].title}  ·  ${episodes[0].runtime}` : metaLine(item)}</span>
+          {item.rating != null && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
+          <Badges item={item} />
+        </div>
+        <div className="plot">{item.plot}</div>
+        <div className={cx("pill", s.detailZone === "button" && "f")} style={{ left: 110, top: 516, width: isSeries ? 316 : 250 }}>
+          <span className="tri" />{isSeries ? "Resume S1 E1" : "Play"}
+        </div>
+        {isSeries && (
+          <>
+            <div className="caption">{episodes[s.ep].title}</div>
+            <div className="rows" style={{ top: 0 }}>
+              <div className="row" style={{ top: 584 }}>
+                <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 74 }}>
+                  {episodes.map((e, i) => (
+                    <Card key={e.n} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}
+                      item={{ ...item, id: item.id, title: `${e.n}.  ${e.title}`, progress: e.progress, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
+                        kind: "episode", subtitle: `${e.runtime}  ·  ${e.date}` } as Item & { subtitle: string }} />
+                  ))}
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const hms = (sec: number) => {
+  const t = Math.max(0, Math.round(sec));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}`;
+};
+
+function Player({ s }: { s: State }) {
+  const item = library.find((i) => i.id === s.detailId)!;
+  const total = 3720;
+  const iconOf: Record<string, string> = { stop: "stop", chapters: "chapters", back10: "back10", play: s.playing ? "pause" : "play", fwd30: "fwd30", subtitles: "subtitles", audio: "audio", settings: "settings", moon: "moon", info: "info" };
+  const geo: Record<string, { size: 72 | 84 | 104; left: number; top: number }> = {
+    stop: { size: 72, left: 110, top: 768 }, chapters: { size: 72, left: 196, top: 768 },
+    back10: { size: 84, left: 798, top: 762 }, play: { size: 104, left: 908, top: 752 }, fwd30: { size: 84, left: 1038, top: 762 },
+    subtitles: { size: 72, left: 1308, top: 768 }, audio: { size: 72, left: 1394, top: 768 }, settings: { size: 72, left: 1480, top: 768 },
+    moon: { size: 72, left: 1566, top: 768 }, info: { size: 72, left: 1652, top: 768 },
+  };
+  const menuItems = s.menu === "audio" ? audioTracks : subtitleTracks;
+  const rowsN = menuItems.length + (s.menu === "subs" ? 1 : 0);
+  return (
+    <div className="page player">
+      <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" style={{ filter: "brightness(0.9)" }} /></div>
+      <div className={cx("osd", !s.osd && "hidden")}>
+        <div className="scrim-top" style={{ height: 320 }} />
+        <div className="scrim-bottom" style={{ top: 640, height: 440 }} />
+        <div className="top">
+          <Logo item={item} cls="title-logo" />
+          <div className="subtitle">{item.kind === "series" ? `S1 E1  ·  ${episodes[0].title}` : metaLine(item)}</div>
+          <div className="clock">{clockText()}</div>
+          <div className="endtime">Ends at 3:59 PM</div>
+        </div>
+        <div className="bottom">
+          {transport.map((b, i) => {
+            const g = geo[b];
+            return <GlassButton key={b} size={g.size} left={g.left} top={g.top} icon={iconOf[b]} iconSize={b === "play" ? 48 : 40}
+              focused={s.pzone === "transport" && s.pidx === i} on={(b === "subtitles" && false) || undefined} />;
+          })}
+          <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{s.playing ? "Playing" : "Paused"}</div>
+          <div className="badges">{(item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"]).slice(0, 4).map((b) => <span className="badge" key={b}>{b}</span>)}<span className="badge">EN</span></div>
+          <div className={cx("bar", s.pzone === "scrub" && "f")} style={{ ["--p" as string]: s.pos, ["--c" as string]: Math.min(1, s.pos + 0.06) }}>
+            <div className="cache" /><div className="fill" /><div className="nib" style={{ transform: `translate3d(${s.pos * 1700}px, 0, 0)` }} />
+          </div>
+          <div className="times" style={{ left: 110 }}>{hms(s.pos * total)}</div>
+          <div className="times" style={{ right: 110 }}>-{hms((1 - s.pos) * total)}</div>
+        </div>
+        {s.menu && (
+          <div className="menu" key={s.menu} style={{ height: 84 + rowsN * 76 + 20 }}>
+            <div className="head">{s.menu === "audio" ? "Audio" : "Subtitles"}</div>
+            <GlassButton size={56} left={548} top={14} icon="more_s" iconSize={32} focused={false} />
+            {s.menu === "subs" && (
+              <div className={cx("row-item", s.menuIdx === 0 && "f")} style={{ top: 84 }}>
+                <div className="check" /><div className="lang" style={{ top: 21 }}>Off</div>
+              </div>
+            )}
+            {menuItems.map((t, i) => {
+              const idx = i + (s.menu === "subs" ? 1 : 0);
+              return (
+                <div key={t.lang} className={cx("row-item", s.menuIdx === idx && "f")} style={{ top: 84 + idx * 76 }}>
+                  {t.current && s.menu === "audio" && <div className="check" />}
+                  <div className="lang">{t.lang}</div><div className="detail-t">{t.detail}</div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- app */
+
+const params = new URLSearchParams(location.search);
+
+/** Deterministic key sequence for screenshots and the on-device measurement (`?demo=1`). */
+const demoKeys = ["ArrowRight", "ArrowRight", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowRight", "ArrowUp", "ArrowUp", "ArrowLeft",
+  "ArrowDown", "Enter", "ArrowDown", "ArrowRight", "ArrowRight", "ArrowUp", "Enter", "ArrowRight", "ArrowRight", "ArrowRight", "Enter", "Enter",
+  "ArrowRight", "Enter", "Enter", "Escape", "Escape", "Escape", "Escape", "Escape"];
+
+export function App() {
+  const [s, dispatch] = useReducer(reducer, undefined, () => {
+    const start = params.get("state");
+    return start ? { ...initialState(), ...JSON.parse(decodeURIComponent(start)) } : initialState();
+  });
+  const [scale, setScale] = useState(1);
+  const demoIdx = useRef(0);
+
+  useEffect(() => {
+    const fit = () => setScale(Math.min(innerWidth / 1920, innerHeight / 1080));
+    fit();
+    addEventListener("resize", fit);
+    const key = (e: KeyboardEvent) => { dispatch({ type: "key", key: e.key }); e.preventDefault(); };
+    addEventListener("keydown", key);
+    // the playback position moves four times a second; a transition on the bar smooths it
+    let last = performance.now();
+    const clock = setInterval(() => { const now = performance.now(); dispatch({ type: "tick", dt: (now - last) / 1000 }); last = now; }, 250);
+    return () => { removeEventListener("resize", fit); removeEventListener("keydown", key); clearInterval(clock); };
+  }, []);
+
+  useEffect(() => {
+    if (!params.get("demo")) return;
+    const id = setInterval(() => {
+      dispatch({ type: "key", key: demoKeys[demoIdx.current % demoKeys.length] });
+      demoIdx.current += 1;
+    }, 650);
+    return () => clearInterval(id);
+  }, []);
+
+  return (
+    <div id="stage" className={params.get("still") ? "still" : undefined} style={{ transform: `scale(${scale})` }}>
+      {s.route === "home" && <Home s={s} />}
+      {s.route === "detail" && <Detail s={s} />}
+      {s.route === "player" && <Player s={s} />}
+    </div>
+  );
+}

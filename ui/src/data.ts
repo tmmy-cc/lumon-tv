@@ -1,0 +1,117 @@
+import raw from "../fixtures/library.json";
+
+export type Item = {
+  id: string;
+  kind: "movie" | "series" | "episode";
+  title: string;
+  year: number | null;
+  rating: number | null;
+  runtimeMin: number | null;
+  genres: string[];
+  plot: string;
+  badges: string[];
+  progress?: number;
+  unwatched?: number;
+  subtitle?: string;
+};
+
+export type Row = {
+  id: string;
+  title: string;
+  style: "landscape" | "poster";
+  items: Item[];
+};
+
+export type Episode = { n: number; title: string; runtime: string; date: string; progress?: number };
+
+export const library = raw as Item[];
+
+export const art = (id: string, file: "poster.jpg" | "card.jpg" | "backdrop.jpg" | "logo.png") =>
+  `${import.meta.env.BASE_URL}art/${id}/${file}`;
+
+const byTitle = (prefix: string) => {
+  const hit = library.find((i) => i.title.startsWith(prefix));
+  if (!hit) throw new Error(`fixture item missing: ${prefix}`);
+  return hit;
+};
+
+const withProgress = (prefix: string, progress: number): Item => ({ ...byTitle(prefix), progress });
+const withUnwatched = (prefix: string, unwatched: number): Item => ({ ...byTitle(prefix), unwatched });
+
+const fixtureRows: Row[] = [
+  {
+    id: "continue",
+    title: "Continue Watching",
+    style: "landscape",
+    items: [
+      withProgress("Mortal Engines", 0.06),
+      withProgress("Top Gun", 0.62),
+      withProgress("Wildwood", 0.04),
+      withProgress("Der Astronaut", 0.58),
+      withProgress("Hoppers", 0.71),
+    ],
+  },
+  {
+    id: "movies",
+    title: "Recently Added Movies",
+    style: "landscape",
+    items: ["Dune", "Der Astronaut", "Wildwood", "Hoppers", "Top Gun", "Mortal Engines"].map(byTitle),
+  },
+  {
+    id: "shows",
+    title: "TV Shows",
+    style: "poster",
+    items: [
+      withUnwatched("Blade Runner 2099", 8),
+      withUnwatched("Severance", 4),
+      withUnwatched("Andor", 12),
+      withUnwatched("The Expanse", 6),
+      withUnwatched("Fallout", 3),
+      withUnwatched("Stranger Things", 9),
+    ],
+  },
+];
+
+/** The home rows: from the server's /api/rows when it answers, from the bundled fixture otherwise. */
+export let rows: Row[] = fixtureRows;
+
+export async function loadRows(): Promise<void> {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}api/rows`);
+    if (!response.ok) return;
+    const body = (await response.json()) as { rows: Row[] };
+    if (body.rows.length) rows = body.rows;
+  } catch {
+    /* standalone: keep the fixture */
+  }
+}
+
+export const tabs = ["Home", "Movies", "TV shows", "Favourites", "Add-ons", "Search", "Settings"];
+
+export const episodes: Episode[] = [
+  { n: 1, title: "Hades", runtime: "1h 2m", date: "11/24/2026", progress: 0.1 },
+  { n: 2, title: "Weltengebärerin", runtime: "1h 1m", date: "11/24/2026" },
+  { n: 3, title: "Träume jenseits aller Zeit", runtime: "55m", date: "11/24/2026" },
+  { n: 4, title: "Goldene Erinnerung", runtime: "52m", date: "11/24/2026" },
+  { n: 5, title: "My Lord", runtime: "53m", date: "12/01/2026" },
+  { n: 6, title: "Du sollst die Mörder töten", runtime: "49m", date: "12/01/2026" },
+];
+
+export const audioTracks = [
+  { lang: "German", detail: "Dolby Digital+ 5.1", current: true },
+  { lang: "English", detail: "Dolby Digital+ Atmos 5.1", current: false },
+];
+
+export const subtitleTracks = [
+  { lang: "German", detail: "Forced", current: false },
+  { lang: "English", detail: "SDH", current: false },
+];
+
+export const fmtRuntime = (min: number | null) =>
+  min == null ? "" : min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`;
+
+export const metaLine = (item: Item) =>
+  [item.year, item.genres.slice(0, 2).join(" / "), fmtRuntime(item.runtimeMin)].filter(Boolean).join("  ·  ");
+
+export const cardSubtitle = (item: Item) =>
+  [item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ");
