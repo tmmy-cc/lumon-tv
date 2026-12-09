@@ -177,13 +177,19 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .settings .schev { position: absolute; right: 60px; top: 10px; font: 400 56px/70px Inter; color: var(--text-dim); }
 .settings .srow.f .schev { color: rgba(11, 12, 16, 0.6); }
 
-/* ---------- on-screen keyboard ---------- */
-.kb { position: absolute; left: 190px; top: 150px; width: 1540px; height: 790px; padding: 40px 50px; box-sizing: border-box; border-radius: 36px; background: rgba(18, 21, 28, 1); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.14), 0 30px 80px rgba(0,0,0,0.6); z-index: 20; }
-.kb .kb-label { position: absolute; left: 50px; top: 28px; font: 600 28px/36px Inter; color: var(--text-dim); }
-.kb .kb-field { position: absolute; left: 50px; top: 76px; width: 1440px; height: 84px; border-radius: 18px; background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.16); padding: 0 28px; box-sizing: border-box; font: 500 40px/84px Inter; white-space: nowrap; overflow: hidden; }
-.kb .caret { display: inline-block; width: 3px; height: 44px; margin-left: 4px; vertical-align: -8px; background: #fff; animation: caret 1s steps(1) infinite; }
+/* ---------- text entry (Apple TV style): a row of characters under a fixed focus point ---------- */
+.entry { position: absolute; inset: 0; background: rgb(6, 7, 10); z-index: 20; }
+.entry .entry-label { position: absolute; left: 0; right: 0; top: 210px; text-align: center; font: 600 34px/44px Inter; color: var(--text-dim); }
+.entry .entry-field { position: absolute; left: 260px; right: 260px; top: 290px; height: 110px; border-radius: 24px; background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.16); padding: 0 36px; box-sizing: border-box; font: 500 52px/110px Inter; white-space: nowrap; overflow: hidden; text-align: center; }
+.entry .caret { display: inline-block; width: 4px; height: 58px; margin-left: 4px; vertical-align: -10px; background: #fff; animation: caret 1s steps(1) infinite; }
 @keyframes caret { 50% { opacity: 0; } }
-.kb .key { position: absolute; height: 96px; margin-left: 130px; border-radius: 22px; background: rgba(255,255,255,0.12); font: 600 40px/96px Inter; text-align: center; transition: background-color 120ms, color 120ms; }
-.kb .key.special { font-size: 30px; background: rgba(255,255,255,0.07); }
-.kb .key.on { background: rgba(255,159,10,0.5); }
-.kb .key.f { background: #fff; color: var(--focus-text); }
+.entry .entry-strip { position: absolute; left: 0; right: 0; top: 520px; height: 180px; overflow: hidden; }
+.entry .entry-track { position: absolute; left: 960px; top: 0; width: 1px; height: 180px; transition: transform 160ms var(--ease); will-change: transform; }
+.entry .entry-item { position: absolute; top: 20px; width: 150px; height: 140px; text-align: center; font: 500 76px/140px Inter; color: var(--text-mute); transition: color 160ms, transform 160ms var(--ease); will-change: transform; }
+.entry .entry-item.action { font-size: 40px; }
+.entry .entry-item.long { font-size: 40px; }
+.entry .entry-item.f { color: #fff; transform: scale(1.35); }
+.entry .entry-sets { position: absolute; left: 0; right: 0; top: 740px; text-align: center; font: 600 32px/40px Inter; color: var(--text-mute); }
+.entry .entry-sets span { margin: 0 26px; padding: 4px 18px; border-radius: 20px; }
+.entry .entry-sets span.on { background: #fff; color: var(--focus-text); }
+.entry .entry-hint { position: absolute; left: 0; right: 0; top: 880px; text-align: center; font: 400 26px/34px Inter; color: var(--text-mute); white-space: pre; }

@@ -1,34 +1,32 @@
-/** The on-screen keyboard as drawn: the logic is in keyboard-logic.ts. */
-import { keyboardRows, lastRowWidths, type KbState } from "./keyboard-logic";
+/** The text entry as drawn: a field and one row of characters that scrolls under a fixed focus point. The logic is in keyboard-logic.ts. */
+import { focusedItem, itemsOf, setNames, ACTIONS, type KbState } from "./keyboard-logic";
 
 export { keyboardKey, newKeyboard, type KbState } from "./keyboard-logic";
 
+/** Width of one item of the row, in pixels. */
+const ITEM = 150;
+
 export function Keyboard({ kb }: { kb: KbState }) {
-  const rows = keyboardRows(kb);
+  const items = itemsOf(kb);
   const shown = kb.secret ? "•".repeat(kb.text.length) : kb.text;
-  const unit = 128;
-  const gap = 12;
+  const long = (item: string) => item.length > 1 && !ACTIONS.includes(item as never);
   return (
-    <div className="kb">
-      <div className="kb-label">{kb.label}</div>
-      <div className="kb-field">{shown}<i className="caret" /></div>
-      {rows.map((row, r) => {
-        const last = r === rows.length - 1;
-        let x = 0;
-        return row.map((key, c) => {
-          const w = (last ? lastRowWidths[c] : 1) * unit - gap;
-          const left = x;
-          x += (last ? lastRowWidths[c] : 1) * unit;
-          const text = !last && kb.shift && /[a-z]/.test(key) ? key.toUpperCase() : key;
-          const state = key === "⇧" && kb.shift ? "on" : "";
-          return (
-            <div key={`${r}-${c}`} className={["key", kb.row === r && kb.col === c ? "f" : "", state, last ? "special" : ""].join(" ").trim()}
-              style={{ left, top: 200 + r * 108, width: w }}>
-              {text}
+    <div className="entry">
+      <div className="entry-label">{kb.label}</div>
+      <div className="entry-field">{shown}<i className="caret" /></div>
+      <div className="entry-strip">
+        <div className="entry-track" style={{ transform: `translate3d(${-(kb.index * ITEM + ITEM / 2)}px, 0, 0)` }}>
+          {items.map((item, i) => (
+            <div key={`${kb.set}-${i}`} className={["entry-item", i === kb.index ? "f" : "", i < ACTIONS.length ? "action" : "", long(item) ? "long" : ""].join(" ").trim()} style={{ left: i * ITEM }}>
+              {item}
             </div>
-          );
-        });
-      })}
+          ))}
+        </div>
+      </div>
+      <div className="entry-sets">
+        {setNames.map((name, i) => <span key={name} className={i === kb.set ? "on" : ""}>{name}</span>)}
+      </div>
+      <div className="entry-hint">{focusedItem(kb) === "Done" ? "Select to confirm" : "◀ ▶ choose    ▲ ▼ letters, capitals, digits, symbols    Select adds    Back deletes"}</div>
     </div>
   );
 }
