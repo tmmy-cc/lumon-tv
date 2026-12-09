@@ -53,6 +53,10 @@ pub struct VideoInfo {
 pub struct AccessUnit {
     pub pts_us: u64,
     pub keyframe: bool,
+    /// The sample carries a Dolby Vision RPU (NAL unit type 62).
+    pub dv_rpu: bool,
+    /// The sample carries a Dolby Vision enhancement layer (NAL unit type 63), as profile 7 does.
+    pub dv_el: bool,
     pub data: Vec<u8>,
 }
 
@@ -63,10 +67,13 @@ pub struct HevcDemuxer<R: Read + Seek> {
     parameter_sets: Vec<u8>,
     scale_ns: u64,
     frame: Frame,
+    keep_dv: bool,
 }
 
 impl<R: Read + Seek> HevcDemuxer<R> {
-    pub fn open(reader: R) -> Result<(HevcDemuxer<R>, VideoInfo)> {
+    /// With `keep_dv` the Dolby Vision RPU and enhancement layer NAL units stay in the access units;
+    /// without it they are dropped and a profile 7 file plays as its HDR10 base layer.
+    pub fn open(reader: R, keep_dv: bool) -> Result<(HevcDemuxer<R>, VideoInfo)> {
         let mkv = MatroskaFile::open(reader).map_err(|e| format!("not a Matroska file: {e}"))?;
         let track = mkv
             .tracks()
@@ -102,7 +109,7 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             transfer,
         };
         let number = track.track_number().get();
-        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default() }, info))
+        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), keep_dv }, info))
     }
 
     /// The next access unit in decode order, `None` at the end of the file.
@@ -115,8 +122,8 @@ impl<R: Read + Seek> HevcDemuxer<R> {
                 continue;
             }
             let pts_us = self.frame.timestamp * self.scale_ns / 1000;
-            let (data, keyframe) = to_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets)?;
-            return Ok(Some(AccessUnit { pts_us, keyframe, data }));
+            let (data, keyframe, dv_rpu, dv_el) = to_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets, self.keep_dv)?;
+            return Ok(Some(AccessUnit { pts_us, keyframe, dv_rpu, dv_el, data }));
         }
     }
 }
@@ -230,9 +237,10 @@ fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
 }
 
 /// Converts one length-prefixed sample into an Annex-B access unit.
-fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> Result<(Vec<u8>, bool)> {
+fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8], keep_dv: bool) -> Result<(Vec<u8>, bool, bool, bool)> {
     let mut body = Vec::with_capacity(sample.len() + 16);
     let mut keyframe = false;
+    let (mut dv_rpu, mut dv_el) = (false, false);
     let mut pos = 0;
     while pos + nal_length_size <= sample.len() {
         let len = sample[pos..pos + nal_length_size].iter().fold(0usize, |n, b| (n << 8) | *b as usize);
@@ -242,7 +250,14 @@ fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> R
         let Some(&first) = nal.first() else { continue };
         let nal_type = (first >> 1) & 0x3f;
         match nal_type {
-            NAL_DV_RPU | NAL_DV_EL | NAL_AUD => continue,
+            NAL_AUD => continue,
+            NAL_DV_RPU | NAL_DV_EL => {
+                dv_rpu |= nal_type == NAL_DV_RPU;
+                dv_el |= nal_type == NAL_DV_EL;
+                if !keep_dv {
+                    continue;
+                }
+            }
             16..=21 => keyframe = true,
             _ => {}
         }
@@ -255,7 +270,7 @@ fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> R
         out.extend(parameter_sets);
     }
     out.extend(body);
-    Ok((out, keyframe))
+    Ok((out, keyframe, dv_rpu, dv_el))
 }
 
 /// Maps a frame duration in nanoseconds to the usual rational frame rates.
@@ -280,7 +295,7 @@ mod tests {
 
     #[test]
     fn reads_the_stream_properties_and_the_transfer_function() {
-        let (_, info) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let (_, info) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
         assert_eq!((info.width, info.height), (640, 360));
         assert_eq!((info.fps_num, info.fps_den), (24000, 1001));
         assert!(info.duration_us > 1_900_000 && info.duration_us < 2_200_000, "{}", info.duration_us);
@@ -289,7 +304,7 @@ mod tests {
 
     #[test]
     fn hdr10_metadata_comes_from_the_sei_messages_of_the_first_keyframe() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
         let first = demuxer.next_access_unit().unwrap().unwrap();
         assert!(first.keyframe);
         let hdr = parse_hdr10_sei(&first.data).expect("SEI metadata");
@@ -314,7 +329,7 @@ mod tests {
 
     #[test]
     fn every_access_unit_starts_with_a_delimiter_and_keyframes_carry_parameter_sets() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
         let (mut count, mut keyframes, mut max_pts) = (0, 0, 0);
         while let Some(au) = demuxer.next_access_unit().unwrap() {
             assert_eq!(&au.data[..7], &AUD, "access unit {count} starts with a delimiter");
@@ -338,7 +353,7 @@ mod tests {
 
     #[test]
     fn the_delimiter_split_recovers_the_access_units() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture()), false).unwrap();
         let mut stream = Vec::new();
         let mut count = 0;
         while let Some(au) = demuxer.next_access_unit().unwrap() {
@@ -354,9 +369,24 @@ mod tests {
         for (nal_type, payload) in [(19u8, 0xAAu8), (62, 0xBB), (63, 0xCC)] {
             sample.extend([0, 0, 0, 3, nal_type << 1, 1, payload]);
         }
-        let (out, keyframe) = to_annex_b(&sample, 4, &[0, 0, 0, 1, 0x40, 1]).unwrap();
+        let (out, keyframe, rpu, el) = to_annex_b(&sample, 4, &[0, 0, 0, 1, 0x40, 1], false).unwrap();
         assert!(keyframe);
         assert_eq!(nal_types(&out), [35, 32, 19]);
+        assert!(rpu && el, "the flags report what was dropped");
+    }
+
+    #[test]
+    fn dolby_vision_nal_units_stay_when_asked_for() {
+        let mut sample = Vec::new();
+        for (nal_type, payload) in [(19u8, 0xAAu8), (62, 0xBB), (63, 0xCC)] {
+            sample.extend([0, 0, 0, 3, nal_type << 1, 1, payload]);
+        }
+        let (out, _, rpu, el) = to_annex_b(&sample, 4, &[0, 0, 0, 1, 0x40, 1], true).unwrap();
+        assert_eq!(nal_types(&out), [35, 32, 19, 62, 63]);
+        assert!(rpu && el);
+        let (plain, _, rpu, el) = to_annex_b(&[0, 0, 0, 3, 1 << 1, 1, 7], 4, &[], true).unwrap();
+        assert_eq!(nal_types(&plain), [35, 1]);
+        assert!(!rpu && !el);
     }
 
     #[test]
