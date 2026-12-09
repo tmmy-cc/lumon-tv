@@ -127,7 +127,23 @@ impl Client {
         Ok(page.items.into_iter().map(Item::from).collect())
     }
 
+    /// URL of the original file; the server answers range requests, which the player uses to seek.
+    pub fn stream_url(&self, id: &str) -> String {
+        format!("{}/Videos/{}/stream?static=true&api_key={}", self.base, id, self.token)
+    }
+
     pub fn image_url(&self, id: &str, kind: &str, max_width: u32) -> String {
         format!("{}/Items/{}/Images/{}?maxWidth={}", self.base, id, kind, max_width)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_url_points_at_the_original_file_with_the_token() {
+        let client = Client::new("http://jf.example/", "tok", "user");
+        assert_eq!(client.stream_url("abc"), "http://jf.example/Videos/abc/stream?static=true&api_key=tok");
     }
 }

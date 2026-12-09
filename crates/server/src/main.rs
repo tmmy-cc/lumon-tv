@@ -7,7 +7,9 @@
 //!   LUMEN_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
 //!   JELLYFIN_URL, JELLYFIN_TOKEN, JELLYFIN_USER   enable the Jellyfin sync
 //!   LUMEN_FIXTURES  library JSON used when Jellyfin is not configured
+//!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 
+mod player;
 mod rows;
 
 use axum::{
@@ -19,7 +21,7 @@ use axum::{
 use jellyfin::{Client, Item, Library};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::Duration,
 };
 use tower_http::services::ServeDir;
@@ -29,12 +31,20 @@ pub struct App {
     pub library: Arc<RwLock<Library>>,
     pub client: Option<Client>,
     pub telemetry: Option<Arc<PathBuf>>,
+    /// The running playback session, if any.
+    pub player: Arc<Mutex<Option<aml::Player>>>,
+    /// File played for every item when Jellyfin is not configured (LUMEN_PLAY_FILE).
+    pub play_file: Option<PathBuf>,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/rows", get(api_rows))
+        .route("/api/play", post(player::play))
+        .route("/api/pause", post(player::pause))
+        .route("/api/stop", post(player::stop))
+        .route("/api/player", get(player::status))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
         .with_state(app)
@@ -124,7 +134,13 @@ async fn main() {
         });
     }
 
-    let app = App { library, client, telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))) };
+    let app = App {
+        library,
+        client,
+        telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
+        player: Arc::new(Mutex::new(None)),
+        play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
+    };
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
     eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
     axum::serve(listener, router(app, &web)).await.expect("serve");
@@ -148,7 +164,13 @@ mod tests {
                 .unwrap()
             })
             .collect();
-        App { library: Arc::new(RwLock::new(Library::from_items(items))), client: None, telemetry: telemetry.map(Arc::new) }
+        App {
+            library: Arc::new(RwLock::new(Library::from_items(items))),
+            client: None,
+            telemetry: telemetry.map(Arc::new),
+            player: Arc::new(Mutex::new(None)),
+            play_file: None,
+        }
     }
 
     async fn get_json(router: Router, uri: &str) -> serde_json::Value {
@@ -173,6 +195,50 @@ mod tests {
         let json = get_json(router(fixture_app(None), &std::env::temp_dir()), "/api/health").await;
         assert_eq!(json["items"], 3);
         assert_eq!(json["jellyfin"], false);
+    }
+
+    async fn post_json(router: Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
+        let request = Request::post(uri).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[tokio::test]
+    async fn the_player_is_idle_until_something_is_played() {
+        let json = get_json(router(fixture_app(None), &std::env::temp_dir()), "/api/player").await;
+        assert_eq!(json["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn playing_an_unknown_item_is_not_found_and_without_a_source_unavailable() {
+        let app = router(fixture_app(None), &std::env::temp_dir());
+        assert_eq!(post_json(app.clone(), "/api/play", r#"{"id":"nope"}"#).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(post_json(app, "/api/play", r#"{"id":"m1"}"#).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_ends_in_an_error_state_that_the_status_reports() {
+        let mut state = fixture_app(None);
+        state.play_file = Some(PathBuf::from("/nonexistent/video.mkv"));
+        let app = router(state, &std::env::temp_dir());
+        let (status, first) = post_json(app.clone(), "/api/play", r#"{"id":"m1"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(["loading", "error"].contains(&first["state"].as_str().unwrap()));
+        let mut last = serde_json::Value::Null;
+        for _ in 0..50 {
+            last = get_json(app.clone(), "/api/player").await;
+            if last["state"] == "error" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(last["state"], "error");
+        assert!(last["message"].as_str().unwrap().contains("nonexistent"), "{last}");
+        let (_, stopped) = post_json(app.clone(), "/api/stop", "").await;
+        assert_eq!(stopped["state"], "idle");
+        assert_eq!(get_json(app, "/api/player").await["state"], "idle");
     }
 
     #[tokio::test]
