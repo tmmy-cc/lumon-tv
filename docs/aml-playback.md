@@ -55,3 +55,9 @@ the kernel log (`First I frame decoded`).
 | `crates/aml` | library (`HevcDecoder`, `VideoOutput`, `split_access_units`) and the `aml-play` binary |
 | `tools/aml-play-on-box.sh` | plays a clip with Kodi stopped (no display is driven, so frames do not advance) |
 | `tools/wpe/run-on-box.sh` with `RUN_AFTER` | starts the browser UI, then runs `aml-play` on top of it |
+
+## Playback from the app
+
+The UI's player screen calls `POST /api/play {id}` on open and `POST /api/stop` on leaving. The server resolves the item to a source: the Jellyfin original-file URL (`/Videos/<id>/stream?static=true`, read with range requests) or the file in `LUMEN_PLAY_FILE` when Jellyfin is not configured. `GET /api/player` reports state, position, stream format and `hdmi_hdr_status`, and the UI polls it every 500 ms.
+
+Measured on the box with `demo=play` (UI opens the focused item and presses Play) and `p7_fel_woman80s.mkv`: 292 frames shown at position 12.1 s of 120.0 s, 3840x2160 at 23.976 fps, `hdmiHdr` SDR because the AVR's reduced EDID was active (TV off).
