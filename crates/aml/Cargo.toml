@@ -8,3 +8,5 @@ description = "Amlogic hardware video decoder (libamcodec) for CoreELEC"
 [dependencies]
 libloading = "0.8"
 libc = "0.2"
+matroska-demuxer = "0.8"
+ureq = "2"

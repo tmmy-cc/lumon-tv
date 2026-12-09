@@ -8,8 +8,14 @@
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, clippy::all)]
 mod bindings;
+mod demux;
+mod player;
+mod source;
 mod video;
 
+pub use demux::{parse_hdr10_sei, AccessUnit, Hdr10, HevcDemuxer, Transfer, VideoInfo};
+pub use player::{Player, State, Status};
+pub use source::{HttpRange, MediaRead, Source};
 pub use video::{Frame, VideoOutput};
 
 pub use bindings::{buf_status, vdec_status};

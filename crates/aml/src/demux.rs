@@ -1,0 +1,383 @@
+//! Matroska HEVC demuxer producing Annex-B access units for the hardware decoder.
+//!
+//! HEVC in Matroska is stored as length-prefixed NAL units with the parameter sets in the
+//! `hvcC` record. The decoder wants an Annex-B stream: every access unit gets an access unit
+//! delimiter, keyframes get the parameter sets in front, and the NAL units of a Dolby Vision
+//! enhancement layer (type 63) and RPU (type 62) are dropped, so a profile 7 file plays as
+//! its HDR10 base layer.
+
+use crate::Result;
+use matroska_demuxer::{Frame, MatroskaFile, TrackType};
+use std::io::{Read, Seek};
+
+const CODEC_ID_HEVC: &str = "V_MPEGH/ISO/HEVC";
+const NAL_AUD: u8 = 35;
+const NAL_DV_RPU: u8 = 62;
+const NAL_DV_EL: u8 = 63;
+/// An access unit delimiter: start code, NAL header (type 35), pic_type 2 and the stop bit.
+const AUD: [u8; 7] = [0, 0, 0, 1, 0x46, 0x01, 0x50];
+const START_CODE: [u8; 4] = [0, 0, 0, 1];
+
+/// The transfer function of the video, from the container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transfer {
+    Sdr,
+    /// SMPTE ST 2084 (HDR10, HDR10+ and Dolby Vision base layers).
+    Pq,
+    /// ARIB STD-B67.
+    Hlg,
+}
+
+/// Mastering display and content light metadata of an HDR10 stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hdr10 {
+    pub max_cll: Option<u32>,
+    pub max_fall: Option<u32>,
+    /// Display primaries R, G, B and the white point, as CIE xy.
+    pub primaries: Option<[(f64, f64); 4]>,
+    pub max_luminance: Option<f64>,
+    pub min_luminance: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoInfo {
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub duration_us: u64,
+    pub transfer: Transfer,
+}
+
+#[derive(Debug)]
+pub struct AccessUnit {
+    pub pts_us: u64,
+    pub keyframe: bool,
+    pub data: Vec<u8>,
+}
+
+pub struct HevcDemuxer<R: Read + Seek> {
+    mkv: MatroskaFile<R>,
+    track: u64,
+    nal_length_size: usize,
+    parameter_sets: Vec<u8>,
+    scale_ns: u64,
+    frame: Frame,
+}
+
+impl<R: Read + Seek> HevcDemuxer<R> {
+    pub fn open(reader: R) -> Result<(HevcDemuxer<R>, VideoInfo)> {
+        let mkv = MatroskaFile::open(reader).map_err(|e| format!("not a Matroska file: {e}"))?;
+        let track = mkv
+            .tracks()
+            .iter()
+            .find(|t| t.track_type() == TrackType::Video && t.codec_id() == CODEC_ID_HEVC)
+            .ok_or("no HEVC video track")?;
+        let video = track.video().ok_or("video track without video settings")?;
+        let (nal_length_size, parameter_sets) =
+            parse_hvcc(track.codec_private().ok_or("HEVC track without codec private data")?)?;
+
+        let (fps_num, fps_den) = track
+            .default_duration()
+            .map(|d| snap_fps(1_000_000_000, d.get()))
+            .unwrap_or((24000, 1001));
+        let scale_ns = mkv.info().timestamp_scale().get();
+        let duration_us = mkv.info().duration().map(|d| (d * scale_ns as f64 / 1000.0) as u64).unwrap_or(0);
+
+        // The crate's mastering and light-level getters return wrong values (the Y chromaticities repeat the X
+        // values, the light levels read 9), so only the transfer function is taken from the container; the
+        // metadata itself comes from the SEI messages of the stream, see `parse_hdr10_sei`.
+        let transfer = match video.colour().and_then(|c| c.transfer_characteristics()) {
+            Some(matroska_demuxer::TransferCharacteristics::Bt2100) => Transfer::Pq,
+            Some(matroska_demuxer::TransferCharacteristics::Hlg) => Transfer::Hlg,
+            _ => Transfer::Sdr,
+        };
+
+        let info = VideoInfo {
+            width: video.pixel_width().get() as u32,
+            height: video.pixel_height().get() as u32,
+            fps_num,
+            fps_den,
+            duration_us,
+            transfer,
+        };
+        let number = track.track_number().get();
+        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default() }, info))
+    }
+
+    /// The next access unit in decode order, `None` at the end of the file.
+    pub fn next_access_unit(&mut self) -> Result<Option<AccessUnit>> {
+        loop {
+            if !self.mkv.next_frame(&mut self.frame).map_err(|e| format!("read error: {e}"))? {
+                return Ok(None);
+            }
+            if self.frame.track != self.track {
+                continue;
+            }
+            let pts_us = self.frame.timestamp * self.scale_ns / 1000;
+            let (data, keyframe) = to_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets)?;
+            return Ok(Some(AccessUnit { pts_us, keyframe, data }));
+        }
+    }
+}
+
+/// Reads the mastering display and content light level SEI messages from an Annex-B access unit.
+pub fn parse_hdr10_sei(annex_b: &[u8]) -> Option<Hdr10> {
+    let mut hdr = Hdr10 { max_cll: None, max_fall: None, primaries: None, max_luminance: None, min_luminance: None };
+    let mut found = false;
+    let mut i = 0;
+    while i + 3 < annex_b.len() {
+        if annex_b[i] == 0 && annex_b[i + 1] == 0 && annex_b[i + 2] == 1 {
+            let start = i + 3;
+            let end = annex_b[start..].windows(3).position(|w| w == [0, 0, 1]).map(|p| start + p).unwrap_or(annex_b.len());
+            // prefix SEI: NAL type 39
+            if (annex_b[start] >> 1) & 0x3f == 39 {
+                let rbsp = unescape(&annex_b[start + 2..end]);
+                found |= read_sei_messages(&rbsp, &mut hdr);
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    found.then_some(hdr)
+}
+
+/// Removes the emulation prevention bytes (00 00 03 -> 00 00).
+fn unescape(nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(nal.len());
+    let mut zeros = 0;
+    for &b in nal {
+        if zeros >= 2 && b == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if b == 0 { zeros + 1 } else { 0 };
+        out.push(b);
+    }
+    out
+}
+
+fn read_sei_messages(rbsp: &[u8], hdr: &mut Hdr10) -> bool {
+    let mut found = false;
+    let mut pos = 0;
+    while pos + 2 < rbsp.len() {
+        let mut payload_type = 0usize;
+        while rbsp.get(pos) == Some(&0xff) {
+            payload_type += 255;
+            pos += 1;
+        }
+        payload_type += *rbsp.get(pos).unwrap_or(&0) as usize;
+        pos += 1;
+        let mut size = 0usize;
+        while rbsp.get(pos) == Some(&0xff) {
+            size += 255;
+            pos += 1;
+        }
+        size += *rbsp.get(pos).unwrap_or(&0) as usize;
+        pos += 1;
+        let Some(payload) = rbsp.get(pos..pos + size) else { break };
+        let u16_at = |o: usize| u16::from_be_bytes([payload[o], payload[o + 1]]);
+        let u32_at = |o: usize| u32::from_be_bytes([payload[o], payload[o + 1], payload[o + 2], payload[o + 3]]);
+        match payload_type {
+            // mastering display colour volume: primaries in the order G, B, R (units of 0.00002), white point,
+            // maximum and minimum luminance (units of 0.0001 cd/m2)
+            137 if size >= 24 => {
+                let xy = |c: usize| (u16_at(c * 4) as f64 * 0.00002, u16_at(c * 4 + 2) as f64 * 0.00002);
+                hdr.primaries = Some([xy(2), xy(0), xy(1), (u16_at(12) as f64 * 0.00002, u16_at(14) as f64 * 0.00002)]);
+                hdr.max_luminance = Some(u32_at(16) as f64 * 0.0001);
+                hdr.min_luminance = Some(u32_at(20) as f64 * 0.0001);
+                found = true;
+            }
+            // content light level
+            144 if size >= 4 => {
+                hdr.max_cll = Some(u16_at(0) as u32);
+                hdr.max_fall = Some(u16_at(2) as u32);
+                found = true;
+            }
+            _ => {}
+        }
+        pos += size;
+        // stop at the trailing bits
+        if rbsp.get(pos) == Some(&0x80) {
+            break;
+        }
+    }
+    found
+}
+
+/// Reads the NAL length size and the parameter sets (as Annex-B) from an `hvcC` record.
+fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
+    if hvcc.len() < 23 || hvcc[0] != 1 {
+        return Err("unsupported hvcC record".into());
+    }
+    let nal_length_size = (hvcc[21] & 3) as usize + 1;
+    let arrays = hvcc[22] as usize;
+    let mut pos = 23;
+    let mut sets = Vec::new();
+    for _ in 0..arrays {
+        let count = u16::from_be_bytes([*hvcc.get(pos + 1).ok_or("truncated hvcC")?, *hvcc.get(pos + 2).ok_or("truncated hvcC")?]) as usize;
+        pos += 3;
+        for _ in 0..count {
+            let len = u16::from_be_bytes([*hvcc.get(pos).ok_or("truncated hvcC")?, *hvcc.get(pos + 1).ok_or("truncated hvcC")?]) as usize;
+            let nal = hvcc.get(pos + 2..pos + 2 + len).ok_or("truncated hvcC")?;
+            sets.extend(START_CODE);
+            sets.extend(nal);
+            pos += 2 + len;
+        }
+    }
+    Ok((nal_length_size, sets))
+}
+
+/// Converts one length-prefixed sample into an Annex-B access unit.
+fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> Result<(Vec<u8>, bool)> {
+    let mut body = Vec::with_capacity(sample.len() + 16);
+    let mut keyframe = false;
+    let mut pos = 0;
+    while pos + nal_length_size <= sample.len() {
+        let len = sample[pos..pos + nal_length_size].iter().fold(0usize, |n, b| (n << 8) | *b as usize);
+        pos += nal_length_size;
+        let nal = sample.get(pos..pos + len).ok_or("truncated NAL unit")?;
+        pos += len;
+        let Some(&first) = nal.first() else { continue };
+        let nal_type = (first >> 1) & 0x3f;
+        match nal_type {
+            NAL_DV_RPU | NAL_DV_EL | NAL_AUD => continue,
+            16..=21 => keyframe = true,
+            _ => {}
+        }
+        body.extend(START_CODE);
+        body.extend(nal);
+    }
+    let mut out = Vec::with_capacity(body.len() + parameter_sets.len() + AUD.len());
+    out.extend(AUD);
+    if keyframe {
+        out.extend(parameter_sets);
+    }
+    out.extend(body);
+    Ok((out, keyframe))
+}
+
+/// Maps a frame duration in nanoseconds to the usual rational frame rates.
+fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
+    let fps = num as f64 / duration_ns as f64;
+    for (n, d) in [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1)] {
+        if (fps - n as f64 / d as f64).abs() < 0.02 {
+            return (n, d);
+        }
+    }
+    (num as u32, duration_ns as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn fixture() -> Vec<u8> {
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hdr10.mkv")).expect("fixture")
+    }
+
+    #[test]
+    fn reads_the_stream_properties_and_the_transfer_function() {
+        let (_, info) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        assert_eq!((info.width, info.height), (640, 360));
+        assert_eq!((info.fps_num, info.fps_den), (24000, 1001));
+        assert!(info.duration_us > 1_900_000 && info.duration_us < 2_200_000, "{}", info.duration_us);
+        assert_eq!(info.transfer, Transfer::Pq);
+    }
+
+    #[test]
+    fn hdr10_metadata_comes_from_the_sei_messages_of_the_first_keyframe() {
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let first = demuxer.next_access_unit().unwrap().unwrap();
+        assert!(first.keyframe);
+        let hdr = parse_hdr10_sei(&first.data).expect("SEI metadata");
+        assert_eq!((hdr.max_cll, hdr.max_fall), (Some(1000), Some(400)));
+        assert_eq!(hdr.max_luminance, Some(1000.0));
+        assert!((hdr.min_luminance.unwrap() - 0.0001).abs() < 1e-9);
+        let p = hdr.primaries.unwrap();
+        for (got, want) in p.iter().zip([(0.68, 0.32), (0.265, 0.69), (0.15, 0.06), (0.3127, 0.329)]) {
+            assert!((got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4, "{got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn a_stream_without_sei_has_no_hdr10_metadata() {
+        assert_eq!(parse_hdr10_sei(&[0, 0, 0, 1, 0x46, 0x01, 0x50]), None);
+    }
+
+    #[test]
+    fn emulation_prevention_bytes_are_removed() {
+        assert_eq!(unescape(&[1, 0, 0, 3, 1, 0, 0, 3, 0, 5]), [1, 0, 0, 1, 0, 0, 0, 5]);
+    }
+
+    #[test]
+    fn every_access_unit_starts_with_a_delimiter_and_keyframes_carry_parameter_sets() {
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let (mut count, mut keyframes, mut max_pts) = (0, 0, 0);
+        while let Some(au) = demuxer.next_access_unit().unwrap() {
+            assert_eq!(&au.data[..7], &AUD, "access unit {count} starts with a delimiter");
+            let types = nal_types(&au.data);
+            assert_eq!(types[0], 35);
+            if au.keyframe {
+                keyframes += 1;
+                assert_eq!(&types[1..4], &[32, 33, 34], "VPS, SPS, PPS in front of a keyframe: {types:?}");
+            } else {
+                assert!(!types.contains(&33), "no parameter sets in a delta frame");
+            }
+            assert!(!types.iter().any(|t| *t == 62 || *t == 63));
+            max_pts = max_pts.max(au.pts_us);
+            count += 1;
+        }
+        assert_eq!(count, 48, "two seconds at 24000/1001 fps");
+        assert!(keyframes >= 4, "keyint 12 gives several keyframes, got {keyframes}");
+        // access units come in decode order, so the last one need not carry the highest timestamp
+        assert!(max_pts > 1_900_000, "{max_pts}");
+    }
+
+    #[test]
+    fn the_delimiter_split_recovers_the_access_units() {
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture())).unwrap();
+        let mut stream = Vec::new();
+        let mut count = 0;
+        while let Some(au) = demuxer.next_access_unit().unwrap() {
+            stream.extend(au.data);
+            count += 1;
+        }
+        assert_eq!(crate::split_access_units(&stream).len(), count);
+    }
+
+    #[test]
+    fn dolby_vision_nal_units_are_dropped() {
+        let mut sample = Vec::new();
+        for (nal_type, payload) in [(19u8, 0xAAu8), (62, 0xBB), (63, 0xCC)] {
+            sample.extend([0, 0, 0, 3, nal_type << 1, 1, payload]);
+        }
+        let (out, keyframe) = to_annex_b(&sample, 4, &[0, 0, 0, 1, 0x40, 1]).unwrap();
+        assert!(keyframe);
+        assert_eq!(nal_types(&out), [35, 32, 19]);
+    }
+
+    #[test]
+    fn frame_rates_snap_to_the_standard_ones() {
+        assert_eq!(snap_fps(1_000_000_000, 41_708_333), (24000, 1001));
+        assert_eq!(snap_fps(1_000_000_000, 41_666_667), (24, 1));
+        assert_eq!(snap_fps(1_000_000_000, 16_683_333), (60000, 1001));
+    }
+
+    /// The NAL unit types of an Annex-B buffer.
+    fn nal_types(data: &[u8]) -> Vec<u8> {
+        let mut types = Vec::new();
+        let mut i = 0;
+        while i + 3 < data.len() {
+            if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                types.push((data[i + 3] >> 1) & 0x3f);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        types
+    }
+}
