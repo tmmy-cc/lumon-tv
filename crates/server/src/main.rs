@@ -9,8 +9,10 @@
 //!   LUMEN_FIXTURES  library JSON used when Jellyfin is not configured
 //!   LUMEN_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
 //!   LUMEN_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
+//!   LUMEN_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
 //!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 
+mod input;
 mod player;
 mod rows;
 
@@ -43,6 +45,8 @@ pub struct App {
     pub default_mode: String,
     /// The item played last, for the page shown after the mode is restored.
     pub last_played: Arc<Mutex<String>>,
+    /// Keys from game controllers, streamed to the page by /api/input.
+    pub input: tokio::sync::broadcast::Sender<String>,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
@@ -53,6 +57,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/pause", post(player::pause))
         .route("/api/stop", post(player::stop))
         .route("/api/player", get(player::status))
+        .route("/api/input", get(input_stream))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
         .with_state(app)
@@ -92,6 +97,17 @@ async fn telemetry(State(app): State<App>, body: String) -> StatusCode {
         None => eprintln!("{body}"),
     }
     StatusCode::NO_CONTENT
+}
+
+/// Server-sent events with the keys of the game controllers, one `data:` line per key.
+async fn input_stream(
+    State(app): State<App>,
+) -> axum::response::sse::Sse<impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>> {
+    use tokio_stream::StreamExt;
+    let keys = tokio_stream::wrappers::BroadcastStream::new(app.input.subscribe())
+        .filter_map(|key| key.ok())
+        .map(|key| Ok(axum::response::sse::Event::default().data(key)));
+    axum::response::sse::Sse::new(keys).keep_alive(axum::response::sse::KeepAlive::default())
 }
 
 fn env(name: &str) -> Option<String> {
@@ -151,7 +167,9 @@ async fn main() {
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
+        input: tokio::sync::broadcast::channel(64).0,
     };
+    input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()));
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
     eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
     axum::serve(listener, router(app, &web)).await.expect("serve");
@@ -184,6 +202,7 @@ mod tests {
             mode_request: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
+            input: tokio::sync::broadcast::channel(64).0,
         }
     }
 
@@ -253,6 +272,20 @@ mod tests {
         let (_, stopped) = post_json(app.clone(), "/api/stop", "").await;
         assert_eq!(stopped["state"], "idle");
         assert_eq!(get_json(app, "/api/player").await["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn controller_keys_arrive_on_the_event_stream() {
+        let state = fixture_app(None);
+        let sender = state.input.clone();
+        let response = router(state, &std::env::temp_dir()).oneshot(Request::get("/api/input").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        sender.send("ArrowDown".to_string()).unwrap();
+        let mut body = response.into_body();
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(2), body.frame()).await.unwrap().unwrap().unwrap();
+        let text = String::from_utf8(frame.into_data().unwrap().to_vec()).unwrap();
+        assert_eq!(text, "data: ArrowDown\n\n");
     }
 
     #[tokio::test]
