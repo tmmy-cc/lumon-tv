@@ -115,3 +115,36 @@ export const metaLine = (item: Item) =>
 
 export const cardSubtitle = (item: Item) =>
   [item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ");
+
+/** What the server reports about the running playback session (`GET /api/player`). */
+export type PlayerStatus = {
+  state: "idle" | "loading" | "playing" | "paused" | "ended" | "error";
+  message?: string | null;
+  positionMs?: number;
+  durationMs?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  transfer?: string;
+  hdr10?: { maxCll: number | null; maxFall: number | null } | null;
+  framesShown?: number;
+  hdmiHdr?: string | null;
+};
+
+const call = async (path: string, init?: RequestInit): Promise<PlayerStatus | null> => {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}${path}`, init);
+    return response.ok ? ((await response.json()) as PlayerStatus) : null;
+  } catch {
+    return null; // no server: the player screen keeps its own clock
+  }
+};
+const post = (path: string, body?: unknown) =>
+  call(path, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+export const api = {
+  play: (id: string) => post("api/play", { id }),
+  stop: () => post("api/stop"),
+  pause: (paused: boolean) => post("api/pause", { paused }),
+  player: () => call("api/player"),
+};

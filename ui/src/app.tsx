@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import {
-  art, audioTracks, cardSubtitle, episodes, library, metaLine, rows, subtitleTracks, tabs,
-  type Item, type Row,
+  api, art, audioTracks, cardSubtitle, episodes, library, metaLine, rows, subtitleTracks, tabs,
+  type Item, type PlayerStatus, type Row,
 } from "./data";
 
 /* ---------------------------------------------------------------- state */
@@ -25,6 +25,8 @@ export type State = {
   menuIdx: number;
   playing: boolean;
   pos: number;
+  /** The server's playback status while a session runs; null without a server. */
+  live: PlayerStatus | null;
 };
 
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
@@ -32,7 +34,7 @@ export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtit
 export const initialState = (): State => ({
   route: "home", zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
-  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006,
+  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -41,7 +43,8 @@ export type Action = { type: "key"; key: string } | { type: "tick"; dt: number }
 
 export function reducer(s: State, a: Action): State {
   if (a.type === "set") return { ...s, ...a.patch };
-  if (a.type === "tick") return s.route === "player" && s.playing ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
+  // with a live session the position comes from the server
+  if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
   if (s.route === "home") return homeKey(s, k);
   if (s.route === "detail") return detailKey(s, k);
@@ -283,7 +286,15 @@ const hms = (sec: number) => {
 
 function Player({ s }: { s: State }) {
   const item = library.find((i) => i.id === s.detailId)!;
-  const total = 3720;
+  const live = s.live;
+  const total = live?.durationMs ? live.durationMs / 1000 : 3720;
+  const stateLabel = live
+    ? { idle: "", loading: "Loading…", playing: "Playing", paused: "Paused", ended: "Ended", error: live.message ?? "Error" }[live.state]
+    : s.playing ? "Playing" : "Paused";
+  const endsAt = new Date(Date.now() + (1 - s.pos) * total * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const liveBadges = live && live.width
+    ? [live.width >= 3800 ? "4K" : live.width >= 1900 ? "HD" : "SD", ...(live.transfer === "pq" ? ["HDR10"] : live.transfer === "hlg" ? ["HLG"] : []), ...(live.hdmiHdr ? [`HDMI ${live.hdmiHdr}`] : [])]
+    : null;
   const iconOf: Record<string, string> = { stop: "stop", chapters: "chapters", back10: "back10", play: s.playing ? "pause" : "play", fwd30: "fwd30", subtitles: "subtitles", audio: "audio", settings: "settings", moon: "moon", info: "info" };
   const geo: Record<string, { size: 72 | 84 | 104; left: number; top: number }> = {
     stop: { size: 72, left: 110, top: 768 }, chapters: { size: 72, left: 196, top: 768 },
@@ -305,7 +316,7 @@ function Player({ s }: { s: State }) {
           <Logo item={item} cls="title-logo" />
           <div className="subtitle">{item.kind === "series" ? `S1 E1  ·  ${episodes[0].title}` : metaLine(item)}</div>
           <div className="clock">{clockText()}</div>
-          <div className="endtime">Ends at 3:59 PM</div>
+          <div className="endtime">Ends at {endsAt}</div>
         </div>
         <div className="bottom">
           {transport.map((b, i) => {
@@ -313,8 +324,8 @@ function Player({ s }: { s: State }) {
             return <GlassButton key={b} size={g.size} left={g.left} top={g.top} icon={iconOf[b]} iconSize={b === "play" ? 48 : 40}
               focused={s.pzone === "transport" && s.pidx === i} on={(b === "subtitles" && false) || undefined} />;
           })}
-          <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{s.playing ? "Playing" : "Paused"}</div>
-          <div className="badges">{(item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"]).slice(0, 4).map((b) => <span className="badge" key={b}>{b}</span>)}<span className="badge">EN</span></div>
+          <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
+          <div className="badges">{(liveBadges ?? (item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"])).slice(0, 4).map((b) => <span className="badge" key={b}>{b}</span>)}<span className="badge">EN</span></div>
           <div className={cx("bar", s.pzone === "scrub" && "f")} style={{ ["--p" as string]: s.pos, ["--c" as string]: Math.min(1, s.pos + 0.06) }}>
             <div className="cache" /><div className="fill" /><div className="nib" style={{ transform: `translate3d(${s.pos * 1700}px, 0, 0)` }} />
           </div>
@@ -375,8 +386,42 @@ export function App() {
     return () => { removeEventListener("resize", fit); removeEventListener("keydown", key); clearInterval(clock); };
   }, []);
 
+  // Play starts a session on the server; the screen follows its status and leaving it stops the session
   useEffect(() => {
-    if (!params.get("demo")) return;
+    if (s.route !== "player") return;
+    let cancelled = false;
+    void api.play(s.detailId).then((status) => {
+      if (!cancelled && status) dispatch({ type: "set", patch: { live: status } });
+    });
+    const poll = setInterval(async () => {
+      const status = await api.player();
+      if (cancelled || !status || status.state === "idle") return;
+      dispatch({ type: "set", patch: { live: status, pos: status.durationMs ? Math.min(1, (status.positionMs ?? 0) / status.durationMs) : 0 } });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearInterval(poll);
+      void api.stop();
+      dispatch({ type: "set", patch: { live: null } });
+    };
+  }, [s.route, s.detailId]);
+
+  // the play/pause button pauses the session
+  useEffect(() => {
+    if (s.route === "player" && s.live) void api.pause(!s.playing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.playing]);
+
+  // ?demo=play opens the focused item and presses Play, as a remote would
+  useEffect(() => {
+    if (params.get("demo") !== "play") return;
+    const first = setTimeout(() => dispatch({ type: "key", key: "Enter" }), 1500);
+    const second = setTimeout(() => dispatch({ type: "key", key: "Enter" }), 3500);
+    return () => { clearTimeout(first); clearTimeout(second); };
+  }, []);
+
+  useEffect(() => {
+    if (!params.get("demo") || params.get("demo") === "play") return;
     const id = setInterval(() => {
       dispatch({ type: "key", key: demoKeys[demoIdx.current % demoKeys.length] });
       demoIdx.current += 1;
