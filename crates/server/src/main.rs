@@ -45,6 +45,8 @@ pub struct App {
     pub default_mode: String,
     /// The item played last, for the page shown after the mode is restored.
     pub last_played: Arc<Mutex<String>>,
+    /// A line of text the player screen shows large (POST /api/note), for on-screen tests.
+    pub note: Arc<Mutex<String>>,
     /// Keys from game controllers, streamed to the page by /api/input.
     pub input: tokio::sync::broadcast::Sender<String>,
 }
@@ -57,6 +59,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/pause", post(player::pause))
         .route("/api/stop", post(player::stop))
         .route("/api/player", get(player::status))
+        .route("/api/note", post(player::note))
         .route("/api/input", get(input_stream))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
@@ -167,6 +170,7 @@ async fn main() {
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
+        note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
     };
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()));
@@ -176,13 +180,13 @@ async fn main() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 
-    fn fixture_app(telemetry: Option<PathBuf>) -> App {
+    pub(crate) fn fixture_app(telemetry: Option<PathBuf>) -> App {
         let items: Vec<Item> = ["m1", "m2", "m3"]
             .iter()
             .map(|id| {
@@ -202,6 +206,7 @@ mod tests {
             mode_request: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
+            note: Arc::new(Mutex::new(String::new())),
             input: tokio::sync::broadcast::channel(64).0,
         }
     }

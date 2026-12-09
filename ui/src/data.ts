@@ -129,6 +129,8 @@ export type PlayerStatus = {
   hdr10?: { maxCll: number | null; maxFall: number | null } | null;
   framesShown?: number;
   hdmiHdr?: string | null;
+  /** A line the server asks the screen to show large (on-screen tests). */
+  note?: string;
 };
 
 const call = async (path: string, init?: RequestInit): Promise<PlayerStatus | null> => {

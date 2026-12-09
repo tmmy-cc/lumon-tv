@@ -147,3 +147,9 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 
 /* ?video=1 on the player route: the page is transparent and the video layer shows through */
 #stage.on-video { background: transparent; }
+
+/* a line the server asks to show large, for on-screen tests (POST /api/note): rainbow text and the pure colours below it */
+.note { position: absolute; left: 0; right: 0; top: 400px; text-align: center; z-index: 5; }
+.note .word { display: inline-block; font: 800 130px/160px Inter; background: linear-gradient(90deg, #ff0000, #ff8000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff); -webkit-background-clip: text; background-clip: text; color: transparent; -webkit-text-fill-color: transparent; }
+.note .swatches { display: flex; justify-content: center; margin-top: 20px; }
+.note .swatches i { width: 150px; height: 90px; }

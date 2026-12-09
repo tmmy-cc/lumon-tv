@@ -130,12 +130,41 @@ pub async fn pause(State(app): State<App>, body: Option<Json<Value>>) -> Json<Va
 }
 
 pub async fn status(State(app): State<App>) -> Json<Value> {
-    Json(status_json(&app.player.lock().unwrap()))
+    let mut json = status_json(&app.player.lock().unwrap());
+    let note = app.note.lock().unwrap().clone();
+    if !note.is_empty() {
+        json["note"] = Value::String(note);
+    }
+    Json(json)
+}
+
+/// Sets the note the player screen shows large; an empty body clears it.
+pub async fn note(State(app): State<App>, body: String) -> StatusCode {
+    *app.note.lock().unwrap() = body.trim().chars().take(60).collect();
+    StatusCode::NO_CONTENT
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_note_shows_in_the_status_until_it_is_cleared() {
+        let app = crate::tests::fixture_app(None);
+        let router = crate::router(app, &std::env::temp_dir());
+        use tower::ServiceExt;
+        let set = axum::http::Request::post("/api/note").body(axum::body::Body::from(" B gamut ")).unwrap();
+        assert_eq!(router.clone().oneshot(set).await.unwrap().status(), StatusCode::NO_CONTENT);
+        let get = |r: axum::Router| async move {
+            use http_body_util::BodyExt;
+            let response = r.oneshot(axum::http::Request::get("/api/player").body(axum::body::Body::empty()).unwrap()).await.unwrap();
+            serde_json::from_slice::<Value>(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+        };
+        assert_eq!(get(router.clone()).await["note"], "B gamut");
+        let clear = axum::http::Request::post("/api/note").body(axum::body::Body::empty()).unwrap();
+        router.clone().oneshot(clear).await.unwrap();
+        assert!(get(router).await.get("note").is_none());
+    }
 
     #[test]
     fn pages_carry_the_screen_state_percent_encoded() {

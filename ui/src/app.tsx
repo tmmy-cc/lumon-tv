@@ -310,6 +310,12 @@ function Player({ s }: { s: State }) {
       {!params.get("video") && (
         <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" /><div className="dim" /></div>
       )}
+      {live?.note && (
+        <div className="note">
+          <div className="word">{live.note}</div>
+          <div className="swatches">{["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff", "#ffffff", "#808080"].map((c) => <i key={c} style={{ background: c }} />)}</div>
+        </div>
+      )}
       <div className={cx("osd", !s.osd && "hidden")}>
         <div className="scrim-top" style={{ height: 320 }} />
         <div className="scrim-bottom" style={{ top: 640, height: 440 }} />
