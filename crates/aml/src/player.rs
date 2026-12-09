@@ -129,9 +129,11 @@ impl Player {
 
     /// Stops the session and waits for it to finish.
     pub fn stop(&mut self) {
+        let start = Instant::now();
         self.shared.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+            eprintln!("player: stopped after {} ms", start.elapsed().as_millis());
         }
     }
 
@@ -277,6 +279,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
         });
 
         outcome = display_loop(shared, &output, eof, writer_error);
+        eprintln!("player: display loop ended");
         display_done.store(true, Ordering::Relaxed);
         // a writer blocked on a full decoder only continues when frames leave the queue: keep it
         // moving until the writer is done
@@ -290,6 +293,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
         }
     });
 
+    eprintln!("player: writer and decoder done");
     write_sysfs("/sys/class/video/disable_video", "1");
     outcome
 }

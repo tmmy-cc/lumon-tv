@@ -171,7 +171,9 @@ impl HevcDecoder {
 impl Drop for HevcDecoder {
     fn drop(&mut self) {
         if self.para.handle >= 0 {
+            let start = std::time::Instant::now();
             unsafe { self.lib.codec_close(&mut *self.para) };
+            eprintln!("decoder: codec_close took {} ms", start.elapsed().as_millis());
         }
         // the video was played disconnected from audio; give the clock sync back for other players
         write_sysfs("/sys/class/tsync/enable", "1");
