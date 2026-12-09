@@ -28,6 +28,8 @@ export type State = {
   pos: number;
   /** The server's playback status while a session runs; null without a server. */
   live: PlayerStatus | null;
+  /** A position (fraction of the duration) the user jumped to and the server has not been told yet. */
+  seek: number | null;
 };
 
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
@@ -35,7 +37,7 @@ export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtit
 export const initialState = (): State => ({
   route: "home", zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
-  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null,
+  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null, seek: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -85,7 +87,14 @@ function detailKey(s: State, k: string): State {
   return s;
 }
 
-const startPlayer = (s: State): State => ({ ...s, route: "player", osd: true, pzone: "transport", pidx: 3, menu: null, playing: true, pos: 0.0006 });
+const startPlayer = (s: State): State => ({ ...s, route: "player", osd: true, pzone: "transport", pidx: 3, menu: null, playing: true, pos: 0.0006, seek: null });
+
+/** Jumps by a number of seconds: the bar moves at once and the server is asked to follow. */
+const jump = (s: State, seconds: number): State => {
+  const duration = s.live?.durationMs ? s.live.durationMs / 1000 : 3720;
+  const pos = clamp(s.pos + seconds / duration, 0, 1);
+  return { ...s, pos, seek: pos };
+};
 
 function playerKey(s: State, k: string): State {
   if (s.menu) {
@@ -97,12 +106,15 @@ function playerKey(s: State, k: string): State {
   }
   if (!s.osd) {
     if (k === "Escape" || k === "Backspace") return { ...s, route: "detail" };
+    // left and right skip with the overlay hidden, as on a remote; everything else only brings the overlay back
+    if (k === "ArrowLeft") return { ...jump(s, -10), osd: true };
+    if (k === "ArrowRight") return { ...jump(s, 30), osd: true };
     return { ...s, osd: true };
   }
   if (k === "Escape" || k === "Backspace") return { ...s, osd: false };
   if (s.pzone === "scrub") {
-    if (k === "ArrowLeft") return { ...s, pos: Math.max(0, s.pos - 0.004) };
-    if (k === "ArrowRight") return { ...s, pos: Math.min(1, s.pos + 0.004) };
+    if (k === "ArrowLeft") return jump(s, -10);
+    if (k === "ArrowRight") return jump(s, 30);
     if (k === "ArrowUp" || k === "ArrowDown") return { ...s, pzone: "transport" };
     return s;
   }
@@ -112,8 +124,8 @@ function playerKey(s: State, k: string): State {
   if (k === "Enter") {
     const b = transport[s.pidx];
     if (b === "play") return { ...s, playing: !s.playing };
-    if (b === "back10") return { ...s, pos: Math.max(0, s.pos - 0.003) };
-    if (b === "fwd30") return { ...s, pos: Math.min(1, s.pos + 0.008) };
+    if (b === "back10") return jump(s, -10);
+    if (b === "fwd30") return jump(s, 30);
     if (b === "stop") return { ...s, route: "detail" };
     if (b === "audio") return { ...s, menu: "audio", menuIdx: 0 };
     if (b === "subtitles") return { ...s, menu: "subs", menuIdx: 0 };
@@ -419,6 +431,15 @@ export function App() {
       dispatch({ type: "set", patch: { live: null } });
     };
   }, [s.route, s.detailId]);
+
+  // a jump on the bar is sent to the server once
+  useEffect(() => {
+    if (s.seek === null) return;
+    const duration = s.live?.durationMs;
+    if (duration) void api.seek(Math.round(s.seek * duration));
+    dispatch({ type: "set", patch: { seek: null } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.seek]);
 
   // the play/pause button pauses the session
   useEffect(() => {

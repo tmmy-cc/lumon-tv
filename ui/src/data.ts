@@ -148,5 +148,6 @@ export const api = {
   play: (id: string) => post("api/play", { id }),
   stop: () => post("api/stop"),
   pause: (paused: boolean) => post("api/pause", { paused }),
+  seek: (positionMs: number) => post("api/seek", { positionMs }),
   player: () => call("api/player"),
 };
