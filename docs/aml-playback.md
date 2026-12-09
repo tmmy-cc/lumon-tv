@@ -75,3 +75,14 @@ The display mode belongs to the process that owns the DRM device, here the brows
 Measured on the box with `p7_fel_woman80s.mkv` (3840x2160 23.976 fps, HDR10 base layer): the browser was in 2160p24hz 2 s after Play, `hdmi_hdr_status` read `HDR10-GAMMA_ST2084`, 314 frames were shown at 34 s; after stop the mode was 1080p60hz and the signal SDR again. `session.sh` arms a watchdog on the box that restores 1080p60hz and starts Kodi after the given time plus 25 s, whatever happens to the connection.
 
 A 4K browser with the scripted UI demo (`--scale=2`) hung the box; the player screen at 2160p is light and ran without trouble.
+
+## Dolby Vision
+
+Kodi on CoreELEC enables Dolby Vision through CRTC properties of the DRM device (`dv_enable`, `dv_ll_policy`, `enable_hdr10plus`, and for a profile 7 file the blob `dv_debug` with the commands `enable_fel 1` and `enable_mel 1`), opens the decoder with `dv_enable` set and, for a dual-layer file, on the stream path (`STREAM_TYPE_STREAM`, `nal_skip_policy` 1 instead of 2).
+
+lumen follows the same steps:
+- The demuxer reports whether an access unit carries a Dolby Vision RPU (NAL unit type 62) or an enhancement layer (type 63). A file with an RPU is read again with those NAL units kept (`LUMEN_NO_DV=1` keeps dropping them and plays the HDR10 base layer). RPU only means `DvMode::Rpu` (frame path), an enhancement layer means `DvMode::Layered` (stream path).
+- The CRTC properties can only be set while no process owns the display, and a non-master `modetest` is refused. The player therefore asks for the state in the mode request file (third line: empty, `rpu` or `layered`), and the supervisor sets it with `tools/wpe/drm-set.py` between stopping the browser and starting it again. The values survive the browser's own mode set.
+- Stop, the watchdog and the supervisor's exit set `dv_enable=0` before Kodi starts.
+
+Measured on the box with `p7_fel_woman80s.mkv` (profile 7 FEL, 3840x2160 at 23.976 fps) on a TV that advertises Dolby Vision (VSVDB V2): the browser restarted in 2160p24hz with `dv_enable=1`; `hdmi_hdr_status` read `DolbyVision-Std`, `dv_status` 3 and `dv_video_on` 1, and the player showed 801 frames in 48 s of playback; after stop the signal was SDR again.
