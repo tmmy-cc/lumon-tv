@@ -13,3 +13,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# matroska-demuxer 0.8.1 with a fix for seeking in files whose cues carry relative positions, see third_party/matroska-demuxer/PATCHES.md
+[patch.crates-io]
+matroska-demuxer = { path = "third_party/matroska-demuxer" }

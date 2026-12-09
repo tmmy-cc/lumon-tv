@@ -16,7 +16,7 @@
           # What the Rust build needs: the workspace and the fixture of the demuxer tests.
           rustSource = lib.fileset.toSource {
             root = ./.;
-            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ];
+            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./third_party ];
           };
 
           # The box is an aarch64 Linux machine; every other host cross-compiles for it.
