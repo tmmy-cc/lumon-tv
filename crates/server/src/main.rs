@@ -7,6 +7,8 @@
 //!   LUMEN_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
 //!   JELLYFIN_URL, JELLYFIN_TOKEN, JELLYFIN_USER   enable the Jellyfin sync
 //!   LUMEN_FIXTURES  library JSON used when Jellyfin is not configured
+//!   LUMEN_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
+//!   LUMEN_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
 //!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 
 mod player;
@@ -35,6 +37,12 @@ pub struct App {
     pub player: Arc<Mutex<Option<aml::Player>>>,
     /// File played for every item when Jellyfin is not configured (LUMEN_PLAY_FILE).
     pub play_file: Option<PathBuf>,
+    /// File the display owner watches for mode requests (LUMEN_MODE_REQUEST); without it the display mode is left alone.
+    pub mode_request: Option<PathBuf>,
+    /// Mode restored when playback ends (LUMEN_DEFAULT_MODE).
+    pub default_mode: String,
+    /// The item played last, for the page shown after the mode is restored.
+    pub last_played: Arc<Mutex<String>>,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
@@ -140,6 +148,9 @@ async fn main() {
         telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
         player: Arc::new(Mutex::new(None)),
         play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
+        mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
+        default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
+        last_played: Arc::new(Mutex::new(String::new())),
     };
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
     eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
@@ -170,6 +181,9 @@ mod tests {
             telemetry: telemetry.map(Arc::new),
             player: Arc::new(Mutex::new(None)),
             play_file: None,
+            mode_request: None,
+            default_mode: "1080p60hz".to_string(),
+            last_played: Arc::new(Mutex::new(String::new())),
         }
     }
 
