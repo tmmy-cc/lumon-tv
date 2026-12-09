@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>wpe bench</title>
+<style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+  .backdrop { position: absolute; inset: 0; width: 1920px; height: 1080px; object-fit: cover; opacity: 0; transition: opacity 600ms; will-change: opacity; }
+  .backdrop.on { opacity: 1; }
+  .scrim { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(6,7,10,.92), rgba(6,7,10,.2)); }
+  .track { position: absolute; left: 110px; top: 600px; width: 4000px; height: 300px; will-change: transform; }
+  .card { position: absolute; top: 0; width: 384px; height: 216px; border-radius: 14px; background-size: cover; will-change: transform; }
+  .glass { position: absolute; width: 84px; height: 84px; background: url(glass_84.png) center / 84px no-repeat; will-change: transform, opacity; }
+  .hud { position: absolute; left: 110px; top: 40px; font: 700 40px sans-serif; color: #fff; }
+</style>
+<img class="backdrop on" id="b0"><img class="backdrop" id="b1">
+<div class="scrim"></div>
+<div class="track" id="track"></div>
+<div id="glasses"></div>
+<div class="hud" id="hud">starting</div>
+<script>
+  const arts = (new URLSearchParams(location.search).get('arts') || '').split(',').filter(Boolean);
+  const back = [document.getElementById('b0'), document.getElementById('b1')];
+  const track = document.getElementById('track');
+  for (let i = 0; i < 12; i++) {
+    const c = document.createElement('div');
+    c.className = 'card';
+    c.style.left = (i * 414) + 'px';
+    c.style.backgroundImage = arts.length ? 'url(art/' + arts[i % arts.length] + '/card.jpg)' : 'linear-gradient(135deg,#345,#789)';
+    track.appendChild(c);
+  }
+  const glasses = document.getElementById('glasses');
+  const gl = [];
+  for (let i = 0; i < 8; i++) {
+    const g = document.createElement('div');
+    g.className = 'glass';
+    g.style.left = (700 + i * 100) + 'px';
+    g.style.top = '940px';
+    glasses.appendChild(g);
+    gl.push(g);
+  }
+  let shown = 0;
+  if (arts.length) {
+    back[0].src = 'art/' + arts[0] + '/backdrop.jpg';
+    back[1].src = 'art/' + arts[1 % arts.length] + '/backdrop.jpg';
+  }
+  setInterval(() => { shown ^= 1; back[shown].classList.add('on'); back[shown ^ 1].classList.remove('on'); }, 2500);
+
+  // animation load: the card track slides back and forth, glass buttons pulse
+  const frames = [];
+  let last = performance.now(), t0 = last, lastReport = last;
+  function tick(now) {
+    frames.push(now - last); last = now;
+    const t = (now - t0) / 1000;
+    const x = -((Math.sin(t * 0.9) * 0.5 + 0.5) * 1600);
+    track.style.transform = 'translate3d(' + x + 'px,0,0)';
+    gl.forEach((g, i) => {
+      const s = 1 + 0.1 * Math.max(0, Math.sin(t * 2 + i));
+      g.style.transform = 'scale(' + s + ')';
+      g.style.opacity = 0.6 + 0.4 * (Math.sin(t * 1.5 + i) * 0.5 + 0.5);
+    });
+    if (now - lastReport >= 2000) {
+      const sorted = frames.slice().sort((a, b) => a - b);
+      const pick = p => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+      const sum = frames.reduce((a, b) => a + b, 0);
+      const report = { fps: +(frames.length * 1000 / sum).toFixed(1), p50: +pick(0.5).toFixed(1), p95: +pick(0.95).toFixed(1), max: +sorted[sorted.length - 1].toFixed(1), frames: frames.length, ua: navigator.userAgent.slice(0, 60) };
+      document.getElementById('hud').textContent = report.fps + ' fps  p95 ' + report.p95 + ' ms';
+      fetch('/telemetry', { method: 'POST', body: JSON.stringify(report) }).catch(() => {});
+      frames.length = 0; lastReport = now;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+</script>
