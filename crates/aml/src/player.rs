@@ -51,6 +51,8 @@ pub struct Status {
     pub frames_shown: u64,
     /// `hdmi_hdr_status` of the HDMI transmitter two seconds into the playback.
     pub hdmi_hdr: Option<String>,
+    /// The display mode that fits the file, if the display advertises it.
+    pub wanted_mode: Option<String>,
 }
 
 struct Shared {
@@ -80,6 +82,7 @@ impl Player {
                 hdr10: None,
                 frames_shown: 0,
                 hdmi_hdr: None,
+                wanted_mode: None,
             }),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -127,6 +130,35 @@ impl Drop for Player {
     }
 }
 
+/// The pixel size of a display mode by its name (`2160p24hz`, `1080p60hz`, `smpte24hz`).
+/// The display mode that fits a video: its own resolution (4K or 1080p) at a refresh rate that is
+/// a multiple of the frame rate, taken from the modes the display advertises (`disp_cap`).
+fn pick_mode(width: u32, height: u32, fps_num: u32, fps_den: u32, advertised: &str) -> Option<String> {
+    let modes: Vec<&str> = advertised.split_whitespace().map(|m| m.trim_end_matches('*')).collect();
+    let lines = if width > 2560 || height > 1440 { "2160p" } else { "1080p" };
+    let fps = fps_num as f64 / fps_den as f64;
+    // 23.976 plays at 24 Hz (the transmitter applies the 1000/1001 fraction itself)
+    let rate = [(24.0, 24), (25.0, 25), (30.0, 30), (50.0, 50), (60.0, 60)]
+        .iter()
+        .find(|(nominal, _)| (fps - nominal).abs() < 0.1 || (fps * 1.001 - nominal).abs() < 0.1)
+        .map(|(_, hz)| *hz)
+        .or_else(|| (fps > 0.0).then(|| if fps <= 30.0 { 24 } else { 60 }))?;
+    let name = format!("{lines}{rate}hz");
+    modes.contains(&name.as_str()).then_some(name)
+}
+
+fn display_size(mode: &str) -> (u32, u32) {
+    if mode.starts_with("smpte") {
+        (4096, 2160)
+    } else if mode.starts_with("2160") {
+        (3840, 2160)
+    } else if mode.starts_with("720") {
+        (1280, 720)
+    } else {
+        (1920, 1080)
+    }
+}
+
 fn set_state(shared: &Shared, state: State) {
     shared.status.lock().unwrap().state = state;
 }
@@ -152,7 +184,13 @@ fn run(shared: &Shared, source: Source) -> Result<()> {
     // show the video layer full screen
     write_sysfs("/sys/class/video/disable_video", "0");
     write_sysfs("/sys/class/video/screen_mode", "1");
-    write_sysfs("/sys/class/video/axis", "0 0 1919 1079");
+    // The display mode belongs to the process that owns the DRM device (the browser), so sysfs writes
+    // are ignored here; the mode that fits the file is reported for whoever starts the browser.
+    let advertised = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/disp_cap").unwrap_or_default();
+    shared.status.lock().unwrap().wanted_mode = pick_mode(info.width, info.height, info.fps_num, info.fps_den, &advertised);
+    let mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default().trim().to_string();
+    let (width, height) = display_size(&mode);
+    write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
 
     let output = VideoOutput::open()?;
     let mut decoder = HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den)?;
@@ -271,4 +309,35 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{display_size, pick_mode};
+
+    #[test]
+    fn the_video_axis_follows_the_display_mode() {
+        assert_eq!(display_size("2160p24hz"), (3840, 2160));
+        assert_eq!(display_size("smpte24hz"), (4096, 2160));
+        assert_eq!(display_size("1080p60hz"), (1920, 1080));
+        assert_eq!(display_size("720p50hz"), (1280, 720));
+        assert_eq!(display_size(""), (1920, 1080));
+    }
+
+    const CAP: &str = "1080i60hz\n1080p60hz*\n1080p24hz\n2160p24hz\n2160p25hz\n2160p30hz\n2160p50hz\n2160p60hz\nsmpte24hz\n";
+
+    #[test]
+    fn the_mode_matches_the_resolution_and_frame_rate() {
+        assert_eq!(pick_mode(3840, 2160, 24000, 1001, CAP).as_deref(), Some("2160p24hz"));
+        assert_eq!(pick_mode(3840, 1600, 24, 1, CAP).as_deref(), Some("2160p24hz"));
+        assert_eq!(pick_mode(1920, 1080, 24000, 1001, CAP).as_deref(), Some("1080p24hz"));
+        assert_eq!(pick_mode(3840, 2160, 50, 1, CAP).as_deref(), Some("2160p50hz"));
+        assert_eq!(pick_mode(3840, 2160, 60000, 1001, CAP).as_deref(), Some("2160p60hz"));
+    }
+
+    #[test]
+    fn a_mode_the_display_does_not_advertise_is_not_chosen() {
+        assert_eq!(pick_mode(3840, 2160, 24, 1, "1080p60hz*\n1080p24hz\n"), None);
+        assert_eq!(pick_mode(1920, 1080, 25, 1, CAP), None);
+    }
 }

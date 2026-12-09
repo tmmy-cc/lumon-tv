@@ -31,6 +31,7 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
         })),
         "framesShown": s.frames_shown,
         "hdmiHdr": s.hdmi_hdr,
+        "wantedMode": s.wanted_mode,
     })
 }
 
