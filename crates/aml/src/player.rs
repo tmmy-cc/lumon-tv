@@ -5,7 +5,7 @@
 //! holds the pending frame and moves the clock forward by the paused time. The status is
 //! readable at any time from other threads.
 
-use crate::{parse_hdr10_sei, write_sysfs, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, write_sysfs, DvHandling, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -58,6 +58,23 @@ pub struct Status {
     pub wanted_mode: Option<String>,
     /// The Dolby Vision mode the file needs.
     pub dv: DvMode,
+    /// The enhancement layer was dropped and the metadata converted to profile 8.1.
+    pub dv_converted: bool,
+}
+
+/// What the user chose for a playback.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlayOptions {
+    /// Output Dolby Vision; off plays a Dolby Vision file as its HDR10 base layer.
+    pub dolby_vision: bool,
+    /// A profile 7 file (with an enhancement layer) plays as profile 8.1: the enhancement layer is dropped and the
+    /// metadata converted. Off keeps both layers (lossless) on the stream path.
+    pub convert_dv_to_81: bool,
+}
+
+/// An environment variable that is set to something; an empty value counts as unset.
+fn env_flag(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
 /// Asks the owner of the display for a mode and a Dolby Vision state (`DvMode::name`).
@@ -77,6 +94,8 @@ struct Shared {
     seek_to: Mutex<Option<u64>>,
     stop_at: Mutex<Option<Instant>>,
     tweaks: Mutex<PlaybackTweaks>,
+    /// The decoder is closed and opened again at a seek, see `run`.
+    reopens_decoder: AtomicBool,
 }
 
 pub struct Player {
@@ -88,7 +107,7 @@ impl Player {
     /// Starts a session and returns at once; the status starts as `Loading`.
     /// `on_mode` is called with the display mode a file needs when the display is in another one; the
     /// session then ends in the `Switching` state and is started again once the mode has changed.
-    pub fn start(source: Source, on_mode: Option<ModeControl>) -> Player {
+    pub fn start(source: Source, on_mode: Option<ModeControl>, options: PlayOptions) -> Player {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
                 state: State::Loading,
@@ -104,16 +123,18 @@ impl Player {
                 hdmi_hdr: None,
                 wanted_mode: None,
                 dv: DvMode::Off,
+                dv_converted: false,
             }),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             seek_to: Mutex::new(None),
             stop_at: Mutex::new(None),
             tweaks: Mutex::new(PlaybackTweaks::default()),
+            reopens_decoder: AtomicBool::new(false),
         });
         let session = shared.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(message) = run(&session, source, on_mode) {
+            if let Err(message) = run(&session, source, on_mode, options) {
                 let mut status = session.status.lock().unwrap();
                 status.state = State::Error;
                 status.message = Some(message);
@@ -254,15 +275,20 @@ fn set_state(shared: &Shared, state: State) {
     shared.status.lock().unwrap().state = state;
 }
 
-fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<()> {
-    let (mut demuxer, info) = HevcDemuxer::open(source.open()?, false)?;
+fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: PlayOptions) -> Result<()> {
+    let (mut demuxer, info) = HevcDemuxer::open(source.open()?, DvHandling::Drop)?;
     let mut first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
-    let mut dv = if std::env::var_os("LUMEN_NO_DV").is_some() { DvMode::Off } else { DvMode::from_flags(first.dv_rpu, first.dv_el) };
-    if dv != DvMode::Off {
-        // the first read dropped the Dolby Vision NAL units: read again with them kept
-        (demuxer, _) = HevcDemuxer::open(source.open()?, true)?;
+    // What happens to the Dolby Vision data: a file with an enhancement layer (profile 7) keeps both layers and
+    // uses the stream path, or, when the user chose it, is converted to profile 8.1 and plays on the single-layer
+    // path, which restarts cleanly at a seek; LUMEN_NO_DV=1 plays the HDR10 base layer.
+    let mut handling = DvHandling::Drop;
+    let mut dv = DvMode::Off;
+    if options.dolby_vision && !env_flag("LUMEN_NO_DV") && (first.dv_rpu || first.dv_el) {
+        handling = if first.dv_el && options.convert_dv_to_81 { DvHandling::ConvertTo81 } else { DvHandling::Keep };
+        // the first read dropped the Dolby Vision NAL units: read again with them
+        (demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
         first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
-        dv = DvMode::from_flags(first.dv_rpu, first.dv_el);
+        dv = if handling == DvHandling::ConvertTo81 { DvMode::Rpu } else { DvMode::from_flags(first.dv_rpu, first.dv_el) };
     }
     {
         let mut status = shared.status.lock().unwrap();
@@ -272,6 +298,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
         status.fps = info.fps_num as f64 / info.fps_den as f64;
         status.transfer = info.transfer;
         status.dv = dv;
+        status.dv_converted = handling == DvHandling::ConvertTo81;
         status.hdr10 = parse_hdr10_sei(&first.data);
         // not every container flags the transfer function; mastering display SEI exists only in PQ and HLG streams
         if status.transfer == Transfer::Sdr && status.hdr10.as_ref().is_some_and(|h| h.primaries.is_some()) {
@@ -301,10 +328,10 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
     write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
 
     shared.tweaks.lock().unwrap().keep_last_frame();
-    let output = VideoOutput::open()?;
-    let mut decoder = HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?;
-    // one segment per start position: a seek ends the segment, the decoder is reset and the next one starts at the target
-    let keep_dv = dv != DvMode::Off;
+    shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
+    let mut output = Some(VideoOutput::open()?);
+    let mut decoder = Some(HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?);
+    // one segment per start position: a seek ends the segment and the next one starts at the target
     let mut target_us = 0u64;
     let mut segment = Some((demuxer, first));
     let outcome = loop {
@@ -313,15 +340,26 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
             None => {
                 set_state(shared, State::Loading);
                 let started = Instant::now();
-                let (mut demuxer, _) = HevcDemuxer::open(source.open()?, keep_dv)?;
+                let (mut demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
                 demuxer.seek(target_us)?;
                 let first = demuxer.next_access_unit()?.ok_or("nothing to play at that position")?;
-                decoder.reset();
+                if dv == DvMode::Layered {
+                    // the enhancement layer is decoded in a pass of its own that a codec_reset leaves in a stale
+                    // state (decode errors, black pictures); the decoder and the video queue are opened again
+                    drop(decoder.take());
+                    drop(output.take());
+                    output = Some(VideoOutput::open()?);
+                    decoder = Some(HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?);
+                } else if let Some(decoder) = decoder.as_mut() {
+                    // the codec and the video queue stay open, so the last frame stays on screen meanwhile
+                    decoder.reset();
+                }
                 eprintln!("player: seek to {} ms prepared in {} ms", target_us / 1000, started.elapsed().as_millis());
                 (demuxer, first)
             }
         };
-        match play_segment(shared, &output, &mut decoder, demuxer, first, target_us) {
+        let (Some(output), Some(decoder)) = (output.as_ref(), decoder.as_mut()) else { break Err("decoder is not open".to_string()) };
+        match play_segment(shared, output, decoder, demuxer, first, target_us) {
             Ok(SegmentEnd::Seek(position)) => target_us = position,
             Ok(SegmentEnd::Done) => break Ok(()),
             Err(e) => break Err(e),
@@ -331,6 +369,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
     shared.tweaks.lock().unwrap().restore_mute();
     // the decoder closes before the video is switched off
     drop(decoder);
+    drop(output);
     eprintln!("player: writer and decoder done");
     write_sysfs("/sys/class/video/disable_video", "1");
     // the blackout policy is restored when the player is dropped
@@ -364,7 +403,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
                 if shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Err(e) = decoder.write(&au.data, au.pts_us.saturating_sub(origin_pts)) {
+                if let Err(e) = decoder.write_until(&au.data, au.pts_us.saturating_sub(origin_pts), &|| shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed)) {
                     result = Err(e);
                     break;
                 }
@@ -384,10 +423,13 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
                 decoder.resume();
             }
             if let Err(e) = &result {
-                eprintln!("player: writer stopped with an error: {e} ({})", since_stop(shared));
+                eprintln!("player: writer stopped: {e} ({})", since_stop(shared));
             }
+            // a write given up on because of a seek or a stop is not an error
             if let Err(e) = result {
-                *writer_error.lock().unwrap() = Some(e);
+                if e != "aborted" {
+                    *writer_error.lock().unwrap() = Some(e);
+                }
             }
             eof.store(true, Ordering::Relaxed);
             // the decoder must stay open until the last frame has been taken from the queue
@@ -430,6 +472,7 @@ enum DisplayEnd {
 
 fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_error: &Mutex<Option<String>>, skip_before_us: u64, base_us: u64, segment_started: Instant) -> Result<DisplayEnd> {
     let mut shown_in_segment = 0u64;
+    let mut dropped_in_segment = 0u64;
     // the first frame shown starts the clock: (its wall time, its timestamp)
     let mut clock_start: Option<(Instant, u64)> = None;
     let mut paused_total = Duration::ZERO;
@@ -478,6 +521,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
         // frames of the keyframe's group before the seek target are decoded but not shown
         if frame.pts_us < skip_before_us {
             output.queue(frame.index, true)?;
+            dropped_in_segment += 1;
             continue;
         }
         // the clock starts at the first shown frame; later frames follow their timestamps
@@ -496,11 +540,13 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
         status.position_us = base_us + frame.pts_us;
         status.frames_shown += 1;
         shown_in_segment += 1;
-        if status.frames_shown == 24 {
+        // a decoder that is reopened at a seek (Dolby Vision with an enhancement layer) switches the Dolby Vision
+        // engine off and on again, and the display needs the HDMI mute to resync; only a reset keeps the signal
+        if status.frames_shown == 24 && !shared.reopens_decoder.load(Ordering::Relaxed) {
             shared.tweaks.lock().unwrap().overlay_survives_restarts();
         }
         if shown_in_segment == 1 {
-            eprintln!("player: first frame of the segment shown {} ms after it started", segment_started.elapsed().as_millis());
+            eprintln!("player: first frame of the segment shown {} ms after it started, {} earlier frames dropped", segment_started.elapsed().as_millis(), dropped_in_segment);
         }
         if status.frames_shown == 48 {
             status.hdmi_hdr = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/hdmi_hdr_status").ok().map(|s| s.trim().to_string());

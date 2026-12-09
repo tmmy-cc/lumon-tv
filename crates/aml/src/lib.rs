@@ -13,8 +13,8 @@ mod player;
 mod source;
 mod video;
 
-pub use demux::{parse_hdr10_sei, AccessUnit, Hdr10, HevcDemuxer, Transfer, VideoInfo};
-pub use player::{ModeControl, ModeRequest, Player, State, Status};
+pub use demux::{parse_hdr10_sei, AccessUnit, DvHandling, Hdr10, HevcDemuxer, Transfer, VideoInfo};
+pub use player::{ModeControl, ModeRequest, PlayOptions, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
 pub use video::{Frame, VideoOutput};
 
@@ -28,6 +28,8 @@ const VIDEO_DEC_FORMAT_HEVC: u32 = 15;
 const EXTERNAL_PTS: usize = 1;
 /// Kodi's `AV_SYNC_THRESH`: 30 seconds on the 90 kHz clock.
 const AV_SYNC_THRESH: u32 = 90_000 * 30;
+/// Free input buffer kept back while the decoder is paused for the prefill.
+const PREFILL_MARGIN: i64 = 256 * 1024;
 /// Frame rate unit of `am_sysinfo.rate`: 96000 / fps.
 const UNIT_FREQ: u64 = 96_000;
 
@@ -66,6 +68,8 @@ impl DvMode {
 pub struct HevcDecoder {
     lib: amcodec,
     para: Box<codec_para_t>,
+    /// The decoder is paused while the first access units are written; `resume` ends this.
+    prefilling: bool,
 }
 
 // SAFETY: the raw pointers in codec_para_t are handles owned by libamcodec; the decoder is used
@@ -84,7 +88,8 @@ impl HevcDecoder {
         para.sub_handle = -1;
         para.audio_utils_handle = -1;
         para.set_has_video(1);
-        para.set_noblock(0);
+        // writes return at once when the input buffer is full, so a writer can give up when a seek or a stop arrives
+        para.set_noblock(1);
         para.set_dv_enable((dv != DvMode::Off) as _);
         para.video_pid = -1;
         para.video_type = vformat_t_VFORMAT_HEVC as i32;
@@ -100,7 +105,7 @@ impl HevcDecoder {
         // frame-based decoding skips NAL units differently from stream-based decoding
         write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if dv == DvMode::Layered { "1" } else { "2" });
 
-        let mut decoder = HevcDecoder { lib, para };
+        let mut decoder = HevcDecoder { lib, para, prefilling: true };
         let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
         if ret != 0 {
             // `decoder` is dropped here without an open codec; Drop only closes an open one
@@ -122,6 +127,7 @@ impl HevcDecoder {
 
     /// Starts (or resumes) output.
     pub fn resume(&mut self) {
+        self.prefilling = false;
         unsafe { self.lib.codec_resume(&mut *self.para) };
     }
 
@@ -129,6 +135,7 @@ impl HevcDecoder {
     /// delay limit again. The codec and the video path stay open, so no black frame appears in between.
     /// Frames taken from the video queue before the reset are gone and must not be queued back.
     pub fn reset(&mut self) {
+        self.prefilling = true;
         unsafe {
             self.lib.codec_pause(&mut *self.para);
             self.lib.codec_reset(&mut *self.para);
@@ -142,6 +149,21 @@ impl HevcDecoder {
 
     /// Writes one access unit with its presentation time in microseconds. Blocks while the decoder's buffer is full.
     pub fn write(&mut self, data: &[u8], pts_us: u64) -> Result<()> {
+        self.write_until(data, pts_us, &|| false)
+    }
+
+    /// Like `write`, but gives up with an error as soon as `abort` returns true.
+    pub fn write_until(&mut self, data: &[u8], pts_us: u64, abort: &dyn Fn() -> bool) -> Result<()> {
+        // A paused decoder consumes nothing: when the first access units fill the input buffer (a 4K keyframe
+        // with its enhancement layer is several megabytes), the write below would wait for ever. Start the
+        // decoder as soon as the unit does not fit with room to spare.
+        if self.prefilling {
+            if let Some(buffer) = self.buffer_status() {
+                if (buffer.free_len as i64) < data.len() as i64 + PREFILL_MARGIN {
+                    self.resume();
+                }
+            }
+        }
         unsafe { self.lib.codec_checkin_pts_us64(&mut *self.para, pts_us) };
         let mut offset = 0usize;
         let mut stalls = 0;
@@ -153,9 +175,18 @@ impl HevcDecoder {
                 stalls = 0;
             } else {
                 // the buffer is full: wait for the decoder to consume
+                if abort() {
+                    return Err("aborted".into());
+                }
                 stalls += 1;
-                if stalls > 400 {
-                    return Err("decoder buffer did not drain for two seconds".into());
+                if stalls == 200 {
+                    // a second without progress: record what the decoder reports
+                    let buffer = self.buffer_status().map(|b| (b.size, b.data_len, b.free_len));
+                    let state = self.decoder_status().map(|v| (v.status, v.error_count, v.width, v.height, v.fps));
+                    eprintln!("decoder: write of {} bytes stalled for a second: input buffer (size, data, free) {:?}, vdec (status, errors, width, height, fps) {:?}, prefilling {}", data.len(), buffer, state, self.prefilling);
+                }
+                if stalls > 6000 {
+                    return Err("decoder buffer did not drain for thirty seconds".into());
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
