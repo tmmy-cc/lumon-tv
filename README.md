@@ -11,9 +11,11 @@ in sync and serves the UI and its data. Roadmap and open work: [PLAN.md](PLAN.md
 |------|---------|
 | `crates/jellyfin` | Jellyfin client (`ureq`), mapping of API items to the UI's data shape including the 4K, Dolby Vision, HDR10+ and Atmos badges, and `Library::sync`: items saved since the last run (`MinDateLastSaved`) plus reconciliation of removals against the full id list |
 | `crates/server` | `lumen-server` (axum): serves the built UI, `GET /api/rows` (Continue Watching from the live resume points, recent movies, series), `GET /api/health`, `POST /telemetry` |
+| `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, and `aml-play`, which plays an HEVC stream on the video layer; see [docs/aml-playback.md](docs/aml-playback.md) |
 | `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; keyboard navigation (arrow keys, Enter, Escape); glass controls, audio and subtitle menus, a glass progress bar |
 | `tools/wpe/` | Runs the WPE WebKit browser on the box's display and reports frame rate, memory and CPU; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/fetch-artwork.sh` | Downloads posters, cards, backdrops and logos of the fixture items from Jellyfin (they are not in git) |
+| `tools/aml-play-on-box.sh`, `tools/gen-aml-bindings.sh` | play a clip on the box; regenerate the libamcodec bindings |
 | `tools/shot.sh` | Screenshots the built UI at exactly 1920x1080 with headless Chrome |
 
 ## Design rules
@@ -81,14 +83,16 @@ WPE WebKit 2.48.3 (`cog` 0.18.4) in a Debian trixie chroot on CoreELEC 22, Mali-
 | CPU | 70 to 90 % idle |
 | Player page in video mode (transparent), patched cog | 62 fps in every window, plane `osd0` in format `AB24` with "pixel blend mode" Pre-multiplied |
 
+| Hardware video: 3840x2160 HDR10 HEVC through `libamcodec`, UI on the plane at the same time | 385 frames in 16.0 s (24.02 fps), frames released 0.1 ms late at the median and 0.2 ms at worst, video layer 23 in, 23 out, 0 dropped per second |
+
 Sizes: `lumen-server` 2.3 MB (stripped aarch64), UI JavaScript 241 KB (77 KB gzip),
 CSS 10 KB, WPE root filesystem 465 MB on disk.
 
 ## Tests
 
-12 Rust tests: badge derivation, mapping of API items, a sync against a mock Jellyfin
+18 Rust tests: badge derivation, mapping of API items, a sync against a mock Jellyfin
 (first sync, incremental sync with `MinDateLastSaved`, removal), library persistence,
-the row builder, and the HTTP endpoints.
+the row builder, the HTTP endpoints, the access unit splitter and the C layouts of `codec_para_t` and `v4l2_buffer`.
 
 ## License
 

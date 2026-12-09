@@ -1,0 +1,57 @@
+# Hardware video playback on the box
+
+How `crates/aml` plays video on the Amlogic hardware decoder and video layer, and what has
+been measured.
+
+## Pieces
+
+- `libamcodec.so` is a proprietary prebuilt library. CoreELEC ships it in the package
+  `libamcodec` (a tarball from `sources.coreelec.org`, SHA-256 `53134b39...`) together with
+  its headers; the library on the box (`/usr/lib/libamcodec.so.0.0`) is the same file
+  (SHA-256 `16addd9f...`). `tools/gen-aml-bindings.sh` downloads the package, checks it and
+  generates `crates/aml/src/bindings.rs` with bindgen; the headers stay in `~/.cache`.
+  The bindings load the library with dlopen, so nothing links against it.
+- The decoder is opened as in Kodi (`CAMLCodec::OpenDecoder`) for HEVC without Dolby Vision:
+  `stream_type` ES video, `video_type` `VFORMAT_HEVC`, `am_sysinfo.format` 15
+  (`VIDEO_DEC_FORMAT_HEVC`), `rate` 96000/fps, `param` `EXTERNAL_PTS`, `dec_mode` frame,
+  `video_path` `FRAME_BASE_PATH_AMLVIDEO_AMVIDEO`; then `codec_init`, `codec_pause`,
+  `codec_set_cntl_mode(0)`, a 1000 ms delay limit, the 30 s sync threshold,
+  `/sys/class/tsync/enable` 0 and `/sys/class/video/freerun_mode` 1.
+- Access units are written with `codec_checkin_pts_us64` and `codec_write`. The stream is
+  split at access unit delimiters (`hevc_metadata=aud=insert`).
+
+## The frame queue
+
+With the frame-based AMVIDEO path the decoder does not show frames by itself. Decoded frames
+are handed to the V4L2 device `/dev/video10`:
+
+- `VIDIOC_DQBUF` (type `VIDEO_CAPTURE`, no buffer setup) returns the next frame: its index and
+  its presentation time, packed as `tv_sec << 32 | tv_usec` in microseconds.
+- `VIDIOC_QBUF` with that index shows the frame; with `V4L2_BUF_FLAG_DONE` it drops it.
+- A frame that is never dequeued stalls the decoder after two frames: without the queue the
+  first run decoded one frame, filled the stream buffer and showed `vpts` 0.
+
+## Measured (9 December 2026)
+
+The HDR10 base layer (Main 10, BT.2020, PQ) of the profile 7 sample, 3840x2160 at
+24000/1001 fps, cut to 25 s with `filter_units=remove_types=62|63`, played by `aml-play` while
+the transparent UI page is on the display:
+
+| Measurement | Result |
+|-------------|--------|
+| Decoder | `amvdec_h265`, 3840x2160, 24 fps, 0 errors |
+| Frames shown | 385 in 16.0 s (24.02 fps); 337 in 14.0 s (24.01 fps) in the second run |
+| Release lateness against the presentation time | median 0.1 ms, 95th percentile 0.1 ms, maximum 0.2 ms |
+| Video layer counters in steady state | input 23, output 23, dropped 0 per second |
+| `/sys/class/tsync/videostarted` | 1 |
+
+The picture itself has not been looked at on the TV; the evidence is the layer counters and
+the kernel log (`First I frame decoded`).
+
+## Tools
+
+| File | Purpose |
+|------|---------|
+| `crates/aml` | library (`HevcDecoder`, `VideoOutput`, `split_access_units`) and the `aml-play` binary |
+| `tools/aml-play-on-box.sh` | plays a clip with Kodi stopped (no display is driven, so frames do not advance) |
+| `tools/wpe/run-on-box.sh` with `RUN_AFTER` | starts the browser UI, then runs `aml-play` on top of it |

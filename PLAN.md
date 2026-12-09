@@ -12,14 +12,18 @@ Dolby Vision video (Kodi renders its GUI into a buffer and converts it before co
 
 ## 2. Video playback
 
-Kodi plays through the vendor library `libamcodec` and the hardware video plane;
-Dolby Vision is handled by the kernel. Details and the source references are in
-`~/Development/docker/docs/media-player-app.md`.
+HEVC without Dolby Vision plays on the hardware layer (see [docs/aml-playback.md](docs/aml-playback.md)).
+Open:
 
-- Rust FFI for `libamcodec` (`codec_para_t`, `codec_write`, `codec_checkin_hdr10p_data`).
-- Demux with libavformat, Annex-B conversion, Dolby Vision profile 7 to 8 conversion
-  (the `dolby_vision` crate), HDR10+ metadata, PTS and `tsync`.
-- First milestone: one Dolby Vision file on the hardware plane with the UI on top.
+- Demux real files with libavformat instead of a pre-cut elementary stream, including
+  Annex-B conversion and the delimiters the splitter needs.
+- Dolby Vision: `dv_enable`, profile 7 to 8 conversion (the `dolby_vision` crate), the
+  `dec_mode` stream path for FEL, and the DRM/sysfs policy properties Kodi sets.
+- HDR10 static metadata (the `config` string of `codec_para_t`) and HDR10+ through
+  `codec_checkin_hdr10p_data`; without them the TV is not told the picture is HDR.
+- Pause, seek, end of stream, the other codecs (H.264, AV1, VP9), and a video clock shared
+  with audio instead of the free-running release.
+- A look at the picture on the TV: the measurements so far are layer counters.
 
 ## 3. Display mode
 
