@@ -27,6 +27,73 @@ struct Page {
     total_record_count: usize,
 }
 
+/// A signed-in user: what the server needs to keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    pub token: String,
+    pub user_id: String,
+    pub user_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ApiUser {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthResult {
+    access_token: String,
+    user: ApiUser,
+}
+
+/// The `X-Emby-Authorization` header names this client to the server.
+const AUTH_HEADER: &str = "MediaBrowser Client=\"Lumen\", Device=\"CoreELEC\", DeviceId=\"lumen-coreelec\", Version=\"0.1.0\"";
+
+/// Adds `http://` to an address typed without a scheme and drops a trailing slash.
+pub fn normalize_url(address: &str) -> String {
+    let address = address.trim();
+    let with_scheme = if address.contains("://") { address.to_string() } else { format!("http://{address}") };
+    with_scheme.trim_end_matches('/').to_string()
+}
+
+/// A readable reason that never contains what was sent (password, token).
+fn describe(error: ureq::Error) -> Error {
+    match error {
+        ureq::Error::Status(401, _) | ureq::Error::Status(403, _) => "the server refused the user name, password or token".into(),
+        ureq::Error::Status(404, _) => "the address is not a Jellyfin server".into(),
+        ureq::Error::Status(code, _) => format!("the server answered {code}").into(),
+        ureq::Error::Transport(t) => format!("cannot reach the server: {}", t.kind()).into(),
+    }
+}
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(15)).build()
+}
+
+/// Signs in with a user name and password and returns the access token the server created for this device.
+/// The password is sent once to the server and kept nowhere.
+pub fn authenticate(address: &str, username: &str, password: &str) -> Result<Session> {
+    let base = normalize_url(address);
+    let response = agent()
+        .post(&format!("{base}/Users/AuthenticateByName"))
+        .set("X-Emby-Authorization", AUTH_HEADER)
+        .send_json(serde_json::json!({ "Username": username, "Pw": password }))
+        .map_err(describe)?;
+    let result: AuthResult = response.into_json()?;
+    Ok(Session { token: result.access_token, user_id: result.user.id, user_name: result.user.name })
+}
+
+/// Checks an access token (an API key made in the Jellyfin dashboard, or one from an earlier sign-in) and finds its user.
+pub fn identify(address: &str, token: &str) -> Result<Session> {
+    let base = normalize_url(address);
+    let response = agent().get(&format!("{base}/Users/Me")).set("X-Emby-Token", token).call().map_err(describe)?;
+    let user: ApiUser = response.into_json()?;
+    Ok(Session { token: token.to_string(), user_id: user.id, user_name: user.name })
+}
+
 #[derive(Clone)]
 pub struct Client {
     base: String,
@@ -140,6 +207,78 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::io::{Read, Write};
+
+    /// Answers one request with `status` and `body`; returns the base URL and the request as received.
+    fn answer_once(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            // the whole request first: headers, then as many body bytes as Content-Length says
+            let mut received = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap();
+                received.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&received).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end].to_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if received.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&received).to_string();
+            let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            request
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn addresses_get_a_scheme_and_lose_the_trailing_slash() {
+        assert_eq!(normalize_url("192.168.1.5:8096"), "http://192.168.1.5:8096");
+        assert_eq!(normalize_url(" https://jf.example/ "), "https://jf.example");
+    }
+
+    #[test]
+    fn signing_in_returns_the_token_and_sends_the_credentials_once_in_the_body() {
+        let (url, request) = answer_once("200 OK", r#"{"AccessToken":"tok123","User":{"Id":"u1","Name":"thomas"},"ServerId":"s"}"#);
+        let session = authenticate(&url, "thomas", "s3cret").unwrap();
+        assert_eq!(session, Session { token: "tok123".into(), user_id: "u1".into(), user_name: "thomas".into() });
+        let request = request.join().unwrap();
+        assert!(request.starts_with("POST /Users/AuthenticateByName"), "{request}");
+        assert!(request.to_lowercase().contains("x-emby-authorization: mediabrowser client=\"lumen\""));
+        assert!(request.contains(r#""Username":"thomas""#) && request.contains(r#""Pw":"s3cret""#));
+    }
+
+    #[test]
+    fn a_wrong_password_gives_a_reason_without_the_password() {
+        let (url, _) = answer_once("401 Unauthorized", "{}");
+        let error = authenticate(&url, "thomas", "s3cret").unwrap_err().to_string();
+        assert!(error.contains("refused"), "{error}");
+        assert!(!error.contains("s3cret"));
+    }
+
+    #[test]
+    fn a_token_is_checked_by_asking_who_it_belongs_to() {
+        let (url, request) = answer_once("200 OK", r#"{"Id":"u9","Name":"kodi"}"#);
+        let session = identify(&url, "apikey").unwrap();
+        assert_eq!((session.user_id.as_str(), session.user_name.as_str(), session.token.as_str()), ("u9", "kodi", "apikey"));
+        let request = request.join().unwrap();
+        assert!(request.starts_with("GET /Users/Me") && request.to_lowercase().contains("x-emby-token: apikey"), "{request}");
+    }
+
+    #[test]
+    fn an_unreachable_server_is_reported_without_the_address_details() {
+        let error = identify("http://127.0.0.1:1", "t").unwrap_err().to_string();
+        assert!(error.contains("cannot reach"), "{error}");
+    }
 
     #[test]
     fn stream_url_points_at_the_original_file_with_the_token() {
