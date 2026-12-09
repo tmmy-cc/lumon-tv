@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import { markFrames } from "./fps";
 import {
   api, art, audioTracks, cardSubtitle, episodes, library, metaLine, rows, subtitleTracks, tabs,
   type Item, type PlayerStatus, type Row,
@@ -373,6 +374,8 @@ export function App() {
   });
   const [scale, setScale] = useState(1);
   const demoIdx = useRef(0);
+  const stateRef = useRef(s);
+  stateRef.current = s;
 
   useEffect(() => {
     const fit = () => setScale(Math.min(innerWidth / 1920, innerHeight / 1080));
@@ -425,7 +428,9 @@ export function App() {
   useEffect(() => {
     if (!params.get("demo") || params.get("demo") === "play") return;
     const id = setInterval(() => {
-      dispatch({ type: "key", key: demoKeys[demoIdx.current % demoKeys.length] });
+      const key = demoKeys[demoIdx.current % demoKeys.length];
+      markFrames(`${key} @${stateRef.current.route}`);
+      dispatch({ type: "key", key });
       demoIdx.current += 1;
     }, 650);
     return () => clearInterval(id);

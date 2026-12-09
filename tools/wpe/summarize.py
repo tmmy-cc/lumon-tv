@@ -28,3 +28,16 @@ print("windows at 55 fps or more: %d%%" % round(100 * sum(1 for f in fps if f >=
 print("windows below 45 fps:      %d%%" % round(100 * sum(1 for f in fps if f < 45) / len(fps)))
 print("p95 frame time: median %.0f ms  worst %.0f ms   (16.7 ms = 60 fps)" % (statistics.median(p95), max(p95)))
 print("longest single frame: %.0f ms" % max(w["max"] for w in windows))
+
+# per demo step: frames, mean and worst frame time, over all windows
+steps = {}
+for w in windows:
+    for name, (n, mean, worst) in w.get("steps", {}).items():
+        a = steps.setdefault(name, [0, 0.0, 0.0])
+        a[0] += n
+        a[1] += n * mean
+        a[2] = max(a[2], worst)
+if steps:
+    print("%-26s %6s %9s %8s" % ("step (key @screen)", "frames", "mean ms", "worst ms"))
+    for name, (n, total, worst) in sorted(steps.items(), key=lambda kv: -kv[1][1] / kv[1][0]):
+        print("%-26s %6d %9.1f %8.0f" % (name, n, total / n, worst))
