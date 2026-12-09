@@ -396,6 +396,8 @@ export function App() {
     const poll = setInterval(async () => {
       const status = await api.player();
       if (cancelled || !status || status.state === "idle") return;
+      // the file is over: back to the detail screen, which also stops the session
+      if (status.state === "ended") { dispatch({ type: "set", patch: { route: "detail" } }); return; }
       dispatch({ type: "set", patch: { live: status, pos: status.durationMs ? Math.min(1, (status.positionMs ?? 0) / status.durationMs) : 0 } });
     }, 500);
     return () => {
@@ -414,7 +416,7 @@ export function App() {
 
   // ?demo=play opens the focused item and presses Play, as a remote would
   useEffect(() => {
-    if (params.get("demo") !== "play") return;
+    if (params.get("demo") !== "play" || s.route !== "home") return;
     const first = setTimeout(() => dispatch({ type: "key", key: "Enter" }), 1500);
     const second = setTimeout(() => dispatch({ type: "key", key: "Enter" }), 3500);
     return () => { clearTimeout(first); clearTimeout(second); };
