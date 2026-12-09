@@ -61,3 +61,17 @@ the kernel log (`First I frame decoded`).
 The UI's player screen calls `POST /api/play {id}` on open and `POST /api/stop` on leaving. The server resolves the item to a source: the Jellyfin original-file URL (`/Videos/<id>/stream?static=true`, read with range requests) or the file in `LUMEN_PLAY_FILE` when Jellyfin is not configured. `GET /api/player` reports state, position, stream format and `hdmi_hdr_status`, and the UI polls it every 500 ms.
 
 Measured on the box with `demo=play` (UI opens the focused item and presses Play) and `p7_fel_woman80s.mkv`: 292 frames shown at position 12.1 s of 120.0 s, 3840x2160 at 23.976 fps, `hdmiHdr` SDR because the AVR's reduced EDID was active (TV off).
+
+## Display mode and HDR
+
+The display mode belongs to the process that owns the DRM device, here the browser: writes to `/sys/class/display/mode` are accepted and ignored while it runs. The browser picks its mode at start-up from `COG_PLATFORM_DRM_VIDEO_MODE`, so a mode change is a browser restart.
+
+`tools/wpe/supervise.sh` (started by `tools/wpe/session.sh`) runs lumen-server and the browser and restarts the browser when the server writes a request file (mode on the first line, page on the second):
+
+1. Play: the session reads the file, finds the mode that fits it (`pick_mode`: 2160p or 1080p at 24, 25, 30, 50 or 60 Hz, only if the display advertises it) and, if the display is in another mode, asks for it and ends in the state `switching`.
+2. The browser restarts in that mode on the player screen; the UI calls `/api/play` again and the file plays. The video axis covers the whole mode (`0 0 3839 2159` at 2160p).
+3. Stop or end of file: the server asks for 1080p60hz and the detail screen.
+
+Measured on the box with `p7_fel_woman80s.mkv` (3840x2160 23.976 fps, HDR10 base layer): the browser was in 2160p24hz 2 s after Play, `hdmi_hdr_status` read `HDR10-GAMMA_ST2084`, 314 frames were shown at 34 s; after stop the mode was 1080p60hz and the signal SDR again. `session.sh` arms a watchdog on the box that restores 1080p60hz and starts Kodi after the given time plus 25 s, whatever happens to the connection.
+
+A 4K browser with the scripted UI demo (`--scale=2`) hung the box; the player screen at 2160p is light and ran without trouble.
