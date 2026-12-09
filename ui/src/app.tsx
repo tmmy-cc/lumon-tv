@@ -383,10 +383,13 @@ export function App() {
     addEventListener("resize", fit);
     const key = (e: KeyboardEvent) => { dispatch({ type: "key", key: e.key }); e.preventDefault(); };
     addEventListener("keydown", key);
+    // game controllers: the server reads them and streams their keys
+    const pad = params.get("still") ? null : new EventSource(`${import.meta.env.BASE_URL}api/input`);
+    if (pad) pad.onmessage = (e) => dispatch({ type: "key", key: e.data });
     // the playback position moves four times a second; a transition on the bar smooths it
     let last = performance.now();
     const clock = setInterval(() => { const now = performance.now(); dispatch({ type: "tick", dt: (now - last) / 1000 }); last = now; }, 250);
-    return () => { removeEventListener("resize", fit); removeEventListener("keydown", key); clearInterval(clock); };
+    return () => { removeEventListener("resize", fit); removeEventListener("keydown", key); pad?.close(); clearInterval(clock); };
   }, []);
 
   // Play starts a session on the server; the screen follows its status and leaving it stops the session
