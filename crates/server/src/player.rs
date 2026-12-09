@@ -42,7 +42,8 @@ fn resolve_source(app: &App, id: &str) -> Option<aml::Source> {
     if !app.library.read().unwrap().get(id).is_some() {
         return None;
     }
-    match &app.client {
+    let client = app.client.read().unwrap().clone();
+    match &client {
         Some(client) => Some(aml::Source::Http(client.stream_url(id))),
         None => app.play_file.clone().map(aml::Source::File),
     }

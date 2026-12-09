@@ -13,6 +13,7 @@
 //!   LUMEN_SETTINGS      JSON file the user's settings are kept in
 //!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 
+mod account;
 mod display;
 mod input;
 mod player;
@@ -33,10 +34,25 @@ use std::{
 };
 use tower_http::services::ServeDir;
 
+impl App {
+    /// Writes the settings and the Jellyfin account to the settings file, if there is one.
+    pub fn persist(&self) -> std::io::Result<()> {
+        match &self.settings_path {
+            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone() }.save(path),
+            None => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct App {
     pub library: Arc<RwLock<Library>>,
-    pub client: Option<Client>,
+    /// The Jellyfin connection; replaced when the user signs in or out.
+    pub client: Arc<RwLock<Option<Client>>>,
+    /// The Jellyfin account kept in the settings file.
+    pub credentials: Arc<RwLock<Option<settings::Credentials>>>,
+    /// Wakes the sync loop after a sign-in.
+    pub resync: Arc<tokio::sync::Notify>,
     pub telemetry: Option<Arc<PathBuf>>,
     /// The running playback session, if any.
     pub player: Arc<Mutex<Option<aml::Player>>>,
@@ -71,6 +87,10 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/note", post(player::note))
         .route("/api/settings", get(settings::get).post(settings::post))
         .route("/api/display", get(display::get))
+        .route("/api/jellyfin", get(account::status))
+        .route("/api/jellyfin/login", post(account::login))
+        .route("/api/jellyfin/token", post(account::token))
+        .route("/api/jellyfin/logout", post(account::logout))
         .route("/api/input", get(input_stream))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
@@ -79,12 +99,13 @@ pub fn router(app: App, web: &Path) -> Router {
 
 async fn health(State(app): State<App>) -> Json<serde_json::Value> {
     let items = app.library.read().unwrap().len();
-    Json(serde_json::json!({ "ok": true, "items": items, "jellyfin": app.client.is_some() }))
+    Json(serde_json::json!({ "ok": true, "items": items, "jellyfin": app.client.read().unwrap().is_some() }))
 }
 
 async fn api_rows(State(app): State<App>) -> Result<Json<rows::Rows>, StatusCode> {
     // The resume points change whenever something is watched, so they are read live; the rest comes from the synced library.
-    let resume: Vec<Item> = match app.client.clone() {
+    let current_client = app.client.read().unwrap().clone();
+    let resume: Vec<Item> = match current_client {
         Some(client) => tokio::task::spawn_blocking(move || client.resume(12))
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -134,8 +155,11 @@ async fn main() {
     let web = PathBuf::from(env("LUMEN_WEB").unwrap_or_else(|| "ui/dist".into()));
     let cache = PathBuf::from(env("LUMEN_CACHE").unwrap_or_else(|| "library.json".into()));
 
-    let client = match (env("JELLYFIN_URL"), env("JELLYFIN_TOKEN"), env("JELLYFIN_USER")) {
-        (Some(url), Some(token), Some(user)) => Some(Client::new(&url, &token, &user)),
+    // the settings file holds the Jellyfin account; the environment is the fallback
+    let stored = env("LUMEN_SETTINGS").map(|p| settings::Stored::load(std::path::Path::new(&p))).unwrap_or_default();
+    let client = match (&stored.jellyfin, env("JELLYFIN_URL"), env("JELLYFIN_TOKEN"), env("JELLYFIN_USER")) {
+        (Some(c), _, _, _) => Some(Client::new(&c.url, &c.token, &c.user_id)),
+        (None, Some(url), Some(token), Some(user)) => Some(Client::new(&url, &token, &user)),
         _ => None,
     };
 
@@ -148,26 +172,35 @@ async fn main() {
     };
     let library = Arc::new(RwLock::new(library));
 
-    if let Some(client) = client.clone() {
-        let library = library.clone();
+    let client = Arc::new(RwLock::new(client));
+    let resync = Arc::new(tokio::sync::Notify::new());
+    {
+        let (client, library, cache, resync) = (client.clone(), library.clone(), cache.clone(), resync.clone());
         tokio::spawn(async move {
             loop {
-                let (client, library, cache) = (client.clone(), library.clone(), cache.clone());
-                // the copy is synced without holding any lock; readers see the old library until the swap
-                let result = tokio::task::spawn_blocking(move || {
-                    let mut working = library.read().unwrap().clone();
-                    let delta = working.sync(&client)?;
-                    let _ = working.save(&cache);
-                    *library.write().unwrap() = working;
-                    Ok::<_, jellyfin::Error>(delta)
-                })
-                .await;
-                match result {
-                    Ok(Ok(delta)) => eprintln!("sync: {} changed, {} removed", delta.upserted, delta.removed.len()),
-                    Ok(Err(error)) => eprintln!("sync failed: {error}"),
-                    Err(error) => eprintln!("sync task failed: {error}"),
+                let current = client.read().unwrap().clone();
+                if let Some(current) = current {
+                    let (library, cache) = (library.clone(), cache.clone());
+                    // the copy is synced without holding any lock; readers see the old library until the swap
+                    let result = tokio::task::spawn_blocking(move || {
+                        let mut working = library.read().unwrap().clone();
+                        let delta = working.sync(&current)?;
+                        let _ = working.save(&cache);
+                        *library.write().unwrap() = working;
+                        Ok::<_, jellyfin::Error>(delta)
+                    })
+                    .await;
+                    match result {
+                        Ok(Ok(delta)) => eprintln!("sync: {} changed, {} removed", delta.upserted, delta.removed.len()),
+                        Ok(Err(error)) => eprintln!("sync failed: {error}"),
+                        Err(error) => eprintln!("sync task failed: {error}"),
+                    }
                 }
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                // a sign-in wakes the loop at once
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                    _ = resync.notified() => {}
+                }
             }
         });
     }
@@ -175,6 +208,8 @@ async fn main() {
     let app = App {
         library,
         client,
+        credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
+        resync,
         telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
         player: Arc::new(Mutex::new(None)),
         play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
@@ -182,7 +217,7 @@ async fn main() {
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
         dv_state: Arc::new(Mutex::new(String::new())),
-        settings: Arc::new(RwLock::new(env("LUMEN_SETTINGS").map(|p| settings::Settings::load(std::path::Path::new(&p))).unwrap_or_default())),
+        settings: Arc::new(RwLock::new(stored.settings.clone())),
         settings_path: env("LUMEN_SETTINGS").map(PathBuf::from),
         note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
@@ -213,7 +248,9 @@ pub(crate) mod tests {
             .collect();
         App {
             library: Arc::new(RwLock::new(Library::from_items(items))),
-            client: None,
+            client: Arc::new(RwLock::new(None)),
+            credentials: Arc::new(RwLock::new(None)),
+            resync: Arc::new(tokio::sync::Notify::new()),
             telemetry: telemetry.map(Arc::new),
             player: Arc::new(Mutex::new(None)),
             play_file: None,
@@ -228,7 +265,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn get_json(router: Router, uri: &str) -> serde_json::Value {
+    pub(crate) async fn get_json(router: Router, uri: &str) -> serde_json::Value {
         let response = router.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
@@ -252,7 +289,7 @@ pub(crate) mod tests {
         assert_eq!(json["jellyfin"], false);
     }
 
-    async fn post_json(router: Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
+    pub(crate) async fn post_json(router: Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {
         let request = Request::post(uri).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
         let response = router.oneshot(request).await.unwrap();
         let status = response.status();
@@ -279,7 +316,7 @@ pub(crate) mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(json["convertDvTo81"], true);
         assert_eq!(get_json(app, "/api/settings").await["convertDvTo81"], true);
-        assert!(settings::Settings::load(&path).convert_dv_to_81, "the file has the new value");
+        assert!(settings::Stored::load(&path).settings.convert_dv_to_81, "the file has the new value");
         let _ = std::fs::remove_file(path);
     }
 
