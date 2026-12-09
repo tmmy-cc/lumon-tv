@@ -86,3 +86,14 @@ lumen follows the same steps:
 - Stop, the watchdog and the supervisor's exit set `dv_enable=0` before Kodi starts.
 
 Measured on the box with `p7_fel_woman80s.mkv` (profile 7 FEL, 3840x2160 at 23.976 fps) on a TV that advertises Dolby Vision (VSVDB V2): the browser restarted in 2160p24hz with `dv_enable=1`; `hdmi_hdr_status` read `DolbyVision-Std`, `dv_status` 3 and `dv_video_on` 1, and the player showed 801 frames in 48 s of playback; after stop the signal was SDR again.
+
+### Leaving Dolby Vision
+
+The first version switched `dv_enable` off straight after the browser was stopped. That left the engine powered (`dv_status` 3, `dv_video_on` 1, `dv_mode` 1) and the colours of everything afterwards, Kodi included, were wrong until Kodi played and stopped a Dolby Vision file itself. Kodi's close sequence (`CAMLCodec::CloseDecoder`) is the reference:
+
+1. the decoder is closed and the video layer switched off while the display owner still scans out;
+2. `tsync/enable` goes back to 1;
+3. it waits until `dv_status` and `dv_video_on` read 0 (the engine powers down);
+4. `dv_policy` 1, `enable_hdr10plus` 1, `dv_enable` 0, then the `dv_debug` commands `enable_fel 0`, `enable_mel 0`, `force_unmap`.
+
+lumen follows it: stop ends the player first and only then writes the restore request; the supervisor waits for the status properties (`drm-set.py --wait`) before it stops the browser, then applies step 4; the decoder gives `tsync` back when it closes.

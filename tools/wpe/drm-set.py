@@ -4,6 +4,10 @@ A numeric value is set as it is; any other value is passed as a blob (the Dolby 
 commands such as "enable_fel 1" from the blob property dv_debug). The properties can only be set
 while no other process owns the display, so the supervisor runs this between stopping the browser and
 starting it again. Prints one line per property.
+
+`--wait name=value ... [--timeout seconds]` instead waits until the properties have those values (read-only
+status properties such as dv_status and dv_video_on are readable while another process owns the display)
+and exits 1 on timeout.
 """
 import ctypes
 import os
@@ -39,6 +43,34 @@ ids = {}
 for i in range(props.count_props):
     prop = drm.drmModeGetProperty(fd, props.props[i]).contents
     ids[prop.name.decode()] = prop.prop_id
+
+def value_of(prop_id):
+    current = drm.drmModeObjectGetProperties(fd, crtc, DRM_MODE_OBJECT_CRTC).contents
+    for i in range(current.count_props):
+        if current.props[i] == prop_id:
+            return current.prop_values[i]
+    return None
+
+
+if sys.argv[1:2] == ["--wait"]:
+    import time
+    args = sys.argv[2:]
+    timeout = 5.0
+    if "--timeout" in args:
+        i = args.index("--timeout")
+        timeout = float(args[i + 1])
+        del args[i:i + 2]
+    wanted = {a.partition("=")[0]: int(a.partition("=")[2]) for a in args}
+    deadline = time.time() + timeout
+    while True:
+        seen = {name: value_of(ids[name]) for name in wanted}
+        if seen == wanted:
+            print("reached", seen)
+            sys.exit(0)
+        if time.time() > deadline:
+            print("timeout, still", seen)
+            sys.exit(1)
+        time.sleep(0.05)
 
 status = 0
 for arg in sys.argv[1:]:
