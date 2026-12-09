@@ -293,7 +293,7 @@ function Player({ s }: { s: State }) {
     : s.playing ? "Playing" : "Paused";
   const endsAt = new Date(Date.now() + (1 - s.pos) * total * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   const liveBadges = live && live.width
-    ? [live.width >= 3800 ? "4K" : live.width >= 1900 ? "HD" : "SD", ...(live.transfer === "pq" ? ["HDR10"] : live.transfer === "hlg" ? ["HLG"] : []), ...(live.hdmiHdr ? [`HDMI ${live.hdmiHdr}`] : [])]
+    ? [live.width >= 3800 ? "4K" : live.width >= 1900 ? "HD" : "SD", ...(live.transfer === "pq" ? ["HDR10"] : live.transfer === "hlg" ? ["HLG"] : [])]
     : null;
   const iconOf: Record<string, string> = { stop: "stop", chapters: "chapters", back10: "back10", play: s.playing ? "pause" : "play", fwd30: "fwd30", subtitles: "subtitles", audio: "audio", settings: "settings", moon: "moon", info: "info" };
   const geo: Record<string, { size: 72 | 84 | 104; left: number; top: number }> = {
