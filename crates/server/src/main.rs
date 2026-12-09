@@ -1,0 +1,191 @@
+//! Serves the Lumen UI and its data.
+//!
+//! Configuration through environment variables:
+//!   LUMEN_BIND      listen address (default 127.0.0.1:8099)
+//!   LUMEN_WEB       directory with the built UI (default ui/dist)
+//!   LUMEN_CACHE     file the synced library is stored in (default library.json)
+//!   LUMEN_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
+//!   JELLYFIN_URL, JELLYFIN_TOKEN, JELLYFIN_USER   enable the Jellyfin sync
+//!   LUMEN_FIXTURES  library JSON used when Jellyfin is not configured
+
+mod rows;
+
+use axum::{
+    extract::State,
+    http::StatusCode,
+    routing::{get, post},
+    Json, Router,
+};
+use jellyfin::{Client, Item, Library};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+    time::Duration,
+};
+use tower_http::services::ServeDir;
+
+#[derive(Clone)]
+pub struct App {
+    pub library: Arc<RwLock<Library>>,
+    pub client: Option<Client>,
+    pub telemetry: Option<Arc<PathBuf>>,
+}
+
+pub fn router(app: App, web: &Path) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/rows", get(api_rows))
+        .route("/telemetry", post(telemetry))
+        .fallback_service(ServeDir::new(web))
+        .with_state(app)
+}
+
+async fn health(State(app): State<App>) -> Json<serde_json::Value> {
+    let items = app.library.read().unwrap().len();
+    Json(serde_json::json!({ "ok": true, "items": items, "jellyfin": app.client.is_some() }))
+}
+
+async fn api_rows(State(app): State<App>) -> Result<Json<rows::Rows>, StatusCode> {
+    // The resume points change whenever something is watched, so they are read live; the rest comes from the synced library.
+    let resume: Vec<Item> = match app.client.clone() {
+        Some(client) => tokio::task::spawn_blocking(move || client.resume(12))
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .map_err(|_| StatusCode::BAD_GATEWAY)?,
+        None => rows::fixture_resume(&app.library.read().unwrap()),
+    };
+    Ok(Json(rows::home_rows(&app.library.read().unwrap(), resume)))
+}
+
+async fn telemetry(State(app): State<App>, body: String) -> StatusCode {
+    match &app.telemetry {
+        Some(path) => {
+            use tokio::io::AsyncWriteExt;
+            let line = format!("{body}\n");
+            match tokio::fs::OpenOptions::new().create(true).append(true).open(path.as_path()).await {
+                Ok(mut file) => {
+                    // a tokio File writes in the background and drops unflushed data
+                    let _ = file.write_all(line.as_bytes()).await;
+                    let _ = file.flush().await;
+                }
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR,
+            }
+        }
+        None => eprintln!("{body}"),
+    }
+    StatusCode::NO_CONTENT
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+#[tokio::main]
+async fn main() {
+    let bind = env("LUMEN_BIND").unwrap_or_else(|| "127.0.0.1:8099".into());
+    let web = PathBuf::from(env("LUMEN_WEB").unwrap_or_else(|| "ui/dist".into()));
+    let cache = PathBuf::from(env("LUMEN_CACHE").unwrap_or_else(|| "library.json".into()));
+
+    let client = match (env("JELLYFIN_URL"), env("JELLYFIN_TOKEN"), env("JELLYFIN_USER")) {
+        (Some(url), Some(token), Some(user)) => Some(Client::new(&url, &token, &user)),
+        _ => None,
+    };
+
+    let library = match (&client, env("LUMEN_FIXTURES")) {
+        (None, Some(path)) => {
+            let items: Vec<Item> = serde_json::from_slice(&std::fs::read(&path).expect("fixture file")).expect("fixture JSON");
+            Library::from_items(items)
+        }
+        _ => Library::load(&cache),
+    };
+    let library = Arc::new(RwLock::new(library));
+
+    if let Some(client) = client.clone() {
+        let library = library.clone();
+        tokio::spawn(async move {
+            loop {
+                let (client, library, cache) = (client.clone(), library.clone(), cache.clone());
+                // the copy is synced without holding any lock; readers see the old library until the swap
+                let result = tokio::task::spawn_blocking(move || {
+                    let mut working = library.read().unwrap().clone();
+                    let delta = working.sync(&client)?;
+                    let _ = working.save(&cache);
+                    *library.write().unwrap() = working;
+                    Ok::<_, jellyfin::Error>(delta)
+                })
+                .await;
+                match result {
+                    Ok(Ok(delta)) => eprintln!("sync: {} changed, {} removed", delta.upserted, delta.removed.len()),
+                    Ok(Err(error)) => eprintln!("sync failed: {error}"),
+                    Err(error) => eprintln!("sync task failed: {error}"),
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        });
+    }
+
+    let app = App { library, client, telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))) };
+    let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
+    eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
+    axum::serve(listener, router(app, &web)).await.expect("serve");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn fixture_app(telemetry: Option<PathBuf>) -> App {
+        let items: Vec<Item> = ["m1", "m2", "m3"]
+            .iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "kind": "movie", "title": id, "year": 2026, "rating": null, "runtimeMin": 90,
+                    "genres": ["Drama"], "plot": "", "badges": ["4K"]
+                }))
+                .unwrap()
+            })
+            .collect();
+        App { library: Arc::new(RwLock::new(Library::from_items(items))), client: None, telemetry: telemetry.map(Arc::new) }
+    }
+
+    async fn get_json(router: Router, uri: &str) -> serde_json::Value {
+        let response = router.oneshot(Request::get(uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rows_endpoint_returns_continue_watching_first() {
+        let web = std::env::temp_dir();
+        let json = get_json(router(fixture_app(None), &web), "/api/rows").await;
+        let rows = json["rows"].as_array().unwrap();
+        assert_eq!(rows[0]["id"], "continue");
+        assert_eq!(rows[0]["items"][0]["progress"], 0.06);
+        assert_eq!(rows[0]["items"][0]["runtimeMin"], 90);
+        assert_eq!(rows[1]["title"], "Recently Added Movies");
+    }
+
+    #[tokio::test]
+    async fn health_reports_the_library_size() {
+        let json = get_json(router(fixture_app(None), &std::env::temp_dir()), "/api/health").await;
+        assert_eq!(json["items"], 3);
+        assert_eq!(json["jellyfin"], false);
+    }
+
+    #[tokio::test]
+    async fn telemetry_is_appended_to_the_log() {
+        let log = std::env::temp_dir().join(format!("lumen-telemetry-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let app = router(fixture_app(Some(log.clone())), &std::env::temp_dir());
+        let response = app
+            .oneshot(Request::post("/telemetry").body(Body::from(r#"{"fps":60}"#)).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "{\"fps\":60}\n");
+        std::fs::remove_file(log).unwrap();
+    }
+}
