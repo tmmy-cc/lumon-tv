@@ -5,7 +5,7 @@
 //! holds the pending frame and moves the clock forward by the paused time. The status is
 //! readable at any time from other threads.
 
-use crate::{parse_hdr10_sei, write_sysfs, DvHandling, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -60,11 +60,50 @@ pub struct Status {
     pub dv: DvMode,
     /// The enhancement layer was dropped and the metadata converted to profile 8.1.
     pub dv_converted: bool,
+    /// The audio track that plays, such as `EAC3 5.1`; none when the file has no playable track.
+    pub audio: Option<String>,
+}
+
+/// Which compressed audio formats may be sent to the receiver as they are (the setting and the receiver agree).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AudioOptions {
+    pub ac3: bool,
+    pub eac3: bool,
+}
+
+/// The audio track to play and how: the default track of the file among the formats that may be passed through,
+/// else the first of them. `None` when no track can be played (the video plays without sound).
+pub fn choose_audio(tracks: &[AudioInfo], options: AudioOptions) -> Option<(AudioInfo, AudioKind)> {
+    let playable = |t: &AudioInfo| match t.codec.as_str() {
+        "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
+        "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
+        _ => None,
+    };
+    let candidates: Vec<&AudioInfo> = tracks.iter().filter(|t| t.sample_rate > 0 && playable(t).is_some()).collect();
+    let pick = candidates.iter().find(|t| t.default).or(candidates.first())?;
+    playable(pick).map(|kind| ((*pick).clone(), kind))
+}
+
+/// A short name of the track for the screen, such as `EAC3 5.1`.
+pub fn audio_label(track: &AudioInfo) -> String {
+    let codec = match track.codec.as_str() {
+        "A_AC3" => "AC3",
+        "A_EAC3" => "EAC3",
+        other => other.trim_start_matches("A_"),
+    };
+    let layout = match track.channels {
+        0 => String::new(),
+        1 => " 1.0".to_string(),
+        2 => " 2.0".to_string(),
+        n => format!(" {}.1", n - 1),
+    };
+    format!("{codec}{layout}")
 }
 
 /// What the user chose for a playback.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlayOptions {
+    pub audio: AudioOptions,
     /// Output Dolby Vision; off plays a Dolby Vision file as its HDR10 base layer.
     pub dolby_vision: bool,
     /// A profile 7 file (with an enhancement layer) plays as profile 8.1: the enhancement layer is dropped and the
@@ -124,6 +163,7 @@ impl Player {
                 wanted_mode: None,
                 dv: DvMode::Off,
                 dv_converted: false,
+                audio: None,
             }),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -285,10 +325,17 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let mut dv = DvMode::Off;
     if options.dolby_vision && !env_flag("LUMEN_NO_DV") && (first.dv_rpu || first.dv_el) {
         handling = if first.dv_el && options.convert_dv_to_81 { DvHandling::ConvertTo81 } else { DvHandling::Keep };
-        // the first read dropped the Dolby Vision NAL units: read again with them
+    }
+    // the audio track that plays
+    let audio_choice = choose_audio(&info.audio, options.audio);
+    if handling != DvHandling::Drop || audio_choice.is_some() {
+        // the first read dropped the Dolby Vision NAL units and the audio: read again with them
         (demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
+        demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
         first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
-        dv = if handling == DvHandling::ConvertTo81 { DvMode::Rpu } else { DvMode::from_flags(first.dv_rpu, first.dv_el) };
+        if handling != DvHandling::Drop {
+            dv = if handling == DvHandling::ConvertTo81 { DvMode::Rpu } else { DvMode::from_flags(first.dv_rpu, first.dv_el) };
+        }
     }
     {
         let mut status = shared.status.lock().unwrap();
@@ -299,6 +346,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         status.transfer = info.transfer;
         status.dv = dv;
         status.dv_converted = handling == DvHandling::ConvertTo81;
+        status.audio = audio_choice.as_ref().map(|(track, _)| audio_label(track));
         status.hdr10 = parse_hdr10_sei(&first.data);
         // not every container flags the transfer function; mastering display SEI exists only in PQ and HLG streams
         if status.transfer == Transfer::Sdr && status.hdr10.as_ref().is_some_and(|h| h.primaries.is_some()) {
@@ -331,6 +379,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
     let mut output = Some(VideoOutput::open()?);
     let mut decoder = Some(HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?);
+    let audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind));
     // one segment per start position: a seek ends the segment and the next one starts at the target
     let mut target_us = 0u64;
     let mut segment = Some((demuxer, first));
@@ -341,6 +390,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                 set_state(shared, State::Loading);
                 let started = Instant::now();
                 let (mut demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
+                demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
                 demuxer.seek(target_us)?;
                 let first = demuxer.next_access_unit()?.ok_or("nothing to play at that position")?;
                 if dv == DvMode::Layered {
@@ -359,12 +409,20 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
             }
         };
         let (Some(output), Some(decoder)) = (output.as_ref(), decoder.as_mut()) else { break Err("decoder is not open".to_string()) };
-        match play_segment(shared, output, decoder, demuxer, first, target_us) {
+        match play_segment(shared, output, decoder, audio_out.as_ref(), demuxer, first, target_us) {
             Ok(SegmentEnd::Seek(position)) => target_us = position,
             Ok(SegmentEnd::Done) => break Ok(()),
             Err(e) => break Err(e),
         }
     };
+    // at the end of the file the last sound plays out; a stop silences it at once
+    if let Some(audio) = audio_out {
+        if shared.stop.load(Ordering::Relaxed) || outcome.is_err() {
+            drop(audio);
+        } else {
+            audio.finish();
+        }
+    }
     // the HDMI mute is back before the decoder closes, so the change of the signalling at the end is hidden again
     shared.tweaks.lock().unwrap().restore_mute();
     // the decoder closes before the video is switched off
@@ -383,10 +441,14 @@ enum SegmentEnd {
 
 /// Plays from the keyframe `first` until the file ends, the session is stopped or a seek is requested.
 /// `target_us` is the position to show first; frames of the keyframe's group before it are decoded and dropped.
-fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder, mut demuxer: HevcDemuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64) -> Result<SegmentEnd> {
+fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder, audio: Option<&AudioOut>, mut demuxer: HevcDemuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64) -> Result<SegmentEnd> {
     let origin_pts = first.pts_us;
     let skip_before_us = target_us.saturating_sub(origin_pts);
     let started = Instant::now();
+    // the sound starts again at the target; the packets read while the target was found come first
+    if let Some(audio) = audio {
+        audio.flush(target_us);
+    }
     let eof = AtomicBool::new(false);
     let display_done = AtomicBool::new(false);
     let writer_done = AtomicBool::new(false);
@@ -399,6 +461,15 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
             let mut written = 0usize;
             let mut unit = Some(first);
             let mut result: Result<()> = Ok(());
+            // the audio of a file is read together with its video: hand each packet on as it comes
+            let forward = |demuxer: &mut HevcDemuxer<Box<dyn crate::MediaRead>>| {
+                if let Some(audio) = audio {
+                    for packet in demuxer.take_audio() {
+                        audio.push(packet);
+                    }
+                }
+            };
+            forward(&mut demuxer);
             while let Some(au) = unit.take() {
                 if shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed) {
                     break;
@@ -411,7 +482,9 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
                 if written == PREFILL {
                     decoder.resume();
                 }
-                match demuxer.next_access_unit() {
+                let next = demuxer.next_access_unit();
+                forward(&mut demuxer);
+                match next {
                     Ok(next) => unit = next,
                     Err(e) => {
                         result = Err(e);
@@ -439,7 +512,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
             writer_done.store(true, Ordering::Relaxed);
         });
 
-        outcome = display_loop(shared, output, eof, writer_error, skip_before_us, origin_pts, started);
+        outcome = display_loop(shared, output, audio, eof, writer_error, skip_before_us, origin_pts, started);
         eprintln!("player: display loop ended ({})", since_stop(shared));
         display_done.store(true, Ordering::Relaxed);
         // a writer blocked on a full decoder only continues when frames leave the queue: keep it
@@ -470,13 +543,15 @@ enum DisplayEnd {
     Seek(u64),
 }
 
-fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_error: &Mutex<Option<String>>, skip_before_us: u64, base_us: u64, segment_started: Instant) -> Result<DisplayEnd> {
+fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>, eof: &AtomicBool, writer_error: &Mutex<Option<String>>, skip_before_us: u64, base_us: u64, segment_started: Instant) -> Result<DisplayEnd> {
     let mut shown_in_segment = 0u64;
     let mut dropped_in_segment = 0u64;
     // the first frame shown starts the clock: (its wall time, its timestamp)
     let mut clock_start: Option<(Instant, u64)> = None;
     let mut paused_total = Duration::ZERO;
     let mut paused_since: Option<Instant> = None;
+    // the timestamp of the picture on screen, to restart the sound from it after a pause
+    let mut last_shown_pts = 0u64;
     let mut pending: Option<crate::Frame> = None;
     let mut last_frame_at = Instant::now();
 
@@ -488,6 +563,9 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
             if paused_since.is_none() {
                 paused_since = Some(Instant::now());
                 set_state(shared, State::Paused);
+                if let (Some(audio), Some(_)) = (audio, clock_start) {
+                    audio.pause();
+                }
             }
             std::thread::sleep(Duration::from_millis(20));
             continue;
@@ -495,6 +573,11 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
         if let Some(since) = paused_since.take() {
             paused_total += since.elapsed();
             set_state(shared, State::Playing);
+            if let (Some(audio), Some(_)) = (audio, clock_start) {
+                // the sound restarts from the picture on screen and the pictures wait for it
+                audio.flush(base_us + last_shown_pts);
+                paused_total += audio.begin();
+            }
         }
 
         let frame = match pending.take() {
@@ -525,7 +608,11 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
             continue;
         }
         // the clock starts at the first shown frame; later frames follow their timestamps
-        let (start, first_pts) = *clock_start.get_or_insert_with(|| (Instant::now(), frame.pts_us));
+        // the sound starts with the first picture; the picture waits as long as the sound takes to come out
+        let (start, first_pts) = *clock_start.get_or_insert_with(|| {
+            let latency = audio.map(|a| a.begin()).unwrap_or_default();
+            (Instant::now() + latency, frame.pts_us)
+        });
         let due = start + paused_total + Duration::from_micros(frame.pts_us.saturating_sub(first_pts));
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             // short sleeps keep stop and pause responsive
@@ -534,6 +621,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
             continue;
         }
         output.queue(frame.index, false)?;
+        last_shown_pts = frame.pts_us;
 
         let mut status = shared.status.lock().unwrap();
         status.state = State::Playing;
@@ -558,7 +646,8 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
 
 #[cfg(test)]
 mod tests {
-    use super::{display_size, pick_mode};
+    use super::{audio_label, choose_audio, display_size, pick_mode, AudioOptions};
+    use crate::{AudioInfo, AudioKind};
 
     #[test]
     fn the_video_axis_follows_the_display_mode() {
@@ -584,5 +673,37 @@ mod tests {
     fn a_mode_the_display_does_not_advertise_is_not_chosen() {
         assert_eq!(pick_mode(3840, 2160, 24, 1, "1080p60hz*\n1080p24hz\n"), None);
         assert_eq!(pick_mode(1920, 1080, 25, 1, CAP), None);
+    }
+
+    fn track(n: u64, codec: &str, channels: u32, default: bool) -> AudioInfo {
+        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, default }
+    }
+
+    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true };
+
+    #[test]
+    fn the_default_track_is_played_when_it_can_be_passed_through_else_the_first_that_can() {
+        let tracks = [track(2, "A_DTS", 6, true), track(3, "A_AC3", 6, false), track(4, "A_EAC3", 8, true)];
+        let (picked, kind) = choose_audio(&tracks, BOTH).unwrap();
+        assert_eq!((picked.track, kind), (4, AudioKind::Eac3 { sample_rate: 48000 }), "the default of the playable ones");
+        let (picked, kind) = choose_audio(&tracks, AudioOptions { ac3: true, eac3: false }).unwrap();
+        assert_eq!((picked.track, kind), (3, AudioKind::Ac3 { sample_rate: 48000 }));
+        assert!(choose_audio(&tracks, AudioOptions::default()).is_none(), "nothing may be passed through");
+        assert!(choose_audio(&[track(1, "A_DTS", 6, true), track(2, "A_FLAC", 2, false)], BOTH).is_none(), "no decoder for these yet");
+        assert!(choose_audio(&[], BOTH).is_none());
+    }
+
+    #[test]
+    fn the_first_playable_track_is_taken_when_none_is_marked_default() {
+        let tracks = [track(5, "A_EAC3", 6, false), track(6, "A_AC3", 6, false)];
+        assert_eq!(choose_audio(&tracks, BOTH).unwrap().0.track, 5);
+    }
+
+    #[test]
+    fn the_label_has_the_codec_and_the_layout() {
+        assert_eq!(audio_label(&track(1, "A_EAC3", 6, false)), "EAC3 5.1");
+        assert_eq!(audio_label(&track(1, "A_AC3", 8, false)), "AC3 7.1");
+        assert_eq!(audio_label(&track(1, "A_AC3", 2, false)), "AC3 2.0");
+        assert_eq!(audio_label(&track(1, "A_TRUEHD", 8, false)), "TRUEHD 7.1");
     }
 }

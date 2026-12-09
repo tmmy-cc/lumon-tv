@@ -8,13 +8,17 @@
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, clippy::all)]
 mod bindings;
+mod audio;
 mod demux;
+mod iec61937;
 mod player;
 mod source;
 mod video;
 
-pub use demux::{parse_hdr10_sei, AccessUnit, DvHandling, Hdr10, HevcDemuxer, Transfer, VideoInfo};
-pub use player::{ModeControl, ModeRequest, PlayOptions, Player, State, Status};
+pub use audio::{passthrough_device, AudioKind, AudioOut, Sink};
+pub use demux::{parse_hdr10_sei, AccessUnit, AudioInfo, AudioPacket, DvHandling, Hdr10, HevcDemuxer, Transfer, VideoInfo};
+pub use iec61937::{eac3_blocks, is_ac3, pack_ac3, Eac3Packer, AC3_BURST, EAC3_BURST};
+pub use player::{audio_label, choose_audio, AudioOptions, ModeControl, ModeRequest, PlayOptions, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
 pub use video::{Frame, VideoOutput};
 
