@@ -64,3 +64,9 @@ intervals posted to `/telemetry` every two seconds); memory is PSS from
 | `tools/wpe/bench.html` | animation benchmark with Lumen's load: sliding cards, crossfade, glass buttons |
 | `tools/wpe/collector.py` | serves a directory and logs POSTs to `/telemetry` |
 | `tools/wpe/summarize.py` | statistics over the reported windows |
+
+## Rendering defects with GPU rasterisation
+
+With `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` (Skia rasterising tiles on the Mali GPU) the frames that WPE exports are incomplete: whole 512x512 tiles are missing, and untouched areas hold uninitialised memory (coloured 16x16 blocks). On the transparent player screen the parts that do repaint (the time labels, the state label, the badges, "Ends at") show as black boxes while the rest of the scrim is transparent. One painting thread (`WEBKIT_SKIA_GPU_PAINTING_THREADS=1`), disabling damage propagation (`--features=-PropagateDamagingInformation,-UnifyDamagedRegions`) and a continuously animated full-screen layer did not change this.
+
+`tools/wpe/fb-dump.py` (on the box) and `tools/wpe/fb2png.py` (on the host) write the scanned-out buffer of the OSD plane as PNG, composited over gray, which is how the defect was found. With CPU rasterisation the buffer is complete at 1080p and at 2160p during playback. The cost is frame rate: the scripted demo averaged 45-46 fps with CPU rasterisation against 53 with GPU rasterisation.
