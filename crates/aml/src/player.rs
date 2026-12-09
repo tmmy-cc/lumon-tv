@@ -5,7 +5,7 @@
 //! holds the pending frame and moves the clock forward by the paused time. The status is
 //! readable at any time from other threads.
 
-use crate::{parse_hdr10_sei, write_sysfs, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, write_sysfs, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -56,10 +56,18 @@ pub struct Status {
     pub hdmi_hdr: Option<String>,
     /// The display mode that fits the file, if the display advertises it.
     pub wanted_mode: Option<String>,
+    /// The Dolby Vision mode the file needs.
+    pub dv: DvMode,
 }
 
-/// Asks the owner of the display for a mode.
-pub type ModeRequest = Box<dyn Fn(&str) + Send + Sync>;
+/// Asks the owner of the display for a mode and a Dolby Vision state (`DvMode::name`).
+pub type ModeRequest = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+/// How the display owner is reached, and the Dolby Vision state it is in now.
+pub struct ModeControl {
+    pub current_dv: String,
+    pub request: ModeRequest,
+}
 
 struct Shared {
     status: Mutex<Status>,
@@ -76,7 +84,7 @@ impl Player {
     /// Starts a session and returns at once; the status starts as `Loading`.
     /// `on_mode` is called with the display mode a file needs when the display is in another one; the
     /// session then ends in the `Switching` state and is started again once the mode has changed.
-    pub fn start(source: Source, on_mode: Option<ModeRequest>) -> Player {
+    pub fn start(source: Source, on_mode: Option<ModeControl>) -> Player {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
                 state: State::Loading,
@@ -91,6 +99,7 @@ impl Player {
                 frames_shown: 0,
                 hdmi_hdr: None,
                 wanted_mode: None,
+                dv: DvMode::Off,
             }),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -171,9 +180,16 @@ fn set_state(shared: &Shared, state: State) {
     shared.status.lock().unwrap().state = state;
 }
 
-fn run(shared: &Shared, source: Source, on_mode: Option<ModeRequest>) -> Result<()> {
-    let (mut demuxer, info) = HevcDemuxer::open(source.open()?)?;
-    let first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
+fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<()> {
+    let (mut demuxer, info) = HevcDemuxer::open(source.open()?, false)?;
+    let mut first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
+    let mut dv = if std::env::var_os("LUMEN_NO_DV").is_some() { DvMode::Off } else { DvMode::from_flags(first.dv_rpu, first.dv_el) };
+    if dv != DvMode::Off {
+        // the first read dropped the Dolby Vision NAL units: read again with them kept
+        (demuxer, _) = HevcDemuxer::open(source.open()?, true)?;
+        first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
+        dv = DvMode::from_flags(first.dv_rpu, first.dv_el);
+    }
     let origin_pts = first.pts_us;
     {
         let mut status = shared.status.lock().unwrap();
@@ -182,6 +198,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeRequest>) -> Result<
         status.height = info.height;
         status.fps = info.fps_num as f64 / info.fps_den as f64;
         status.transfer = info.transfer;
+        status.dv = dv;
         status.hdr10 = parse_hdr10_sei(&first.data);
         // not every container flags the transfer function; mastering display SEI exists only in PQ and HLG streams
         if status.transfer == Transfer::Sdr && status.hdr10.as_ref().is_some_and(|h| h.primaries.is_some()) {
@@ -199,9 +216,10 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeRequest>) -> Result<
     let mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default().trim().to_string();
     // the lock is released before the state changes below, which take it again
     let wanted = shared.status.lock().unwrap().wanted_mode.clone();
-    if let (Some(request), Some(wanted)) = (&on_mode, wanted) {
-        if wanted != mode {
-            request(&wanted);
+    if let Some(control) = &on_mode {
+        let switch_mode = wanted.as_ref().is_some_and(|w| *w != mode);
+        if switch_mode || control.current_dv != dv.name() {
+            (control.request)(wanted.as_deref().unwrap_or(&mode), dv.name());
             set_state(shared, State::Switching);
             return Ok(());
         }
@@ -210,7 +228,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeRequest>) -> Result<
     write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
 
     let output = VideoOutput::open()?;
-    let mut decoder = HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den)?;
+    let mut decoder = HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?;
 
     let eof = AtomicBool::new(false);
     let display_done = AtomicBool::new(false);

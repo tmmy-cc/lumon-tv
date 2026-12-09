@@ -14,7 +14,7 @@ mod source;
 mod video;
 
 pub use demux::{parse_hdr10_sei, AccessUnit, Hdr10, HevcDemuxer, Transfer, VideoInfo};
-pub use player::{ModeRequest, Player, State, Status};
+pub use player::{ModeControl, ModeRequest, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
 pub use video::{Frame, VideoOutput};
 
@@ -33,6 +33,35 @@ const UNIT_FREQ: u64 = 96_000;
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// How the decoder treats Dolby Vision. `Rpu` is a single-layer stream (profiles 5, 8) whose RPU NAL units are
+/// decoded on the frame path; `Layered` is a dual-layer stream (profile 7) that needs the stream path, which
+/// takes the enhancement layer along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DvMode {
+    Off,
+    Rpu,
+    Layered,
+}
+
+impl DvMode {
+    pub fn from_flags(rpu: bool, el: bool) -> DvMode {
+        match (rpu, el) {
+            (_, true) => DvMode::Layered,
+            (true, false) => DvMode::Rpu,
+            _ => DvMode::Off,
+        }
+    }
+
+    /// The name used in mode requests and the status; empty for no Dolby Vision.
+    pub fn name(self) -> &'static str {
+        match self {
+            DvMode::Off => "",
+            DvMode::Rpu => "rpu",
+            DvMode::Layered => "layered",
+        }
+    }
+}
+
 /// An open HEVC decoder.
 pub struct HevcDecoder {
     lib: amcodec,
@@ -45,7 +74,7 @@ unsafe impl Send for HevcDecoder {}
 
 impl HevcDecoder {
     /// Opens the decoder for a stream of `width` x `height` at `fps_num / fps_den`.
-    pub fn open(width: u32, height: u32, fps_num: u32, fps_den: u32) -> Result<HevcDecoder> {
+    pub fn open(width: u32, height: u32, fps_num: u32, fps_den: u32, dv: DvMode) -> Result<HevcDecoder> {
         let lib = unsafe { amcodec::new("libamcodec.so") }.map_err(|e| format!("libamcodec.so: {e}"))?;
 
         // SAFETY: codec_para_t is plain data; all-zero is the state the C code expects before it is filled in.
@@ -56,7 +85,7 @@ impl HevcDecoder {
         para.audio_utils_handle = -1;
         para.set_has_video(1);
         para.set_noblock(0);
-        para.set_dv_enable(0);
+        para.set_dv_enable((dv != DvMode::Off) as _);
         para.video_pid = -1;
         para.video_type = vformat_t_VFORMAT_HEVC as i32;
         para.stream_type = stream_type_t_STREAM_TYPE_ES_VIDEO;
@@ -65,11 +94,11 @@ impl HevcDecoder {
         para.am_sysinfo.height = height;
         para.am_sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num as u64) as u32;
         para.am_sysinfo.param = EXTERNAL_PTS as *mut std::os::raw::c_void;
-        para.dec_mode = dec_mode_t_STREAM_TYPE_FRAME;
+        para.dec_mode = if dv == DvMode::Layered { dec_mode_t_STREAM_TYPE_STREAM } else { dec_mode_t_STREAM_TYPE_FRAME };
         para.video_path = FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO;
 
         // frame-based decoding skips NAL units differently from stream-based decoding
-        write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", "2");
+        write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if dv == DvMode::Layered { "1" } else { "2" });
 
         let mut decoder = HevcDecoder { lib, para };
         let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
