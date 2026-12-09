@@ -76,6 +76,7 @@ struct Shared {
     /// A position (microseconds) the session is asked to continue from.
     seek_to: Mutex<Option<u64>>,
     stop_at: Mutex<Option<Instant>>,
+    tweaks: Mutex<PlaybackTweaks>,
 }
 
 pub struct Player {
@@ -108,6 +109,7 @@ impl Player {
             paused: AtomicBool::new(false),
             seek_to: Mutex::new(None),
             stop_at: Mutex::new(None),
+            tweaks: Mutex::new(PlaybackTweaks::default()),
         });
         let session = shared.clone();
         let thread = std::thread::spawn(move || {
@@ -193,10 +195,51 @@ fn display_size(mode: &str) -> (u32, u32) {
     }
 }
 
-/// Leaves the last frame on screen while the decoder is closed, as Kodi does around a reset (a seek here
-/// closes the decoder and opens a new one); the previous policy comes back when the session ends.
-struct KeepLastFrame {
-    previous: Option<String>,
+/// Sysfs settings changed for the length of a playback and put back afterwards.
+///
+/// - `blackout_policy` 0 leaves the last frame on screen while the decoder is closed, as Kodi does around a reset.
+/// - `hdr_mute_frame` 0 stops the HDMI transmitter from muting the whole output (overlay included) for 20 frames
+///   whenever the stream restarts, as a seek does. It is changed only once playback runs, so the mute still hides
+///   the change of the HDR signalling at the start and, after `restore`, at the end.
+#[derive(Default)]
+struct PlaybackTweaks {
+    blackout: Option<String>,
+    mute: Option<String>,
+}
+
+const BLACKOUT_POLICY: &str = "/sys/class/video/blackout_policy";
+const HDR_MUTE_FRAME: &str = "/sys/class/amhdmitx/amhdmitx0/hdr_mute_frame";
+
+impl PlaybackTweaks {
+    fn keep_last_frame(&mut self) {
+        if self.blackout.is_none() {
+            self.blackout = std::fs::read_to_string(BLACKOUT_POLICY).ok().map(|v| v.trim().to_string());
+            write_sysfs(BLACKOUT_POLICY, "0");
+        }
+    }
+
+    fn overlay_survives_restarts(&mut self) {
+        if self.mute.is_none() {
+            self.mute = std::fs::read_to_string(HDR_MUTE_FRAME).ok().map(|v| v.trim().to_string());
+            write_sysfs(HDR_MUTE_FRAME, "0");
+        }
+    }
+
+    /// Puts the mute back; the blackout policy follows when the tweaks are dropped.
+    fn restore_mute(&mut self) {
+        if let Some(previous) = self.mute.take() {
+            write_sysfs(HDR_MUTE_FRAME, &previous);
+        }
+    }
+}
+
+impl Drop for PlaybackTweaks {
+    fn drop(&mut self) {
+        self.restore_mute();
+        if let Some(previous) = self.blackout.take() {
+            write_sysfs(BLACKOUT_POLICY, &previous);
+        }
+    }
 }
 
 /// Milliseconds since the session was asked to stop, for the shutdown log.
@@ -204,24 +247,6 @@ fn since_stop(shared: &Shared) -> String {
     match *shared.stop_at.lock().unwrap() {
         Some(at) => format!("{} ms after stop", at.elapsed().as_millis()),
         None => "not stopping".to_string(),
-    }
-}
-
-const BLACKOUT_POLICY: &str = "/sys/class/video/blackout_policy";
-
-impl KeepLastFrame {
-    fn new() -> KeepLastFrame {
-        let previous = std::fs::read_to_string(BLACKOUT_POLICY).ok().map(|v| v.trim().to_string());
-        write_sysfs(BLACKOUT_POLICY, "0");
-        KeepLastFrame { previous }
-    }
-}
-
-impl Drop for KeepLastFrame {
-    fn drop(&mut self) {
-        if let Some(previous) = &self.previous {
-            write_sysfs(BLACKOUT_POLICY, previous);
-        }
     }
 }
 
@@ -275,7 +300,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
     let (width, height) = display_size(&mode);
     write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
 
-    let _keep_last_frame = KeepLastFrame::new();
+    shared.tweaks.lock().unwrap().keep_last_frame();
     let output = VideoOutput::open()?;
     let mut decoder = HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?;
     // one segment per start position: a seek ends the segment, the decoder is reset and the next one starts at the target
@@ -302,11 +327,13 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>) -> Result<
             Err(e) => break Err(e),
         }
     };
+    // the HDMI mute is back before the decoder closes, so the change of the signalling at the end is hidden again
+    shared.tweaks.lock().unwrap().restore_mute();
     // the decoder closes before the video is switched off
     drop(decoder);
     eprintln!("player: writer and decoder done");
     write_sysfs("/sys/class/video/disable_video", "1");
-    // `_keep_last_frame` restores the blackout policy after the video is off
+    // the blackout policy is restored when the player is dropped
     outcome
 }
 
@@ -469,6 +496,9 @@ fn display_loop(shared: &Shared, output: &VideoOutput, eof: &AtomicBool, writer_
         status.position_us = base_us + frame.pts_us;
         status.frames_shown += 1;
         shown_in_segment += 1;
+        if status.frames_shown == 24 {
+            shared.tweaks.lock().unwrap().overlay_survives_restarts();
+        }
         if shown_in_segment == 1 {
             eprintln!("player: first frame of the segment shown {} ms after it started", segment_started.elapsed().as_millis());
         }
