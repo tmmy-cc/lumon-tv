@@ -295,7 +295,9 @@ function Player({ s }: { s: State }) {
   const rowsN = menuItems.length + (s.menu === "subs" ? 1 : 0);
   return (
     <div className="page player">
-      <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" style={{ filter: "brightness(0.9)" }} /></div>
+      {!params.get("video") && (
+        <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" style={{ filter: "brightness(0.9)" }} /></div>
+      )}
       <div className={cx("osd", !s.osd && "hidden")}>
         <div className="scrim-top" style={{ height: 320 }} />
         <div className="scrim-bottom" style={{ top: 640, height: 440 }} />
@@ -383,7 +385,7 @@ export function App() {
   }, []);
 
   return (
-    <div id="stage" className={params.get("still") ? "still" : undefined} style={{ transform: `scale(${scale})` }}>
+    <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
       {s.route === "home" && <Home s={s} />}
       {s.route === "detail" && <Detail s={s} />}
       {s.route === "player" && <Player s={s} />}

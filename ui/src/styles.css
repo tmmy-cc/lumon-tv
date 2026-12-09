@@ -14,7 +14,7 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-html, body, #root { margin: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+html, body, #root { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
 body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
 
 #stage { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; background: #06070a; overflow: hidden; }
@@ -143,3 +143,6 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 
 /* ?still=1: no animations, for deterministic screenshots */
 .still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }
+
+/* ?video=1 on the player route: the page is transparent and the video layer shows through */
+#stage.on-video { background: transparent; }
