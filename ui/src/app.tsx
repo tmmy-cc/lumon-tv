@@ -1,13 +1,17 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
+import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
-  api, art, audioTracks, cardSubtitle, defaultDisplay, defaultSettings, episodes, library, metaLine, rows, settingsApi, subtitleTracks, tabs,
-  type DisplayData, type Item, type PlayerStatus, type Row, type SettingsData,
+  accountApi, api, art, audioTracks, cardSubtitle, defaultDisplay, defaultSettings, episodes, library, metaLine, rows, settingsApi, subtitleTracks, tabs,
+  type AccountData, type DisplayData, type Item, type PlayerStatus, type Row, type SettingsData,
 } from "./data";
 
 /* ---------------------------------------------------------------- state */
 
 type Route = "home" | "detail" | "player" | "settings";
+type SettingsPage = "menu" | "video" | "audio" | "jellyfin";
+type FormField = "url" | "user" | "password" | "token";
+type Act = "login" | "token" | "logout";
 type Menu = null | "audio" | "subs";
 
 export type State = {
@@ -32,6 +36,15 @@ export type State = {
   seek: number | null;
   /** Settings screen: the focused row, the values and what the display supports (null until the server answered). */
   setRow: number;
+  settingsPage: SettingsPage;
+  /** What is typed on the Jellyfin page; the password and the token are cleared once they are sent. */
+  form: Record<FormField, string>;
+  kb: KbState | null;
+  account: AccountData | null;
+  /** The result of the last sign-in or sign-out. */
+  notice: string;
+  /** A sign-in or sign-out the server has not been told yet. */
+  act: Act | null;
   settings: SettingsData | null;
   display: DisplayData | null;
   /** A changed setting the server has not been told yet. */
@@ -44,7 +57,8 @@ export const initialState = (): State => ({
   route: "home", zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null, seek: null,
-  setRow: 0, settings: null, display: null, save: null,
+  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "" }, kb: null, account: null, notice: "", act: null,
+  settings: null, display: null, save: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -67,7 +81,7 @@ function homeKey(s: State, k: string): State {
     if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, tabs.length - 1) };
     if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, tabs.length - 1) };
     if (k === "ArrowDown") return { ...s, zone: "rows" };
-    if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, route: "settings", setRow: 0 };
+    if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, route: "settings", settingsPage: "menu", setRow: 0, notice: "" };
     return s;
   }
   const len = rows[s.row].items.length;
@@ -80,38 +94,99 @@ function homeKey(s: State, k: string): State {
   return s;
 }
 
-/** The rows of Settings > Video. A row the display cannot do is shown but locked. */
-export type SettingRow = { key: keyof SettingsData; label: string; desc: string; value: boolean; enabled: boolean };
+/** A row of the settings screen. A row the display or the receiver cannot do is shown but locked. */
+export type SettingRow =
+  | { kind: "link"; id: SettingsPage; label: string; desc: string }
+  | { kind: "toggle"; key: keyof SettingsData; label: string; desc: string; value: boolean; enabled: boolean }
+  | { kind: "text"; id: FormField; label: string; desc: string; value: string; secret: boolean }
+  | { kind: "action"; id: Act; label: string; desc: string; enabled: boolean };
 
 export function settingRows(s: State): SettingRow[] {
   const v = s.settings ?? defaultSettings;
   const d = s.display ?? defaultDisplay;
+  const a = d.audio;
+  const toggle = (key: keyof SettingsData, label: string, desc: string, enabled = true): SettingRow => ({ kind: "toggle", key, label, desc, value: v[key], enabled });
+  if (s.settingsPage === "video") {
+    return [
+      toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
+      toggle("convertDvTo81", "Convert profile 7 to 8.1", "Drops the enhancement layer (FEL) and converts the metadata. Seeks cleanly; off keeps both layers.", d.dolbyVision && v.dolbyVision),
+      toggle("hdr10Plus", "HDR10+", d.hdr10Plus ? "Output HDR10+ dynamic metadata." : "The display does not support HDR10+.", d.hdr10Plus),
+    ];
+  }
+  if (s.settingsPage === "audio") {
+    const pass = (ok: boolean, name: string) => (ok ? `Send ${name} to the receiver as it is.` : `The receiver does not accept ${name}.`);
+    return [
+      toggle("passthroughTruehd", "Dolby TrueHD / Atmos", pass(a.truehd, "Dolby TrueHD and Atmos"), a.truehd),
+      toggle("passthroughEac3", "Dolby Digital Plus", pass(a.eac3, "Dolby Digital Plus"), a.eac3),
+      toggle("passthroughAc3", "Dolby Digital", pass(a.ac3, "Dolby Digital"), a.ac3),
+      toggle("passthroughDtsHd", "DTS-HD / DTS:X", pass(a.dtsHd, "DTS-HD Master Audio and DTS:X"), a.dtsHd),
+      toggle("passthroughDts", "DTS", pass(a.dts, "DTS"), a.dts),
+      toggle("downmixStereo", "Downmix to stereo", "Mix decoded multichannel audio down to two channels."),
+      toggle("nightMode", "Night mode", "Compress the dynamic range of decoded audio, for quiet listening."),
+    ];
+  }
+  if (s.settingsPage === "jellyfin") {
+    const signedIn = s.account?.signedIn ?? false;
+    const f = s.form;
+    const address = f.url || s.account?.url || "";
+    return [
+      { kind: "text", id: "url", label: "Server address", desc: "For example https://jellyfin.example.com or 192.168.1.5:8096", value: address, secret: false },
+      { kind: "text", id: "user", label: "User name", desc: "The Jellyfin user to sign in as.", value: f.user, secret: false },
+      { kind: "text", id: "password", label: "Password", desc: "Sent to the server once to create an access token; it is not kept.", value: f.password, secret: true },
+      { kind: "action", id: "login", label: "Sign in", desc: "Creates an access token and keeps it in the settings file.", enabled: Boolean(address && f.user && f.password) },
+      { kind: "text", id: "token", label: "Access token", desc: "Or paste a token made under Dashboard > API Keys.", value: f.token, secret: true },
+      { kind: "action", id: "token", label: "Sign in with the token", desc: "Checks the token and keeps it in the settings file.", enabled: Boolean(address && f.token) },
+      { kind: "action", id: "logout", label: "Sign out", desc: signedIn ? `Signed in as ${s.account?.user ?? "?"}. Forgets the token.` : "Not signed in.", enabled: signedIn },
+    ];
+  }
   return [
-    { key: "dolbyVision", label: "Dolby Vision", value: v.dolbyVision, enabled: d.dolbyVision,
-      desc: d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision." },
-    { key: "convertDvTo81", label: "Convert profile 7 to 8.1", value: v.convertDvTo81, enabled: d.dolbyVision && v.dolbyVision,
-      desc: "Drops the enhancement layer (FEL) and converts the metadata. Seeks cleanly; off keeps both layers." },
-    { key: "hdr10Plus", label: "HDR10+", value: v.hdr10Plus, enabled: d.hdr10Plus,
-      desc: d.hdr10Plus ? "Output HDR10+ dynamic metadata." : "The display does not support HDR10+." },
+    { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+ and how profile 7 files play." },
+    { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
+    { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? `Signed in as ${s.account.user ?? "?"}.` : "Sign in to play your library." },
   ];
 }
 
-export function displayLine(d: DisplayData | null): string {
-  const x = d ?? defaultDisplay;
-  const modes = [x.dolbyVision && "Dolby Vision", x.hdr10 && "HDR10", x.hdr10Plus && "HDR10+", x.hlg && "HLG"].filter(Boolean);
-  return modes.length ? `The display supports ${modes.join(", ")}.` : "The display supports SDR only.";
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", jellyfin: "Jellyfin" };
+
+/** The line under the list: what the display and the receiver support. */
+export function capabilityLine(s: State): string {
+  const d = s.display ?? defaultDisplay;
+  if (s.settingsPage === "video") {
+    const modes = [d.dolbyVision && "Dolby Vision", d.hdr10 && "HDR10", d.hdr10Plus && "HDR10+", d.hlg && "HLG"].filter(Boolean);
+    return modes.length ? `The display supports ${modes.join(", ")}.` : "The display supports SDR only.";
+  }
+  if (s.settingsPage === "audio") {
+    const a = d.audio;
+    const formats = [a.truehd && "TrueHD/Atmos", a.eac3 && "Dolby Digital Plus", a.ac3 && "Dolby Digital", a.dtsHd && "DTS-HD", a.dts && "DTS"].filter(Boolean);
+    return `The receiver takes PCM up to ${a.pcmChannels || 2} channels${formats.length ? ` and ${formats.join(", ")}` : ""}.`;
+  }
+  return s.notice;
 }
 
 function settingsKey(s: State, k: string): State {
-  if (k === "Escape" || k === "Backspace") return { ...s, route: "home", zone: "tabs" };
+  if (s.kb) {
+    const result = keyboardKey(s.kb, k);
+    if (result === "close") return { ...s, kb: null };
+    if (result.done) return { ...s, form: { ...s.form, [s.kb.target]: result.kb.text }, kb: null };
+    return { ...s, kb: result.kb };
+  }
+  if (k === "Escape" || k === "Backspace") {
+    return s.settingsPage === "menu" ? { ...s, route: "home", zone: "tabs" } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
+  }
   const list = settingRows(s);
   if (k === "ArrowUp") return { ...s, setRow: clamp(s.setRow - 1, 0, list.length - 1) };
   if (k === "ArrowDown") return { ...s, setRow: clamp(s.setRow + 1, 0, list.length - 1) };
   if (k === "Enter") {
     const row = list[s.setRow];
-    if (!row?.enabled) return s;
-    const patch = { [row.key]: !row.value } as Partial<SettingsData>;
-    return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
+    if (!row) return s;
+    if (row.kind === "link") return { ...s, settingsPage: row.id, setRow: 0, notice: "" };
+    if (row.kind === "toggle") {
+      if (!row.enabled) return s;
+      const patch = { [row.key]: !row.value } as Partial<SettingsData>;
+      return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
+    }
+    if (row.kind === "text") return { ...s, kb: newKeyboard(row.label, row.id, row.value, row.secret) };
+    if (row.kind === "action" && row.enabled) return { ...s, act: row.id, notice: row.id === "logout" ? "" : "Signing in…" };
   }
   return s;
 }
@@ -260,6 +335,8 @@ const clockText = () => new Date(2026, 11, 9, 15, 49).toLocaleTimeString("en-US"
 
 function Settings({ s }: { s: State }) {
   const list = settingRows(s);
+  const title = pageTitles[s.settingsPage];
+  const pitch = 104;
   return (
     <div className="page settings">
       <div className="scrim-top" /><div className="scrim-bottom" />
@@ -267,17 +344,23 @@ function Settings({ s }: { s: State }) {
         {tabs.map((t) => <div key={t} className={cx("tab", t === "Settings" && "cur")}>{t}</div>)}
       </div>
       <div className="clock">{clockText()}</div>
-      <div className="stitle">Settings<span className="sub"> › Video</span></div>
+      <div className="stitle">Settings{title && <span className="sub"> › {title}</span>}</div>
       <div className="slist">
-        {list.map((r, i) => (
-          <div key={r.key} className={cx("srow", s.setRow === i && "f", !r.enabled && "off")} style={{ top: i * 132 }}>
-            <div className="slabel">{r.label}</div>
-            <div className="sdesc">{r.desc}</div>
-            <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>
-          </div>
-        ))}
-        <div className="sinfo" style={{ top: list.length * 132 + 24 }}>{displayLine(s.display)}</div>
+        {list.map((r, i) => {
+          const locked = r.kind === "toggle" && !r.enabled || r.kind === "action" && !r.enabled;
+          return (
+            <div key={`${s.settingsPage}-${i}`} className={cx("srow", s.setRow === i && "f", locked && "off")} style={{ top: i * pitch }}>
+              <div className="slabel">{r.label}</div>
+              <div className="sdesc">{r.desc}</div>
+              {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
+              {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
+              {r.kind === "link" && <div className="schev">›</div>}
+            </div>
+          );
+        })}
+        <div className="sinfo" style={{ top: list.length * pitch + 12 }}>{capabilityLine(s)}</div>
       </div>
+      {s.kb && <Keyboard kb={s.kb} />}
     </div>
   );
 }
@@ -501,16 +584,33 @@ export function App() {
     };
   }, [s.route, s.detailId]);
 
-  // the settings screen reads the settings and the display's capabilities when it opens
+  // the settings screen reads the settings, the capabilities of the display and the receiver and the account when it opens
   useEffect(() => {
     if (s.route !== "settings") return;
     let cancelled = false;
-    void Promise.all([settingsApi.get(), settingsApi.display()]).then(([settings, display]) => {
-      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay } });
+    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status()]).then(([settings, display, account]) => {
+      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account } });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.route]);
+
+  // a sign-in or sign-out is sent to the server once; the password and the token are cleared as soon as they are sent
+  useEffect(() => {
+    if (!s.act) return;
+    const act = s.act;
+    const address = s.form.url || s.account?.url || "";
+    const request =
+      act === "login" ? accountApi.login(address, s.form.user, s.form.password)
+      : act === "token" ? accountApi.token(address, s.form.token)
+      : accountApi.logout();
+    dispatch({ type: "set", patch: { act: null, form: { ...s.form, password: "", token: "" } } });
+    void request.then((result) => {
+      if (result.ok) dispatch({ type: "set", patch: { account: result.data, notice: act === "logout" ? "Signed out." : `Signed in as ${result.data.user ?? "?"}.` } });
+      else dispatch({ type: "set", patch: { notice: result.error } });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.act]);
 
   // a changed setting is sent to the server once
   useEffect(() => {

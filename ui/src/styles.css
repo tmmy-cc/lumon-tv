@@ -155,16 +155,16 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .note .swatches i { width: 150px; height: 90px; }
 
 /* ---------- settings ---------- */
-.settings .stitle { position: absolute; left: 110px; top: 170px; font: 700 64px/76px Inter; }
+.settings .stitle { position: absolute; left: 110px; top: 150px; font: 700 64px/76px Inter; }
 .settings .stitle .sub { font-weight: 500; color: var(--text-dim); }
-.settings .slist { position: absolute; left: 110px; top: 290px; width: 1700px; }
-.settings .srow { position: absolute; left: 0; width: 1700px; height: 112px; border-radius: 56px; transition: background-color 160ms, color 160ms; }
+.settings .slist { position: absolute; left: 110px; top: 270px; width: 1700px; }
+.settings .srow { position: absolute; left: 0; width: 1700px; height: 92px; border-radius: 46px; transition: background-color 160ms, color 160ms; }
 .settings .srow.f { background: #fff; color: var(--focus-text); }
 .settings .srow.off { opacity: 0.45; }
-.settings .slabel { position: absolute; left: 48px; top: 14px; font: 600 38px/48px Inter; }
-.settings .sdesc { position: absolute; left: 48px; top: 62px; width: 1440px; font: 400 25px/34px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings .slabel { position: absolute; left: 48px; top: 8px; font: 600 34px/42px Inter; }
+.settings .sdesc { position: absolute; left: 48px; top: 50px; width: 1300px; font: 400 23px/30px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .settings .srow.f .sdesc { color: rgba(11, 12, 16, 0.7); }
-.settings .toggle { position: absolute; right: 48px; top: 26px; width: 112px; height: 60px; border-radius: 30px; background: rgba(255,255,255,0.22); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.3); transition: background-color 200ms; }
+.settings .toggle { position: absolute; right: 48px; top: 16px; width: 112px; height: 60px; border-radius: 30px; background: rgba(255,255,255,0.22); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.3); transition: background-color 200ms; }
 .settings .toggle i { position: absolute; left: 6px; top: 6px; width: 48px; height: 48px; border-radius: 50%; background: #fff; transition: transform 200ms var(--ease); will-change: transform; }
 .settings .toggle.on { background: #30d158; box-shadow: none; }
 .settings .toggle.on i { transform: translate3d(52px, 0, 0); }
@@ -172,3 +172,18 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .settings .srow.f .toggle:not(.on) { background: rgba(11,12,16,0.18); }
 .settings .srow.f .toggle:not(.on) i { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
 .settings .sinfo { position: absolute; left: 48px; font: 500 26px/34px Inter; color: var(--text-mute); }
+.settings .svalue { position: absolute; right: 60px; top: 24px; max-width: 520px; font: 500 30px/44px Inter; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings .srow.f .svalue { color: rgba(11, 12, 16, 0.75); }
+.settings .schev { position: absolute; right: 60px; top: 10px; font: 400 56px/70px Inter; color: var(--text-dim); }
+.settings .srow.f .schev { color: rgba(11, 12, 16, 0.6); }
+
+/* ---------- on-screen keyboard ---------- */
+.kb { position: absolute; left: 190px; top: 150px; width: 1540px; height: 790px; padding: 40px 50px; box-sizing: border-box; border-radius: 36px; background: rgba(18, 21, 28, 1); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.14), 0 30px 80px rgba(0,0,0,0.6); z-index: 20; }
+.kb .kb-label { position: absolute; left: 50px; top: 28px; font: 600 28px/36px Inter; color: var(--text-dim); }
+.kb .kb-field { position: absolute; left: 50px; top: 76px; width: 1440px; height: 84px; border-radius: 18px; background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.16); padding: 0 28px; box-sizing: border-box; font: 500 40px/84px Inter; white-space: nowrap; overflow: hidden; }
+.kb .caret { display: inline-block; width: 3px; height: 44px; margin-left: 4px; vertical-align: -8px; background: #fff; animation: caret 1s steps(1) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
+.kb .key { position: absolute; height: 96px; margin-left: 130px; border-radius: 22px; background: rgba(255,255,255,0.12); font: 600 40px/96px Inter; text-align: center; transition: background-color 120ms, color 120ms; }
+.kb .key.special { font-size: 30px; background: rgba(255,255,255,0.07); }
+.kb .key.on { background: rgba(255,159,10,0.5); }
+.kb .key.f { background: #fff; color: var(--focus-text); }

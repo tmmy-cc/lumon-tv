@@ -152,20 +152,50 @@ export const api = {
   player: () => call("api/player"),
 };
 
-/** The user's settings (`/api/settings`) and what the display supports (`/api/display`). */
-export type SettingsData = { dolbyVision: boolean; convertDvTo81: boolean; hdr10Plus: boolean };
-export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean };
+/** The user's settings (`/api/settings`) and what the display and the receiver support (`/api/display`). */
+export type SettingsData = {
+  dolbyVision: boolean; convertDvTo81: boolean; hdr10Plus: boolean;
+  passthroughAc3: boolean; passthroughEac3: boolean; passthroughDts: boolean; passthroughDtsHd: boolean; passthroughTruehd: boolean;
+  downmixStereo: boolean; nightMode: boolean;
+};
+export type AudioCaps = { pcmChannels: number; ac3: boolean; eac3: boolean; dts: boolean; dtsHd: boolean; truehd: boolean };
+export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean; audio: AudioCaps };
+export type AccountData = { signedIn: boolean; url: string | null; user: string | null };
 
-export const defaultSettings: SettingsData = { dolbyVision: true, convertDvTo81: false, hdr10Plus: true };
-/** Without a server the page shows a display that supports the common modes. */
-export const defaultDisplay: DisplayData = { dolbyVision: true, hdr10: true, hdr10Plus: false, hlg: true };
+export const defaultSettings: SettingsData = {
+  dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
+  passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
+  downmixStereo: false, nightMode: false,
+};
+/** Without a server the page shows a display and a receiver that support the common modes. */
+export const defaultDisplay: DisplayData = {
+  dolbyVision: true, hdr10: true, hdr10Plus: false, hlg: true,
+  audio: { pcmChannels: 8, ac3: true, eac3: true, dts: true, dtsHd: true, truehd: true },
+};
+
+const url = (path: string) => `${import.meta.env.BASE_URL}${path}`;
 
 const getJson = async <T,>(path: string): Promise<T | null> => {
   try {
-    const response = await fetch(`${import.meta.env.BASE_URL}${path}`);
+    const response = await fetch(url(path));
     return response.ok ? ((await response.json()) as T) : null;
   } catch {
     return null;
+  }
+};
+
+export type Outcome<T> = { ok: true; data: T } | { ok: false; error: string };
+
+/** POSTs JSON; a refusal carries the server's reason (which never contains a password or a token). */
+const postJson = async <T,>(path: string, body?: unknown): Promise<Outcome<T>> => {
+  try {
+    const response = await fetch(url(path), {
+      method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const json = await response.json().catch(() => ({}));
+    return response.ok ? { ok: true, data: json as T } : { ok: false, error: json.error ?? `error ${response.status}` };
+  } catch {
+    return { ok: false, error: "the server does not answer" };
   }
 };
 
@@ -173,13 +203,14 @@ export const settingsApi = {
   get: () => getJson<SettingsData>("api/settings"),
   display: () => getJson<DisplayData>("api/display"),
   set: async (patch: Partial<SettingsData>): Promise<SettingsData | null> => {
-    try {
-      const response = await fetch(`${import.meta.env.BASE_URL}api/settings`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(patch),
-      });
-      return response.ok ? ((await response.json()) as SettingsData) : null;
-    } catch {
-      return null;
-    }
+    const result = await postJson<SettingsData>("api/settings", patch);
+    return result.ok ? result.data : null;
   },
+};
+
+export const accountApi = {
+  status: () => getJson<AccountData>("api/jellyfin"),
+  login: (address: string, username: string, password: string) => postJson<AccountData>("api/jellyfin/login", { url: address, username, password }),
+  token: (address: string, token: string) => postJson<AccountData>("api/jellyfin/token", { url: address, token }),
+  logout: () => postJson<AccountData>("api/jellyfin/logout"),
 };
