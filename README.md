@@ -53,9 +53,14 @@ docker run --rm -v "$PWD":/work -v lumen-cargo:/usr/local/cargo/registry -v lume
 
 ```sh
 tools/wpe/build-rootfs.sh                # once: Debian rootfs with WPE WebKit in /storage/wpe
+tools/wpe/build-cog-alpha.sh             # once: cog's DRM module with an alpha-capable output
 LUMEN_SERVER=build/lumen-server COG_ARGS="--platform=drm --platform-params=renderer=gles" \
     tools/wpe/run-on-box.sh ui/dist "index.html?demo=1&telemetry=1" 45 | tools/wpe/summarize.py
 ```
+
+With the patched module (`tools/wpe/cog-drm-alpha.patch`) the output plane carries an alpha
+channel, and `?video=1` makes the player page transparent so that a video layer shows
+through it.
 
 The runner stops Kodi, shows the UI on the TV, prints the page's frame-rate reports,
 and starts Kodi again (also on failure). It refuses to run while a video is playing.
@@ -74,6 +79,7 @@ WPE WebKit 2.48.3 (`cog` 0.18.4) in a Debian trixie chroot on CoreELEC 22, Mali-
 | Same, CPU rasterisation | mean 47.5 fps; GPU rasterisation is the default |
 | Memory (PSS) | web process 237 to 313 MB, cog 44 to 52 MB, network process 31 to 35 MB, `lumen-server` 3 MB |
 | CPU | 70 to 90 % idle |
+| Player page in video mode (transparent), patched cog | 62 fps in every window, plane `osd0` in format `AB24` with "pixel blend mode" Pre-multiplied |
 
 Sizes: `lumen-server` 2.3 MB (stripped aarch64), UI JavaScript 241 KB (77 KB gzip),
 CSS 10 KB, WPE root filesystem 465 MB on disk.

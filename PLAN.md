@@ -5,16 +5,10 @@ Open work toward replacing Kodi on the box. Status of the existing parts is in
 
 ## 1. UI over the video layer
 
-The browser draws on DRM plane `osd0` in format `XR24`, which has no alpha channel,
-so the page is opaque. Playback needs `AR24` and the plane property `pixel_blend`
-(Kodi sets it too).
-
-- `cog`'s GLES renderer asks EGL for a config with `EGL_ALPHA_SIZE, 0`
-  (`platform/drm/cog-drm-gles-renderer.c`, line 211); an alpha size of 8 selects
-  an `ARGB8888` config that `osd0` accepts.
-- `pixel_blend` has to be set on the plane in the atomic commit.
-- Either patch `cog` (small, built in the aarch64 container) or write a launcher in
-  Rust on libwpe and WPEBackend-fdo.
+The output plane carries alpha and blends pre-multiplied, and the player page is transparent
+(see the README). What is still open is seeing it over a playing video: that needs the
+playback of item 2, and a check that the colours of the UI stay right on top of HDR and
+Dolby Vision video (Kodi renders its GUI into a buffer and converts it before compositing).
 
 ## 2. Video playback
 

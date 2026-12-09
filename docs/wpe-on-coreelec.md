@@ -36,9 +36,16 @@ The environment of the browser: `WPE_PLATFORM=drm`, `WEBKIT_DISABLE_SANDBOX_THIS
 
 ## Display plane
 
-`/sys/kernel/debug/dri/0/state` during a run: the browser's framebuffer is on plane
-`osd0`, format `XR24`, `pixel_blend=0`. The planes `osd1` and `video0` are unused. The
-page is therefore opaque; see PLAN.md, item 1.
+The browser's framebuffer is on plane `osd0` (the primary plane). Stock `cog` asks EGL for a
+config without alpha, which gives `XR24` and an opaque page. `tools/wpe/cog-drm-alpha.patch`
+asks for an 8-bit alpha channel; `build-cog-alpha.sh` builds the DRM module from the same
+0.18.4 source and installs it in the chroot (the original stays as `libcogplatform-drm.so.orig`).
+With it the Mali EGL config selects `AB24` (ABGR8888).
+
+The plane's DRM property is the standard "pixel blend mode" with the values
+Pre-multiplied=0, Coverage=1, None=2; `osd0` is at 0, which matches the pre-multiplied output
+of WPE, so nothing has to be set. (The kernel's state dump prints it as `pixel_blend`.)
+`tools/wpe/drm-props.py` lists the properties. `osd1` is at 1 (Coverage) and unused.
 
 ## Measurements
 
@@ -50,6 +57,8 @@ intervals posted to `/telemetry` every two seconds); memory is PSS from
 
 | File | Purpose |
 |------|---------|
+| `tools/wpe/build-cog-alpha.sh`, `cog-drm-alpha.patch` | build and install cog's DRM module with an alpha-capable output |
+| `tools/wpe/drm-props.py` | lists the DRM properties of the planes through libdrm |
 | `tools/wpe/build-rootfs.sh` | builds the rootfs in the aarch64 `debian:trixie` container and unpacks it on the box |
 | `tools/wpe/run-on-box.sh` | stops Kodi, mounts, starts the server and the browser, prints the report, restores Kodi |
 | `tools/wpe/bench.html` | animation benchmark with Lumen's load: sliding cards, crossfade, glass buttons |
