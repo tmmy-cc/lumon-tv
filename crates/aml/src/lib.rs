@@ -173,6 +173,8 @@ impl Drop for HevcDecoder {
         if self.para.handle >= 0 {
             unsafe { self.lib.codec_close(&mut *self.para) };
         }
+        // the video was played disconnected from audio; give the clock sync back for other players
+        write_sysfs("/sys/class/tsync/enable", "1");
     }
 }
 

@@ -112,7 +112,11 @@ pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
     let (mode_request, default_mode, dv_state) = (app.mode_request.clone(), app.default_mode.clone(), app.dv_state.clone());
     let id = app.last_played.lock().unwrap().clone();
     tokio::task::spawn_blocking(move || {
-        // the restore request goes first: ending the session can take a moment
+        // the player ends first: closing the decoder switches the video off, which lets the Dolby Vision
+        // engine power down before the display owner is asked to leave the mode
+        if let Some(mut old) = player.lock().unwrap().take() {
+            old.stop();
+        }
         if let Some(path) = mode_request {
             let current = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
             let mut dv = dv_state.lock().unwrap();
@@ -120,9 +124,6 @@ pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
                 write_mode_request(&path, &default_mode, &page_for("detail", &id), "");
                 dv.clear();
             }
-        }
-        if let Some(mut old) = player.lock().unwrap().take() {
-            old.stop();
         }
     })
     .await
