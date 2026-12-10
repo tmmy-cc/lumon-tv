@@ -542,6 +542,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-shell"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libloading",
+]
+
+[[package]]
 name = "matchit"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
