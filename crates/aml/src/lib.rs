@@ -19,7 +19,7 @@ mod video;
 
 pub use audio::{passthrough_device, AudioKind, AudioOut, Sink};
 pub use avsync::Position;
-pub use demux::{cue_text, parse_hdr10_sei, AccessUnit, AudioInfo, AudioPacket, DvHandling, Hdr10, HevcDemuxer, SubtitleCue, SubtitleInfo, Transfer, VideoInfo};
+pub use demux::{cue_text, Codec, parse_hdr10_sei, AccessUnit, AudioInfo, AudioPacket, DvHandling, Hdr10, VideoDemuxer, SubtitleCue, SubtitleInfo, Transfer, VideoInfo};
 pub use iec61937::{dts_core, TruehdPacker, TRUEHD_BURST, eac3_blocks, is_ac3, pack_ac3, pack_dts, Eac3Packer, AC3_BURST, EAC3_BURST};
 pub use player::{audio_kind, audio_label, choose_audio, AudioTrackStatus, SubtitleTrackStatus, AudioOptions, ModeControl, ModeRequest, PlayOptions, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
@@ -29,7 +29,9 @@ pub use bindings::{buf_status, vdec_status};
 use bindings::*;
 use std::time::Duration;
 
-/// `VIDEO_DEC_FORMAT_HEVC` in `amports/vformat.h` (the 16th entry of `vdec_type_t`).
+/// Entries of `vdec_type_t` in `amports/vformat.h`.
+const VIDEO_DEC_FORMAT_H264: u32 = 4;
+const VIDEO_DEC_FORMAT_H264_4K2K: u32 = 14;
 const VIDEO_DEC_FORMAT_HEVC: u32 = 15;
 /// `am_sysinfo.param` flag: the player supplies the timestamps.
 const EXTERNAL_PTS: usize = 1;
@@ -71,8 +73,8 @@ impl DvMode {
     }
 }
 
-/// An open HEVC decoder.
-pub struct HevcDecoder {
+/// An open hardware video decoder (HEVC, H.264 or MPEG-1/2).
+pub struct VideoDecoder {
     lib: amcodec,
     para: Box<codec_para_t>,
     /// The decoder is paused while the first access units are written; `resume` ends this.
@@ -81,11 +83,11 @@ pub struct HevcDecoder {
 
 // SAFETY: the raw pointers in codec_para_t are handles owned by libamcodec; the decoder is used
 // from one thread at a time, as Kodi does across its player threads.
-unsafe impl Send for HevcDecoder {}
+unsafe impl Send for VideoDecoder {}
 
-impl HevcDecoder {
+impl VideoDecoder {
     /// Opens the decoder for a stream of `width` x `height` at `fps_num / fps_den`.
-    pub fn open(width: u32, height: u32, fps_num: u32, fps_den: u32, dv: DvMode) -> Result<HevcDecoder> {
+    pub fn open(codec: Codec, width: u32, height: u32, fps_num: u32, fps_den: u32, dv: DvMode) -> Result<VideoDecoder> {
         let lib = unsafe { amcodec::new("libamcodec.so") }.map_err(|e| format!("libamcodec.so: {e}"))?;
 
         // SAFETY: codec_para_t is plain data; all-zero is the state the C code expects before it is filled in.
@@ -99,20 +101,33 @@ impl HevcDecoder {
         para.set_noblock(1);
         para.set_dv_enable((dv != DvMode::Off) as _);
         para.video_pid = -1;
-        para.video_type = vformat_t_VFORMAT_HEVC as i32;
+        // the vendor format and the decoder entry as CoreELEC's Kodi chooses them (CAMLCodec::OpenDecoder)
+        let (video_type, format) = match codec {
+            Codec::Hevc => (vformat_t_VFORMAT_HEVC, VIDEO_DEC_FORMAT_HEVC),
+            Codec::H264 if width > 1920 || height > 1088 => (vformat_t_VFORMAT_H264_4K2K, VIDEO_DEC_FORMAT_H264_4K2K),
+            Codec::H264 => (vformat_t_VFORMAT_H264, VIDEO_DEC_FORMAT_H264),
+            // the MPEG-1/2 decoder takes the entry left at zero
+            Codec::Mpeg12 => (vformat_t_VFORMAT_MPEG12, 0),
+        };
+        para.video_type = video_type as i32;
         para.stream_type = stream_type_t_STREAM_TYPE_ES_VIDEO;
-        para.am_sysinfo.format = VIDEO_DEC_FORMAT_HEVC;
+        para.am_sysinfo.format = format;
         para.am_sysinfo.width = width;
         para.am_sysinfo.height = height;
         para.am_sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num as u64) as u32;
-        para.am_sysinfo.param = EXTERNAL_PTS as *mut std::os::raw::c_void;
+        para.am_sysinfo.param = if codec == Codec::Mpeg12 { 0 } else { EXTERNAL_PTS } as *mut std::os::raw::c_void;
         para.dec_mode = if dv == DvMode::Layered { dec_mode_t_STREAM_TYPE_STREAM } else { dec_mode_t_STREAM_TYPE_FRAME };
         para.video_path = FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO;
 
         // frame-based decoding skips NAL units differently from stream-based decoding
-        write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if dv == DvMode::Layered { "1" } else { "2" });
+        match codec {
+            Codec::Hevc => write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if dv == DvMode::Layered { "1" } else { "2" }),
+            // DEC_CONTROL_FLAG_DISABLE_FAST_POC, as Kodi sets it
+            Codec::H264 => write_sysfs("/sys/module/amvdec_h264/parameters/dec_control", "4"),
+            Codec::Mpeg12 => {}
+        }
 
-        let mut decoder = HevcDecoder { lib, para, prefilling: true };
+        let mut decoder = VideoDecoder { lib, para, prefilling: true };
         let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
         if ret != 0 {
             // `decoder` is dropped here without an open codec; Drop only closes an open one
@@ -217,7 +232,7 @@ impl HevcDecoder {
     }
 }
 
-impl Drop for HevcDecoder {
+impl Drop for VideoDecoder {
     fn drop(&mut self) {
         if self.para.handle >= 0 {
             let start = std::time::Instant::now();

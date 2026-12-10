@@ -1,4 +1,7 @@
-//! Matroska HEVC demuxer producing Annex-B access units for the hardware decoder.
+//! Matroska demuxer for HEVC, H.264 and MPEG-1/2 video producing the byte streams the hardware decoder wants.
+//!
+//! H.264 is converted like HEVC (length-prefixed NAL units to Annex-B, parameter sets from the `avcC` record in
+//! front of each keyframe); MPEG-1/2 is an elementary stream already and is passed on as it is.
 //!
 //! HEVC in Matroska is stored as length-prefixed NAL units with the parameter sets in the
 //! `hvcC` record. The decoder wants an Annex-B stream: every access unit gets an access unit
@@ -12,6 +15,37 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek};
 
 const CODEC_ID_HEVC: &str = "V_MPEGH/ISO/HEVC";
+const CODEC_ID_H264: &str = "V_MPEG4/ISO/AVC";
+const CODEC_ID_MPEG2: &str = "V_MPEG2";
+const CODEC_ID_MPEG1: &str = "V_MPEG1";
+
+/// The video codecs the hardware decoder plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Hevc,
+    H264,
+    /// MPEG-1 and MPEG-2 video share one decoder.
+    Mpeg12,
+}
+
+impl Codec {
+    fn from_id(id: &str) -> Option<Codec> {
+        match id {
+            CODEC_ID_HEVC => Some(Codec::Hevc),
+            CODEC_ID_H264 => Some(Codec::H264),
+            CODEC_ID_MPEG2 | CODEC_ID_MPEG1 => Some(Codec::Mpeg12),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::Hevc => "HEVC",
+            Codec::H264 => "H.264",
+            Codec::Mpeg12 => "MPEG-2",
+        }
+    }
+}
 const NAL_AUD: u8 = 35;
 const NAL_DV_RPU: u8 = 62;
 const NAL_DV_EL: u8 = 63;
@@ -163,6 +197,7 @@ pub struct AudioPacket {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoInfo {
+    pub codec: Codec,
     pub width: u32,
     pub height: u32,
     pub fps_num: u32,
@@ -189,9 +224,10 @@ pub struct AccessUnit {
     pub data: Vec<u8>,
 }
 
-pub struct HevcDemuxer<R: Read + Seek> {
+pub struct VideoDemuxer<R: Read + Seek> {
     mkv: MatroskaFile<R>,
     track: u64,
+    codec: Codec,
     nal_length_size: usize,
     parameter_sets: Vec<u8>,
     scale_ns: u64,
@@ -207,18 +243,29 @@ pub struct HevcDemuxer<R: Read + Seek> {
     pending: VecDeque<AccessUnit>,
 }
 
-impl<R: Read + Seek> HevcDemuxer<R> {
+impl<R: Read + Seek> VideoDemuxer<R> {
     /// `dv` says what happens to the Dolby Vision NAL units, see `DvHandling`.
-    pub fn open(reader: R, dv: DvHandling) -> Result<(HevcDemuxer<R>, VideoInfo)> {
+    pub fn open(reader: R, dv: DvHandling) -> Result<(VideoDemuxer<R>, VideoInfo)> {
         let mkv = MatroskaFile::open(reader).map_err(|e| format!("not a Matroska file: {e}"))?;
         let track = mkv
             .tracks()
             .iter()
-            .find(|t| t.track_type() == TrackType::Video && t.codec_id() == CODEC_ID_HEVC)
-            .ok_or("no HEVC video track")?;
+            .find(|t| t.track_type() == TrackType::Video && Codec::from_id(t.codec_id()).is_some())
+            .ok_or("no video track in a format the decoder plays (HEVC, H.264, MPEG-1/2)")?;
+        let codec = Codec::from_id(track.codec_id()).expect("filtered above");
         let video = track.video().ok_or("video track without video settings")?;
-        let (nal_length_size, parameter_sets) =
-            parse_hvcc(track.codec_private().ok_or("HEVC track without codec private data")?)?;
+        let private = track.codec_private().unwrap_or_default();
+        let (nal_length_size, parameter_sets) = match codec {
+            Codec::Hevc => parse_hvcc(track.codec_private().ok_or("HEVC track without codec private data")?)?,
+            Codec::H264 => parse_avcc(track.codec_private().ok_or("H.264 track without codec private data")?)?,
+            // a sequence header from the codec private data goes in front of each keyframe that lacks one
+            Codec::Mpeg12 => (0, private.to_vec()),
+        };
+        let (bit_depth, chroma) = match codec {
+            Codec::Hevc => (hvcc_bit_depth(private), hvcc_chroma(private)),
+            Codec::H264 => avcc_format(private),
+            Codec::Mpeg12 => (8, "4:2:0"),
+        };
 
         let (fps_num, fps_den) = track
             .default_duration()
@@ -273,14 +320,15 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             fps_den,
             duration_us,
             transfer,
-            bit_depth: hvcc_bit_depth(track.codec_private().unwrap_or_default()),
-            chroma: hvcc_chroma(track.codec_private().unwrap_or_default()),
+            codec,
+            bit_depth,
+            chroma,
             primaries: video.colour().and_then(|c| c.primaries()).map(|p| format!("{p:?}")),
             audio,
             subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
+        Ok((VideoDemuxer { mkv, track: number, codec, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -388,7 +436,19 @@ impl<R: Read + Seek> HevcDemuxer<R> {
                 continue;
             }
             let pts_us = self.frame.timestamp * self.scale_ns / 1000;
-            let (data, keyframe, dv_rpu, dv_el) = to_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets, self.dv)?;
+            let (data, keyframe, dv_rpu, dv_el) = match self.codec {
+                Codec::Hevc => to_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets, self.dv)?,
+                Codec::H264 => (h264_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets)?, h264_keyframe(&self.frame.data, self.nal_length_size), false, false),
+                Codec::Mpeg12 => {
+                    let keyframe = mpeg2_keyframe(&self.frame.data);
+                    let mut data = Vec::with_capacity(self.frame.data.len() + self.parameter_sets.len());
+                    if keyframe && !self.parameter_sets.is_empty() && !has_start_code(&self.frame.data, 0xb3) {
+                        data.extend(&self.parameter_sets);
+                    }
+                    data.extend(&self.frame.data);
+                    (data, keyframe, false, false)
+                }
+            };
             return Ok(Some(AccessUnit { pts_us, keyframe, dv_rpu, dv_el, data }));
         }
     }
@@ -479,7 +539,6 @@ fn read_sei_messages(rbsp: &[u8], hdr: &mut Hdr10) -> bool {
     found
 }
 
-/// Reads the NAL length size and the parameter sets (as Annex-B) from an `hvcC` record.
 /// Bits per luma sample from the hvcC record (byte 17 holds `bitDepthLumaMinus8`).
 fn hvcc_bit_depth(hvcc: &[u8]) -> u32 {
     hvcc.get(17).map(|b| (b & 7) as u32 + 8).unwrap_or(8)
@@ -495,6 +554,7 @@ fn hvcc_chroma(hvcc: &[u8]) -> &'static str {
     }
 }
 
+/// Reads the NAL length size and the parameter sets (as Annex-B) from an `hvcC` record.
 fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
     if hvcc.len() < 23 || hvcc[0] != 1 {
         return Err("unsupported hvcC record".into());
@@ -515,6 +575,107 @@ fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
         }
     }
     Ok((nal_length_size, sets))
+}
+
+/// Reads the NAL length size and the parameter sets (as Annex-B) from an `avcC` record.
+fn parse_avcc(avcc: &[u8]) -> Result<(usize, Vec<u8>)> {
+    if avcc.len() < 7 || avcc[0] != 1 {
+        return Err("unsupported avcC record".into());
+    }
+    let nal_length_size = (avcc[4] & 3) as usize + 1;
+    let mut pos = 5;
+    let mut sets = Vec::new();
+    // the sequence parameter sets (count in the low five bits), then the picture parameter sets
+    for mask in [0x1fu8, 0xff] {
+        let count = (*avcc.get(pos).ok_or("truncated avcC")? & mask) as usize;
+        pos += 1;
+        for _ in 0..count {
+            let len = u16::from_be_bytes([*avcc.get(pos).ok_or("truncated avcC")?, *avcc.get(pos + 1).ok_or("truncated avcC")?]) as usize;
+            let nal = avcc.get(pos + 2..pos + 2 + len).ok_or("truncated avcC")?;
+            sets.extend(START_CODE);
+            sets.extend(nal);
+            pos += 2 + len;
+        }
+    }
+    Ok((nal_length_size, sets))
+}
+
+/// Bit depth and chroma format of an H.264 stream. The `avcC` record carries them only for the high profiles;
+/// anything else is 8-bit 4:2:0.
+fn avcc_format(avcc: &[u8]) -> (u32, &'static str) {
+    let profile = avcc.get(1).copied().unwrap_or(0);
+    if !matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
+        return (8, "4:2:0");
+    }
+    // skip the sequence and picture parameter sets to the extension
+    let mut pos = 5;
+    for mask in [0x1fu8, 0xff] {
+        let Some(count) = avcc.get(pos).map(|b| (b & mask) as usize) else { return (8, "4:2:0") };
+        pos += 1;
+        for _ in 0..count {
+            let Some(len) = avcc.get(pos..pos + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize) else { return (8, "4:2:0") };
+            pos += 2 + len;
+        }
+    }
+    let chroma = match avcc.get(pos).map(|b| b & 3) {
+        Some(0) => "4:0:0",
+        Some(2) => "4:2:2",
+        Some(3) => "4:4:4",
+        _ => "4:2:0",
+    };
+    (avcc.get(pos + 1).map(|b| (b & 7) as u32 + 8).unwrap_or(8), chroma)
+}
+
+/// An IDR picture (NAL unit type 5) or a recovery point SEI (type 6 with payload 6) starts a decodable group.
+fn h264_keyframe(sample: &[u8], nal_length_size: usize) -> bool {
+    let mut pos = 0;
+    while pos + nal_length_size <= sample.len() {
+        let len = sample[pos..pos + nal_length_size].iter().fold(0usize, |n, b| (n << 8) | *b as usize);
+        pos += nal_length_size;
+        let Some(nal) = sample.get(pos..pos + len) else { return false };
+        pos += len;
+        match nal.first().map(|b| b & 0x1f) {
+            Some(5) => return true,
+            Some(6) if nal.get(1) == Some(&6) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Converts one length-prefixed H.264 sample into Annex-B; keyframes get the parameter sets in front. Access unit
+/// delimiters (type 9) are dropped and the decoder finds the picture boundaries itself.
+fn h264_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> Result<Vec<u8>> {
+    let mut body = Vec::with_capacity(sample.len() + 16);
+    let mut pos = 0;
+    while pos + nal_length_size <= sample.len() {
+        let len = sample[pos..pos + nal_length_size].iter().fold(0usize, |n, b| (n << 8) | *b as usize);
+        pos += nal_length_size;
+        let nal = sample.get(pos..pos + len).ok_or("truncated NAL unit")?;
+        pos += len;
+        if nal.first().is_some_and(|b| b & 0x1f == 9) {
+            continue;
+        }
+        body.extend(START_CODE);
+        body.extend(nal);
+    }
+    let mut out = Vec::with_capacity(body.len() + parameter_sets.len());
+    if h264_keyframe(sample, nal_length_size) {
+        out.extend(parameter_sets);
+    }
+    out.extend(body);
+    Ok(out)
+}
+
+/// Whether the MPEG-1/2 data holds the start code `00 00 01 <code>`.
+fn has_start_code(data: &[u8], code: u8) -> bool {
+    data.windows(4).any(|w| w == [0, 0, 1, code])
+}
+
+/// An MPEG-1/2 frame is a keyframe when its picture header (start code 0x00) says intra coded: the
+/// picture coding type is bits 3 to 5 of the second byte after the start code.
+fn mpeg2_keyframe(data: &[u8]) -> bool {
+    data.windows(6).find(|w| w[..4] == [0, 0, 1, 0]).is_some_and(|w| (w[5] >> 3) & 7 == 1)
 }
 
 /// Converts one length-prefixed sample into an Annex-B access unit.
@@ -589,13 +750,67 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
+    fn clip(name: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"))).expect("fixture")
+    }
+
+    #[test]
+    fn plays_h264_as_annex_b_with_parameter_sets_on_keyframes() {
+        let (mut d, info) = VideoDemuxer::open(Cursor::new(clip("h264.mkv")), DvHandling::Drop).unwrap();
+        assert_eq!((info.codec, info.width, info.height, info.bit_depth, info.chroma), (Codec::H264, 320, 240, 8, "4:2:0"));
+        let mut keyframes = 0;
+        let mut units = 0;
+        while let Some(au) = d.next_access_unit().unwrap() {
+            units += 1;
+            assert_eq!(&au.data[..4], START_CODE, "every unit starts with a start code");
+            let first_type = au.data[4] & 0x1f;
+            if au.keyframe {
+                keyframes += 1;
+                assert_eq!(first_type, 7, "a keyframe starts with the sequence parameter set");
+            } else {
+                assert_ne!(first_type, 7);
+            }
+        }
+        assert_eq!(units, 48);
+        assert_eq!(keyframes, 4, "a keyframe every 12 frames of 48");
+    }
+
+    #[test]
+    fn plays_mpeg2_as_it_is_stored() {
+        let (mut d, info) = VideoDemuxer::open(Cursor::new(clip("mpeg2.mkv")), DvHandling::Drop).unwrap();
+        assert_eq!((info.codec, info.width, info.height, info.fps_num, info.fps_den), (Codec::Mpeg12, 320, 240, 25, 1));
+        let mut keyframes = 0;
+        let mut units = 0;
+        while let Some(au) = d.next_access_unit().unwrap() {
+            units += 1;
+            if au.keyframe {
+                keyframes += 1;
+                assert!(has_start_code(&au.data, 0xb3), "a keyframe carries a sequence header");
+            }
+        }
+        assert_eq!(units, 50);
+        assert_eq!(keyframes, 5);
+    }
+
+    #[test]
+    fn avcc_parameter_sets_and_format() {
+        // profile 100, level 4.0, two-byte... length size 4, one SPS (3 bytes), one PPS (2 bytes), 4:2:2 10-bit extension
+        let avcc = [1, 100, 0, 40, 0xff, 0xe1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 9, 0xfe, 0xf2, 0xf2];
+        let (len, sets) = parse_avcc(&avcc).unwrap();
+        assert_eq!(len, 4);
+        assert_eq!(sets, [0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x68, 9]);
+        assert_eq!(avcc_format(&avcc), (10, "4:2:2"));
+        assert_eq!(avcc_format(&[1, 77, 0, 30, 0xff, 0xe0, 0]), (8, "4:2:0"));
+        assert!(parse_avcc(&avcc[..9]).is_err());
+    }
+
     fn fixture() -> Vec<u8> {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/hdr10.mkv")).expect("fixture")
     }
 
     #[test]
     fn reads_the_stream_properties_and_the_transfer_function() {
-        let (_, info) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (_, info) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         assert_eq!((info.width, info.height), (640, 360));
         assert_eq!((info.fps_num, info.fps_den), (24000, 1001));
         assert!(info.duration_us > 1_900_000 && info.duration_us < 2_200_000, "{}", info.duration_us);
@@ -604,7 +819,7 @@ mod tests {
 
     #[test]
     fn hdr10_metadata_comes_from_the_sei_messages_of_the_first_keyframe() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut demuxer, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         let first = demuxer.next_access_unit().unwrap().unwrap();
         assert!(first.keyframe);
         let hdr = parse_hdr10_sei(&first.data).expect("SEI metadata");
@@ -629,7 +844,7 @@ mod tests {
 
     #[test]
     fn every_access_unit_starts_with_a_delimiter_and_keyframes_carry_parameter_sets() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut demuxer, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         let (mut count, mut keyframes, mut max_pts) = (0, 0, 0);
         while let Some(au) = demuxer.next_access_unit().unwrap() {
             assert_eq!(&au.data[..7], &AUD, "access unit {count} starts with a delimiter");
@@ -653,7 +868,7 @@ mod tests {
 
     #[test]
     fn the_delimiter_split_recovers_the_access_units() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut demuxer, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         let mut stream = Vec::new();
         let mut count = 0;
         while let Some(au) = demuxer.next_access_unit().unwrap() {
@@ -719,20 +934,20 @@ mod tests {
 
     #[test]
     fn the_audio_tracks_are_listed_with_their_codec_channels_and_language() {
-        let (_, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (_, info) = VideoDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         assert_eq!(info.audio.len(), 2);
         assert_eq!((info.audio[0].codec.as_str(), info.audio[0].channels, info.audio[0].sample_rate), ("A_AC3", 6, 48000));
         assert_eq!(info.audio[0].language.as_deref(), Some("eng"));
         assert_eq!((info.audio[1].codec.as_str(), info.audio[1].language.as_deref()), ("A_EAC3", Some("deu")));
         assert_ne!(info.audio[0].track, info.audio[1].track);
         // a file without audio has none
-        let (_, plain) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (_, plain) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         assert!(plain.audio.is_empty());
     }
 
     #[test]
     fn the_packets_of_the_selected_track_come_with_the_video_in_order() {
-        let (mut d, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut d, info) = VideoDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         d.select_audio(Some(info.audio[0].track));
         let mut packets = Vec::new();
         let mut video = 0;
@@ -748,11 +963,11 @@ mod tests {
         assert!(packets.windows(2).all(|w| w[1].pts_us == w[0].pts_us + 32_000), "32 ms apart");
         assert!(packets.iter().all(|p| crate::is_ac3(&p.data) && crate::pack_ac3(&p.data).is_some()));
         // another track, or none
-        let (mut d, _) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut d, _) = VideoDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         while d.next_access_unit().unwrap().is_some() {
             assert!(d.take_audio().is_empty(), "no track selected");
         }
-        let (mut d, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut d, info) = VideoDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         d.select_audio(Some(info.audio[1].track));
         let mut e = Vec::new();
         while d.next_access_unit().unwrap().is_some() {
@@ -763,7 +978,7 @@ mod tests {
 
     #[test]
     fn after_a_seek_the_audio_starts_with_the_video_keyframe() {
-        let (mut d, info) = HevcDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut d, info) = VideoDemuxer::open(Cursor::new(AUDIO_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         d.select_audio(Some(info.audio[0].track));
         let start = d.seek(1_100_000).unwrap().expect("a start keyframe");
         let mut packets = d.take_audio();
@@ -776,7 +991,7 @@ mod tests {
         assert!(packets.last().unwrap().pts_us > 1_900_000, "and up to the end");
     }
 
-    fn keyframe_times(demuxer: &mut HevcDemuxer<Cursor<Vec<u8>>>) -> Vec<u64> {
+    fn keyframe_times(demuxer: &mut VideoDemuxer<Cursor<Vec<u8>>>) -> Vec<u64> {
         let mut times = Vec::new();
         while let Some(au) = demuxer.next_access_unit().unwrap() {
             if au.keyframe {
@@ -788,10 +1003,10 @@ mod tests {
 
     #[test]
     fn seek_starts_at_the_last_keyframe_at_or_before_the_target() {
-        let (mut all, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut all, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         let keyframes = keyframe_times(&mut all);
         assert!(keyframes.len() >= 4, "{keyframes:?}");
-        let (mut d, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut d, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         let target = keyframes[2] + 100_000;
         let start = d.seek(target).unwrap().expect("a start keyframe");
         assert_eq!(start, keyframes[2], "target {target}, keyframes {keyframes:?}");
@@ -805,9 +1020,9 @@ mod tests {
 
     #[test]
     fn seek_to_the_start_and_past_the_end() {
-        let (mut d, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut d, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         assert_eq!(d.seek(0).unwrap(), Some(0));
-        let (mut d, _) = HevcDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
+        let (mut d, _) = VideoDemuxer::open(Cursor::new(fixture()), DvHandling::Drop).unwrap();
         // past the end the last second plays: the start is the last keyframe before it
         let start = d.seek(60_000_000).unwrap().expect("a start keyframe");
         assert!(start > 0 && start < 2_200_000, "{start}");
@@ -840,7 +1055,7 @@ mod tests {
 
     #[test]
     fn the_subtitle_tracks_are_listed_with_codec_language_and_flags() {
-        let (_, info) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (_, info) = VideoDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         assert_eq!(info.subtitles.len(), 2);
         assert_eq!((info.subtitles[0].codec.as_str(), info.subtitles[0].language.as_deref(), info.subtitles[0].default), ("S_TEXT/UTF8", Some("eng"), false));
         assert_eq!((info.subtitles[1].codec.as_str(), info.subtitles[1].language.as_deref(), info.subtitles[1].default), ("S_TEXT/ASS", Some("ger"), true));
@@ -849,7 +1064,7 @@ mod tests {
         assert!(!SubtitleInfo { track: 1, codec: "S_TEXT/UTF8".into(), language: None, name: None, default: false, forced: false, hearing_impaired: false, encoded: true }.is_text(), "a compressed text track shows garbage");
     }
 
-    fn read_all(demuxer: &mut HevcDemuxer<Cursor<Vec<u8>>>) -> Vec<SubtitleCue> {
+    fn read_all(demuxer: &mut VideoDemuxer<Cursor<Vec<u8>>>) -> Vec<SubtitleCue> {
         let mut cues = Vec::new();
         while demuxer.next_access_unit().unwrap().is_some() {
             cues.extend(demuxer.take_subtitles());
@@ -859,7 +1074,7 @@ mod tests {
 
     #[test]
     fn the_lines_of_a_selected_subrip_track_come_with_their_times_and_without_markup() {
-        let (mut demuxer, info) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut demuxer, info) = VideoDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         demuxer.select_subtitle(Some(info.subtitles[0].track));
         let cues = read_all(&mut demuxer);
         assert_eq!(cues.len(), 2, "{cues:?}");
@@ -869,7 +1084,7 @@ mod tests {
 
     #[test]
     fn an_ass_line_loses_its_fields_override_tags_and_keeps_its_commas() {
-        let (mut demuxer, info) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut demuxer, info) = VideoDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         demuxer.select_subtitle(Some(info.subtitles[1].track));
         let cues = read_all(&mut demuxer);
         assert_eq!(cues.len(), 1, "{cues:?}");
@@ -878,7 +1093,7 @@ mod tests {
 
     #[test]
     fn nothing_is_collected_without_a_selection() {
-        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        let (mut demuxer, _) = VideoDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
         assert!(read_all(&mut demuxer).is_empty());
     }
 
@@ -901,10 +1116,10 @@ mod real_file {
     #[ignore]
     fn seek_in_a_real_file() {
         let Some(path) = std::env::var_os("LUMEN_TEST_MKV") else { return };
-        let (mut d, info) = HevcDemuxer::open(std::fs::File::open(&path).unwrap(), DvHandling::Drop).unwrap();
+        let (mut d, info) = VideoDemuxer::open(std::fs::File::open(&path).unwrap(), DvHandling::Drop).unwrap();
         println!("duration {} us, {}x{}", info.duration_us, info.width, info.height);
         for target in [0u64, 10_000_000, 60_000_000, 90_000_000] {
-            let (mut d, _) = HevcDemuxer::open(std::fs::File::open(&path).unwrap(), DvHandling::Drop).unwrap();
+            let (mut d, _) = VideoDemuxer::open(std::fs::File::open(&path).unwrap(), DvHandling::Drop).unwrap();
             let start = d.seek(target);
             println!("seek {target}: {start:?}");
         }
