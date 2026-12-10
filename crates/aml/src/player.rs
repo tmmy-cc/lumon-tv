@@ -70,10 +70,12 @@ pub struct AudioOptions {
     pub ac3: bool,
     pub eac3: bool,
     pub dts: bool,
+    pub truehd: bool,
     /// Per format: how much later (earlier when negative) the receiver plays the sound, in milliseconds.
     pub delay_ac3_ms: i32,
     pub delay_eac3_ms: i32,
     pub delay_dts_ms: i32,
+    pub delay_truehd_ms: i32,
 }
 
 impl AudioOptions {
@@ -82,6 +84,7 @@ impl AudioOptions {
             AudioKind::Ac3 { .. } => self.delay_ac3_ms,
             AudioKind::Eac3 { .. } => self.delay_eac3_ms,
             AudioKind::Dts { .. } => self.delay_dts_ms,
+            AudioKind::TrueHd { .. } => self.delay_truehd_ms,
         };
         ms.clamp(-1000, 1000) as i64
     }
@@ -94,6 +97,7 @@ pub fn choose_audio(tracks: &[AudioInfo], options: AudioOptions) -> Option<(Audi
         "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
         "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
         "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
+        "A_TRUEHD" if options.truehd => Some(AudioKind::TrueHd { sample_rate: t.sample_rate }),
         _ => None,
     };
     let candidates: Vec<&AudioInfo> = tracks.iter().filter(|t| t.sample_rate > 0 && playable(t).is_some()).collect();
@@ -705,7 +709,7 @@ mod tests {
         AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, default }
     }
 
-    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0 };
+    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0, delay_truehd_ms: 0, truehd: false };
 
     #[test]
     fn the_default_track_is_played_when_it_can_be_passed_through_else_the_first_that_can() {
@@ -726,6 +730,15 @@ mod tests {
         assert_eq!(choose_audio(&tracks, all).unwrap().1, AudioKind::Dts { sample_rate: 48000 });
         assert_eq!(choose_audio(&tracks, BOTH).unwrap().0.track, 2, "without DTS the Dolby Digital track is taken");
         assert_eq!(audio_label(&tracks[0]), "DTS 5.1");
+    }
+
+    #[test]
+    fn a_truehd_track_plays_when_truehd_may_be_passed_through() {
+        let tracks = [track(1, "A_TRUEHD", 8, true), track(2, "A_AC3", 6, false)];
+        let on = AudioOptions { ac3: true, truehd: true, ..AudioOptions::default() };
+        assert_eq!(choose_audio(&tracks, on).unwrap().1, AudioKind::TrueHd { sample_rate: 48000 });
+        assert_eq!(audio_label(&tracks[0]), "TRUEHD 7.1");
+        assert_eq!(choose_audio(&tracks, AudioOptions { ac3: true, ..AudioOptions::default() }).unwrap().0.track, 2);
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! long before it shows the matching picture. Pausing drops what the card has buffered; the next flush replays the
 //! most recent bursts from the position of the picture, so the sound neither jumps ahead nor skips.
 
-use crate::iec61937::{pack_ac3, pack_dts, Eac3Packer};
+use crate::iec61937::{pack_ac3, pack_dts, Eac3Packer, TruehdPacker};
 use crate::{AudioPacket, Result};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -25,6 +25,8 @@ pub enum AudioKind {
     Eac3 { sample_rate: u32 },
     /// The core of DTS: a burst per frame of 512, 1024 or 2048 samples, sent as stereo at the sample rate.
     Dts { sample_rate: u32 },
+    /// Dolby TrueHD (and Atmos): a burst per MAT frame of 20 ms, sent as eight channels at 192 kHz.
+    TrueHd { sample_rate: u32 },
 }
 
 impl AudioKind {
@@ -33,7 +35,22 @@ impl AudioKind {
         match self {
             AudioKind::Ac3 { sample_rate } | AudioKind::Dts { sample_rate } => sample_rate,
             AudioKind::Eac3 { sample_rate } => sample_rate * 4,
+            // a MAT frame always fills the same time; 44.1 kHz material uses the 44.1 kHz family
+            AudioKind::TrueHd { sample_rate } => if sample_rate % 11025 == 0 { 176400 } else { 192000 },
         }
+    }
+
+    /// Channels the sound card is opened with.
+    pub fn link_channels(self) -> u32 {
+        match self {
+            AudioKind::TrueHd { .. } => 8,
+            _ => 2,
+        }
+    }
+
+    /// Bytes of one frame of the link (16-bit samples).
+    fn frame_bytes(self) -> usize {
+        self.link_channels() as usize * 2
     }
 
     /// Duration of one audio frame in microseconds.
@@ -42,6 +59,8 @@ impl AudioKind {
             AudioKind::Ac3 { sample_rate } | AudioKind::Eac3 { sample_rate } => 1536 * 1_000_000 / sample_rate as u64,
             // the shortest frame: an older packet is dropped only when it surely ends before the position
             AudioKind::Dts { sample_rate } => 512 * 1_000_000 / sample_rate as u64,
+            // one access unit of 40 samples
+            AudioKind::TrueHd { sample_rate } => 40 * 1_000_000 / sample_rate as u64,
         }
     }
 
@@ -50,6 +69,7 @@ impl AudioKind {
         match self {
             AudioKind::Ac3 { .. } | AudioKind::Eac3 { .. } => 6,
             AudioKind::Dts { .. } => 18,
+            AudioKind::TrueHd { .. } => 10,
         }
     }
 }
@@ -79,6 +99,8 @@ enum Message {
 /// A burst ready to be written and the time of the audio it carries.
 struct Burst {
     pts_us: u64,
+    /// The time the burst takes on the link.
+    duration_us: u64,
     bytes: Vec<u8>,
 }
 
@@ -164,6 +186,7 @@ struct State {
     kind: AudioKind,
     sink: Option<Box<dyn Sink>>,
     eac3: Eac3Packer,
+    truehd: TruehdPacker,
     /// Bursts waiting for their turn.
     queue: VecDeque<Burst>,
     /// The latest bursts that were written.
@@ -175,13 +198,19 @@ struct State {
 }
 
 impl State {
-    fn burst_for(&mut self, packet: &AudioPacket) -> Option<Burst> {
-        let bytes = match self.kind {
-            AudioKind::Ac3 { .. } => pack_ac3(&packet.data)?,
-            AudioKind::Eac3 { .. } => self.eac3.push(&packet.data)?,
-            AudioKind::Dts { .. } => pack_dts(&packet.data)?,
-        };
-        Some(Burst { pts_us: packet.pts_us, bytes })
+    fn burst(&self, pts_us: u64, bytes: Vec<u8>) -> Burst {
+        let frames = (bytes.len() / self.kind.frame_bytes()) as u64;
+        Burst { pts_us, duration_us: frames * 1_000_000 / self.kind.link_rate() as u64, bytes }
+    }
+
+    /// The bursts a packet completes: none while a burst is being collected.
+    fn bursts_for(&mut self, packet: &AudioPacket) -> Vec<Burst> {
+        match self.kind {
+            AudioKind::Ac3 { .. } => pack_ac3(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
+            AudioKind::Eac3 { .. } => self.eac3.push(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
+            AudioKind::Dts { .. } => pack_dts(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
+            AudioKind::TrueHd { .. } => self.truehd.push(packet.pts_us, &packet.data).into_iter().map(|(pts, b)| self.burst(pts, b)).collect(),
+        }
     }
 
     /// Writes one burst; a failing card ends the playing state (the thread goes on and keeps taking packets).
@@ -212,14 +241,17 @@ impl State {
     fn flush(&mut self, from_us: u64) {
         self.pending_begin = None;
         self.pause();
-        let frame = self.kind.frame_us();
         // after a pause the position is where the history ends: replay from there; after a seek, or at the start,
         // the position is elsewhere and the history is of no use
-        let replay: Vec<Burst> = self.history.drain(..).filter(|b| b.pts_us + frame > from_us).collect();
-        let continues = replay.last().is_some_and(|b| b.pts_us + 2 * frame >= from_us) && replay.first().is_some_and(|b| b.pts_us <= from_us + frame);
+        let replay: Vec<Burst> = self.history.drain(..).filter(|b| b.pts_us + b.duration_us > from_us).collect();
+        let continues = replay.last().is_some_and(|b| b.pts_us + 2 * b.duration_us >= from_us) && replay.first().is_some_and(|b| b.pts_us <= from_us + b.duration_us);
+        if !continues {
+            // a seek or a start: a MAT frame that was being filled belongs to the old position
+            self.truehd.reset();
+        }
         let mut queue: VecDeque<Burst> = if continues { replay.into() } else { VecDeque::new() };
         // what was queued behind the history stays in line, what was queued from before the position goes
-        queue.extend(self.queue.drain(..).filter(|b| b.pts_us + frame > from_us));
+        queue.extend(self.queue.drain(..).filter(|b| b.pts_us + b.duration_us > from_us));
         self.queue = queue;
         self.from_us = from_us;
     }
@@ -253,7 +285,7 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
             None
         }
     };
-    let mut state = State { kind, sink, eac3: Eac3Packer::default(), queue: VecDeque::new(), history: VecDeque::new(), from_us: 0, playing: false, pending_begin: None };
+    let mut state = State { kind, sink, eac3: Eac3Packer::default(), truehd: TruehdPacker::default(), queue: VecDeque::new(), history: VecDeque::new(), from_us: 0, playing: false, pending_begin: None };
     loop {
         // while playing, the queued bursts are written between the messages
         let message = if state.playing && !state.queue.is_empty() {
@@ -280,7 +312,7 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
                 if packet.pts_us + state.kind.frame_us() <= state.from_us {
                     continue;
                 }
-                if let Some(burst) = state.burst_for(&packet) {
+                for burst in state.bursts_for(&packet) {
                     state.queue.push_back(burst);
                 }
                 // a begin that was waiting for the pre-roll starts now
@@ -351,6 +383,9 @@ pub fn passthrough_device(rate: u32) -> String {
 }
 
 type Pcm = *mut c_void;
+type Mixer = *mut c_void;
+type MixerId = *mut c_void;
+type MixerElem = *mut c_void;
 
 /// The functions of alsa-lib that are used.
 struct Api {
@@ -363,27 +398,29 @@ struct Api {
     drop: unsafe extern "C" fn(Pcm) -> c_int,
     prepare: unsafe extern "C" fn(Pcm) -> c_int,
     close: unsafe extern "C" fn(Pcm) -> c_int,
+    mixer_open: unsafe extern "C" fn(*mut Mixer, c_int) -> c_int,
+    mixer_attach: unsafe extern "C" fn(Mixer, *const c_char) -> c_int,
+    mixer_register: unsafe extern "C" fn(Mixer, *mut c_void, *mut c_void) -> c_int,
+    mixer_load: unsafe extern "C" fn(Mixer) -> c_int,
+    mixer_close: unsafe extern "C" fn(Mixer) -> c_int,
+    id_malloc: unsafe extern "C" fn(*mut MixerId) -> c_int,
+    id_free: unsafe extern "C" fn(MixerId),
+    id_set_index: unsafe extern "C" fn(MixerId, c_uint),
+    id_set_name: unsafe extern "C" fn(MixerId, *const c_char),
+    find_selem: unsafe extern "C" fn(Mixer, MixerId) -> MixerElem,
+    set_enum_item: unsafe extern "C" fn(MixerElem, c_int, c_uint) -> c_int,
 }
 
-pub struct Alsa {
-    api: Api,
-    pcm: Pcm,
-}
-
-// SAFETY: the PCM handle is used by the audio thread only.
-unsafe impl Send for Alsa {}
-
-impl Alsa {
-    /// Opens the passthrough device for `kind`: 16-bit stereo, 100 ms of buffer, no resampling.
-    pub fn open(kind: AudioKind) -> Result<Alsa> {
-        let api = unsafe {
+impl Api {
+    fn load() -> Result<Api> {
+        unsafe {
             let lib = Library::new("libasound.so.2").map_err(|e| format!("libasound.so.2: {e}"))?;
             macro_rules! symbol {
                 ($name:literal) => {
                     *lib.get(concat!($name, "\0").as_bytes()).map_err(|e| format!("{}: {e}", $name))?
                 };
             }
-            Api {
+            Ok(Api {
                 open: symbol!("snd_pcm_open"),
                 set_params: symbol!("snd_pcm_set_params"),
                 writei: symbol!("snd_pcm_writei"),
@@ -392,28 +429,117 @@ impl Alsa {
                 drop: symbol!("snd_pcm_drop"),
                 prepare: symbol!("snd_pcm_prepare"),
                 close: symbol!("snd_pcm_close"),
+                mixer_open: symbol!("snd_mixer_open"),
+                mixer_attach: symbol!("snd_mixer_attach"),
+                mixer_register: symbol!("snd_mixer_selem_register"),
+                mixer_load: symbol!("snd_mixer_load"),
+                mixer_close: symbol!("snd_mixer_close"),
+                id_malloc: symbol!("snd_mixer_selem_id_malloc"),
+                id_free: symbol!("snd_mixer_selem_id_free"),
+                id_set_index: symbol!("snd_mixer_selem_id_set_index"),
+                id_set_name: symbol!("snd_mixer_selem_id_set_name"),
+                find_selem: symbol!("snd_mixer_find_selem"),
+                set_enum_item: symbol!("snd_mixer_selem_set_enum_item"),
                 _lib: lib,
+            })
+        }
+    }
+
+    /// Sets enumerated controls of the card (name and item number), as the Kodi sink does before it opens the
+    /// device. A control that is not there is skipped.
+    fn set_controls(&self, card: &str, controls: &[(&str, u32)]) -> Result<()> {
+        unsafe {
+            let mut mixer: Mixer = std::ptr::null_mut();
+            if (self.mixer_open)(&mut mixer, 0) < 0 {
+                return Err("snd_mixer_open failed".to_string());
             }
-        };
+            let card = CString::new(card).map_err(|e| e.to_string())?;
+            if (self.mixer_attach)(mixer, card.as_ptr()) < 0 || (self.mixer_register)(mixer, std::ptr::null_mut(), std::ptr::null_mut()) < 0 || (self.mixer_load)(mixer) < 0 {
+                (self.mixer_close)(mixer);
+                return Err(format!("the mixer of {} cannot be loaded", card.to_string_lossy()));
+            }
+            let mut id: MixerId = std::ptr::null_mut();
+            if (self.id_malloc)(&mut id) < 0 {
+                (self.mixer_close)(mixer);
+                return Err("snd_mixer_selem_id_malloc failed".to_string());
+            }
+            for (name, item) in controls {
+                let name = CString::new(*name).map_err(|e| e.to_string())?;
+                (self.id_set_index)(id, 0);
+                (self.id_set_name)(id, name.as_ptr());
+                let elem = (self.find_selem)(mixer, id);
+                if elem.is_null() {
+                    eprintln!("audio: the control {} is not there", name.to_string_lossy());
+                    continue;
+                }
+                (self.set_enum_item)(elem, 0, *item);
+            }
+            (self.id_free)(id);
+            (self.mixer_close)(mixer);
+        }
+        Ok(())
+    }
+}
+
+/// The values of the Amlogic "IEC958 mode codec" controls.
+fn codec_item(kind: AudioKind) -> u32 {
+    match kind {
+        AudioKind::Ac3 { .. } => 2,
+        AudioKind::Dts { .. } => 3,
+        AudioKind::Eac3 { .. } => 4,
+        AudioKind::TrueHd { .. } => 7,
+    }
+}
+
+/// The controls that route the sound to the HDMI transmitter: the source (Spdif_b = 1, Tdm_B = 3) and the format
+/// of each source. TrueHD goes over the eight-channel TDM-B link, the others over SPDIF-B.
+fn route_controls(kind: AudioKind) -> Vec<(&'static str, u32)> {
+    let codec = codec_item(kind);
+    let source = if matches!(kind, AudioKind::TrueHd { .. }) { 3 } else { 1 };
+    vec![("HDMITX Audio Source Select", source), ("Audio spdif_b format", codec), ("Audio I2S to HDMITX Format", codec), ("Audio spdif format", codec)]
+}
+
+pub struct Alsa {
+    api: Api,
+    pcm: Pcm,
+    frame_bytes: usize,
+}
+
+// SAFETY: the PCM handle is used by the audio thread only.
+unsafe impl Send for Alsa {}
+
+impl Alsa {
+    /// Opens the device for `kind`: 16-bit samples, 100 ms of buffer, no resampling.
+    pub fn open(kind: AudioKind) -> Result<Alsa> {
+        let api = Api::load()?;
+        // the card is told what the stream is before the device is opened
+        if let Err(error) = api.set_controls("hw:0", &route_controls(kind)) {
+            eprintln!("audio: the routing could not be set: {error}");
+        }
         let rate = kind.link_rate();
-        let name = CString::new(passthrough_device(rate)).map_err(|e| e.to_string())?;
+        let device = match kind {
+            // the eight-channel link of the card, the device that Kodi's "surround71" leads to
+            AudioKind::TrueHd { .. } => std::env::var("LUMEN_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
+            _ => passthrough_device(rate),
+        };
+        let name = CString::new(device).map_err(|e| e.to_string())?;
         let mut pcm: Pcm = std::ptr::null_mut();
         let ret = unsafe { (api.open)(&mut pcm, name.as_ptr(), SND_PCM_STREAM_PLAYBACK, 0) };
         if ret < 0 {
             return Err(format!("snd_pcm_open {}: error {ret}", name.to_string_lossy()));
         }
-        let ret = unsafe { (api.set_params)(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, 2, rate, 0, 100_000) };
+        let ret = unsafe { (api.set_params)(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, kind.link_channels(), rate, 0, 100_000) };
         if ret < 0 {
             unsafe { (api.close)(pcm) };
-            return Err(format!("snd_pcm_set_params {rate} Hz: error {ret}"));
+            return Err(format!("snd_pcm_set_params {} channels at {rate} Hz: error {ret}", kind.link_channels()));
         }
-        Ok(Alsa { api, pcm })
+        Ok(Alsa { api, pcm, frame_bytes: kind.frame_bytes() })
     }
 }
 
 impl Sink for Alsa {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut frames = bytes.len() / 4;
+        let mut frames = bytes.len() / self.frame_bytes;
         let mut data = bytes.as_ptr();
         while frames > 0 {
             let written = unsafe { (self.api.writei)(self.pcm, data as *const c_void, frames as c_ulong) };
@@ -426,7 +552,7 @@ impl Sink for Alsa {
                 continue;
             }
             frames -= written as usize;
-            data = unsafe { data.add(written as usize * 4) };
+            data = unsafe { data.add(written as usize * self.frame_bytes) };
         }
         Ok(())
     }
@@ -453,6 +579,8 @@ impl Drop for Alsa {
             (self.api.drop)(self.pcm);
             (self.api.close)(self.pcm);
         }
+        // the card goes back to stereo PCM on SPDIF-B, where other players expect it
+        let _ = self.api.set_controls("hw:0", &[("HDMITX Audio Source Select", 1), ("Audio spdif_b format", 0), ("Audio I2S to HDMITX Format", 0), ("Audio spdif format", 0)]);
     }
 }
 
@@ -475,14 +603,14 @@ mod tests {
         buffered_frames: i64,
     }
 
-    struct Fake(Arc<Mutex<Log>>);
+    struct Fake(Arc<Mutex<Log>>, usize);
 
     impl Sink for Fake {
         fn write(&mut self, bytes: &[u8]) -> Result<()> {
             let mut log = self.0.lock().unwrap();
             log.writes.push(bytes.len());
             log.lengths.push(u16::from_le_bytes([bytes[6], bytes[7]]));
-            log.buffered_frames += (bytes.len() / 4) as i64;
+            log.buffered_frames += (bytes.len() / self.1) as i64;
             Ok(())
         }
         fn delay_frames(&mut self) -> i64 {
@@ -504,7 +632,7 @@ mod tests {
     fn start(kind: AudioKind) -> (AudioOut, Arc<Mutex<Log>>) {
         let log = Arc::new(Mutex::new(Log::default()));
         let l = log.clone();
-        (AudioOut::start(kind, Box::new(move |_| Ok(Box::new(Fake(l)) as Box<dyn Sink>))), log)
+        (AudioOut::start(kind, Box::new(move |kind| Ok(Box::new(Fake(l, kind.frame_bytes())) as Box<dyn Sink>))), log)
     }
 
     #[test]
@@ -656,6 +784,30 @@ mod tests {
         out.finish();
         let log = log.lock().unwrap();
         assert_eq!(log.writes, vec![2048; 24]);
+    }
+
+    #[test]
+    fn truehd_access_units_become_mat_bursts_of_eight_channels_at_192_khz() {
+        let thd = include_bytes!("../tests/tone.thd");
+        let (out, log) = start(AudioKind::TrueHd { sample_rate: 48000 });
+        assert_eq!(AudioKind::TrueHd { sample_rate: 48000 }.link_channels(), 8);
+        out.flush(0);
+        let mut pos = 0;
+        let mut i = 0u64;
+        while pos + 4 <= thd.len() {
+            let size = ((((thd[pos] & 0x0F) as usize) << 8) | thd[pos + 1] as usize) * 2;
+            if size == 0 || pos + size > thd.len() {
+                break;
+            }
+            out.push(AudioPacket { pts_us: i * 833, data: thd[pos..pos + size].to_vec() });
+            pos += size;
+            i += 1;
+        }
+        // ten bursts of 3840 frames at 192 kHz = 200 ms
+        assert_eq!(out.begin(), Duration::from_millis(200));
+        out.finish();
+        let log = log.lock().unwrap();
+        assert_eq!(log.writes, vec![61440; 19]);
     }
 
     #[test]

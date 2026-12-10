@@ -26,6 +26,7 @@ pub struct Settings {
     pub delay_ac3_ms: i32,
     pub delay_eac3_ms: i32,
     pub delay_dts_ms: i32,
+    pub delay_truehd_ms: i32,
     /// Mix multichannel audio that is decoded to stereo.
     pub downmix_stereo: bool,
     /// Compress the dynamic range of decoded audio, for quiet listening.
@@ -46,6 +47,7 @@ impl Default for Settings {
             delay_ac3_ms: 0,
             delay_eac3_ms: 0,
             delay_dts_ms: -300,
+            delay_truehd_ms: 0,
             downmix_stereo: false,
             night_mode: false,
         }
