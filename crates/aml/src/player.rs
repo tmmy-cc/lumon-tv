@@ -195,6 +195,8 @@ pub struct PlayOptions {
     /// A profile 7 file (with an enhancement layer) plays as profile 8.1: the enhancement layer is dropped and the
     /// metadata converted. Off keeps both layers (lossless) on the stream path.
     pub convert_dv_to_81: bool,
+    /// Where playback starts, in microseconds (the resume point); 0 starts at the beginning.
+    pub start_us: u64,
 }
 
 /// An environment variable that is set to something; an empty value counts as unset.
@@ -591,8 +593,9 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let mut decoder = Some(VideoDecoder::open(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv)?);
     let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(audio_options.delay_ms(*kind)));
     // one segment per start position: a seek ends the segment and the next one starts at the target
-    let mut target_us = 0u64;
-    let mut segment = Some((demuxer, first));
+    // a resume point is a seek before the first segment: the loop below opens the file again at that position
+    let mut target_us = options.start_us;
+    let mut segment = if options.start_us > 0 { None } else { Some((demuxer, first)) };
     let outcome = loop {
         let (demuxer, first) = match segment.take() {
             Some(open) => open,
