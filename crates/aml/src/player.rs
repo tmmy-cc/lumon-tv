@@ -432,6 +432,21 @@ fn pick_mode(width: u32, height: u32, fps_num: u32, fps_den: u32, advertised: &s
     modes.contains(&name.as_str()).then_some(name)
 }
 
+/// The rectangle of the video layer that shows a picture of the given shape as large as it fits on the display, in the
+/// middle, with bars where the shapes differ: left, top, right and bottom edge as the `axis` file wants them.
+fn fit_axis(width: u32, height: u32, aspect: f64) -> (u32, u32, u32, u32) {
+    if !(aspect.is_finite() && aspect > 0.1) {
+        return (0, 0, width - 1, height - 1);
+    }
+    let (w, h) = if aspect > width as f64 / height as f64 {
+        (width, ((width as f64 / aspect).round() as u32).clamp(1, height))
+    } else {
+        (((height as f64 * aspect).round() as u32).clamp(1, width), height)
+    };
+    let (x, y) = ((width - w) / 2, (height - h) / 2);
+    (x, y, x + w - 1, y + h - 1)
+}
+
 fn display_size(mode: &str) -> (u32, u32) {
     if mode.starts_with("smpte") {
         (4096, 2160)
@@ -582,7 +597,8 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         }
     }
     let (width, height) = display_size(&mode);
-    write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
+    let (x0, y0, x1, y1) = fit_axis(width, height, info.aspect);
+    write_sysfs("/sys/class/video/axis", &format!("{x0} {y0} {x1} {y1}"));
 
     // whatever ends the session, an error included, the video is switched off and the HDMI mute is back; the decoder and
     // the output declared below are dropped before this guard
@@ -925,6 +941,15 @@ mod tests {
     use super::{audio_label, choose_audio, display_size, pick_mode, start_clock, AudioOptions};
     use crate::{AudioInfo, AudioKind, AudioOut, AudioPacket, Result, Sink};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_picture_is_fitted_into_the_display_with_bars_where_the_shapes_differ() {
+        use super::fit_axis;
+        assert_eq!(fit_axis(3840, 2160, 3840.0 / 1608.0), (0, 276, 3839, 1883), "scope in a 16:9 display: bars above and below");
+        assert_eq!(fit_axis(1920, 1080, 16.0 / 9.0), (0, 0, 1919, 1079));
+        assert_eq!(fit_axis(1920, 1080, 4.0 / 3.0), (240, 0, 1679, 1079), "4:3 in a 16:9 display: bars at the sides");
+        assert_eq!(fit_axis(1920, 1080, 0.0), (0, 0, 1919, 1079), "an unknown shape fills the display");
+    }
 
     #[test]
     fn the_video_axis_follows_the_display_mode() {

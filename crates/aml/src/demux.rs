@@ -248,6 +248,8 @@ pub struct VideoInfo {
     pub codec: Codec,
     pub width: u32,
     pub height: u32,
+    /// The shape of the picture as it is shown (width over height), after the pixel aspect ratio of the file.
+    pub aspect: f64,
     pub fps_num: u32,
     pub fps_den: u32,
     pub duration_us: u64,
@@ -370,6 +372,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             duration_us,
             transfer,
             codec,
+            aspect: display_aspect(video.pixel_width().get(), video.pixel_height().get(), video.display_width().map(|v| v.get()), video.display_height().map(|v| v.get())),
             bit_depth,
             chroma,
             primaries: video.colour().and_then(|c| c.primaries()).map(|p| format!("{p:?}")),
@@ -789,6 +792,15 @@ fn convert_rpu_to_81(nal: &[u8]) -> Option<Vec<u8>> {
     rpu.write_hevc_unspec62_nalu().ok()
 }
 
+/// The shape the picture is shown in: the display size of the file when it gives one (in pixels, centimetres, inches
+/// or as a ratio, which all have the shape as their quotient), else the coded size.
+fn display_aspect(width: u64, height: u64, display_width: Option<u64>, display_height: Option<u64>) -> f64 {
+    match (display_width, display_height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => w as f64 / h as f64,
+        _ => width as f64 / height.max(1) as f64,
+    }
+}
+
 /// Maps a frame duration in nanoseconds to the usual rational frame rates.
 fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
     let fps = num as f64 / duration_ns as f64;
@@ -804,6 +816,13 @@ fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn the_shape_of_the_picture_comes_from_the_display_size_or_the_coded_size() {
+        assert!((display_aspect(3840, 1608, None, None) - 2.388).abs() < 0.001);
+        assert!((display_aspect(720, 576, Some(1024), Some(576)) - 16.0 / 9.0).abs() < 0.001);
+        assert!((display_aspect(720, 576, Some(16), Some(9)) - 16.0 / 9.0).abs() < 0.001, "a ratio works as well as pixels");
+    }
 
     #[test]
     fn the_frames_of_a_laced_block_are_spaced_by_the_frame_length() {
