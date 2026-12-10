@@ -269,3 +269,9 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 
 /* the Auro-3D artwork is dark on transparent: it sits on a light plate and is taller than the other wide marks */
 .brand-img.wide[alt="Auro-3D"] { height: 40px; }
+
+/* the other Dolby formats: the wordmark over the format name */
+.logo-dolby.stacked { flex-direction: column; align-items: center; justify-content: center; gap: 4px; height: 44px; }
+.logo-dolby.stacked .wordmark { height: 16px; width: auto; display: block; }
+.logo-dolby.stacked .drawn { display: inline-flex; align-items: center; gap: 6px; font: 800 12px/12px Inter; letter-spacing: 0.2em; }
+.logo-dolby.stacked i { font: 600 15px/16px Inter; letter-spacing: 0.12em; font-style: normal; }

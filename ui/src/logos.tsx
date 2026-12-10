@@ -42,18 +42,20 @@ export function DolbyAtmosLogo() {
   );
 }
 
-function DolbyLockup({ top, bottom, label }: { top: string; bottom: string; label: string }) {
+/** The Dolby wordmark (public domain artwork, trademark of Dolby Laboratories) over the name of the format; the drawn double D stands in when the file is missing. */
+function DolbyLockup({ bottom, label }: { bottom: string; label: string }) {
+  const [missing, setMissing] = useState(false);
   return (
-    <span className="logo-dolby small" role="img" aria-label={label}>
-      <DolbyMark height={22} />
-      <span className="words"><b>{top}</b><i>{bottom}</i></span>
+    <span className="logo-dolby small stacked" role="img" aria-label={label}>
+      {missing ? <b className="drawn"><DolbyMark height={16} />DOLBY</b> : <img className="wordmark" src={`${import.meta.env.BASE_URL}logos/dolby.svg`} alt="" onError={() => setMissing(true)} />}
+      <i>{bottom}</i>
     </span>
   );
 }
 
-export const DolbyDigitalLogo = () => <DolbyLockup top="DOLBY" bottom="DIGITAL" label="Dolby Digital" />;
-export const DolbyDigitalPlusLogo = () => <DolbyLockup top="DOLBY" bottom="DIGITAL PLUS" label="Dolby Digital Plus" />;
-export const DolbyTrueHdLogo = () => <DolbyLockup top="DOLBY" bottom="TRUEHD" label="Dolby TrueHD" />;
+export const DolbyDigitalLogo = () => <DolbyLockup bottom="DIGITAL" label="Dolby Digital" />;
+export const DolbyDigitalPlusLogo = () => <DolbyLockup bottom="DIGITAL PLUS" label="Dolby Digital Plus" />;
+export const DolbyTrueHdLogo = () => <DolbyLockup bottom="TRUEHD" label="Dolby TrueHD" />;
 
 /** DTS marks are lettering: the name with its dot or its suffix. */
 export function DtsLogo({ suffix = "" }: { suffix?: string }) {
