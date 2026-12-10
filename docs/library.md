@@ -6,7 +6,7 @@ The server does not use Kodi's database or its Jellyfin add-on. It talks to Jell
 
 Sign in under Settings > Jellyfin with the address, a user name and a password (the server
 creates an access token and forgets the password) or with an access token from the Jellyfin
-dashboard. The token is kept in the settings file (`LUMEN_SETTINGS`, mode 0600) and is never
+dashboard (an API key belongs to no user: the user name field says which user it acts as, else the first administrator is used). The token is kept in the settings file (`LUMEN_SETTINGS`, mode 0600) and is never
 returned by the API or written to a log. `JELLYFIN_URL`, `JELLYFIN_TOKEN` and `JELLYFIN_USER`
 work as a fallback.
 
