@@ -774,8 +774,9 @@ function Player({ s }: { s: State }) {
   const geo: Record<string, { size: 72 | 84 | 104; left: number; top: number }> = {
     stop: { size: 72, left: 110, top: 768 }, chapters: { size: 72, left: 196, top: 768 },
     back10: { size: 84, left: 798, top: 762 }, play: { size: 104, left: 908, top: 752 }, fwd30: { size: 84, left: 1038, top: 762 },
-    subtitles: { size: 72, left: 1308, top: 768 }, audio: { size: 72, left: 1394, top: 768 }, settings: { size: 72, left: 1480, top: 768 },
-    moon: { size: 72, left: 1566, top: 768 }, info: { size: 72, left: 1652, top: 768 },
+    // the last button ends at 1810, where the progress bar and the time end (110 from the right edge)
+    subtitles: { size: 72, left: 1394, top: 768 }, audio: { size: 72, left: 1480, top: 768 }, settings: { size: 72, left: 1566, top: 768 },
+    moon: { size: 72, left: 1652, top: 768 }, info: { size: 72, left: 1738, top: 768 },
   };
   const menuList = s.menu ? menuRows(s.menu, menuContext(s)) : [];
   const visibleRows = 6;
@@ -826,7 +827,6 @@ function Player({ s }: { s: State }) {
         {s.menu && (
           <div className="menu" key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
             <div className="head">{menuTitle(s.menu)}</div>
-            <GlassButton size={56} left={548} top={14} icon="more_s" iconSize={32} focused={false} />
             {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
             <div className="menu-view" style={{ top: 84, height: shownRows * 76 }}>
               <div className="menu-list" style={{ transform: `translate3d(0, ${-menuFirst * 76}px, 0)` }}>

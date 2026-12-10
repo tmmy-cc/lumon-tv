@@ -286,3 +286,17 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* the buttons of the details page stand side by side */
 .pills { position: absolute; display: flex; gap: 28px; }
 .pills .pill { position: relative; }
+
+/* One glass for every window: the translucent tint and the bright rim of the pill buttons, over what is behind. The
+   renderer has no backdrop blur, so the tint is dark enough to keep the text readable on a bright picture. */
+.menu, .dialog {
+  background: linear-gradient(180deg, rgba(255,255,255,0.20), rgba(255,255,255,0.09)), rgba(24, 28, 38, 0.80);
+  box-shadow: 0 30px 90px rgba(0,0,0,0.45), inset 0 0 0 1.5px rgba(255,255,255,0.24), inset 0 1.5px 0 rgba(255,255,255,0.38);
+}
+/* the rows are glass pills like the buttons: a faint tint at rest, white with dark text on focus */
+.menu .row-item, .dialog .srow { background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); }
+.menu .row-item.f, .dialog .srow.f { background: #fff; box-shadow: none; }
+/* on glass the secondary text is brighter than on the dark pages */
+.menu .row-item .detail-t, .dialog .sdesc, .dialog .sinfo, .dialog .svalue, .dialog .schev, .dialog .more, .menu .empty, .dialog .stitle .sub { color: rgba(245, 245, 247, 0.82); }
+.menu .row-item.f .detail-t, .dialog .srow.f .sdesc, .dialog .srow.f .svalue, .dialog .srow.f .schev { color: rgba(11, 12, 16, 0.72); }
+.dialog-scrim { background: rgba(6, 7, 10, 0.78); }
