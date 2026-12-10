@@ -128,6 +128,7 @@ export function settingRows(s: State): SettingRow[] {
       delay("delayAc3Ms", "Dolby Digital delay"),
       delay("delayEac3Ms", "Dolby Digital Plus delay"),
       delay("delayDtsMs", "DTS delay"),
+      delay("delayTruehdMs", "Dolby TrueHD delay"),
       toggle("downmixStereo", "Downmix to stereo", "Mix decoded multichannel audio down to two channels."),
       toggle("nightMode", "Night mode", "Compress the dynamic range of decoded audio, for quiet listening."),
     ];
