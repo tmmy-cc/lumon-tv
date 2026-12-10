@@ -343,7 +343,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                 codec: t.codec_id().to_string(),
                 channels: t.audio().map(|a| a.channels().get() as u32).unwrap_or(0),
                 sample_rate: t.audio().map(|a| a.sampling_frequency() as u32).unwrap_or(0),
-                language: t.language().map(str::to_string),
+                language: track_language(t.language()),
                 name: t.name().map(str::to_string),
                 default: t.flag_default(),
             })
@@ -355,7 +355,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             .map(|t| SubtitleInfo {
                 track: t.track_number().get(),
                 codec: t.codec_id().to_string(),
-                language: t.language().map(str::to_string),
+                language: track_language(t.language()),
                 name: t.name().map(str::to_string),
                 default: t.flag_default(),
                 forced: t.flag_forced(),
@@ -792,6 +792,12 @@ fn convert_rpu_to_81(nal: &[u8]) -> Option<Vec<u8>> {
     rpu.write_hevc_unspec62_nalu().ok()
 }
 
+/// The language of a track. The `Language` element of Matroska defaults to `eng`, and mkvmerge leaves it out when it
+/// is English, so a track without one is English.
+fn track_language(language: Option<&str>) -> Option<String> {
+    Some(language.filter(|l| !l.is_empty()).unwrap_or("eng").to_string())
+}
+
 /// The shape the picture is shown in: the display size of the file when it gives one (in pixels, centimetres, inches
 /// or as a ratio, which all have the shape as their quotient), else the coded size.
 fn display_aspect(width: u64, height: u64, display_width: Option<u64>, display_height: Option<u64>) -> f64 {
@@ -816,6 +822,14 @@ fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn a_track_without_a_language_element_is_english() {
+        assert_eq!(track_language(None).as_deref(), Some("eng"));
+        assert_eq!(track_language(Some("")).as_deref(), Some("eng"));
+        assert_eq!(track_language(Some("ger")).as_deref(), Some("ger"));
+        assert_eq!(track_language(Some("und")).as_deref(), Some("und"));
+    }
 
     #[test]
     fn the_shape_of_the_picture_comes_from_the_display_size_or_the_coded_size() {
