@@ -98,6 +98,7 @@ function homeKey(s: State, k: string): State {
 export type SettingRow =
   | { kind: "link"; id: SettingsPage; label: string; desc: string }
   | { kind: "toggle"; key: keyof SettingsData; label: string; desc: string; value: boolean; enabled: boolean }
+  | { kind: "number"; key: keyof SettingsData; label: string; desc: string; value: number; min: number; max: number; step: number; unit: string }
   | { kind: "text"; id: FormField; label: string; desc: string; value: string; secret: boolean }
   | { kind: "action"; id: Act; label: string; desc: string; enabled: boolean };
 
@@ -105,7 +106,10 @@ export function settingRows(s: State): SettingRow[] {
   const v = s.settings ?? defaultSettings;
   const d = s.display ?? defaultDisplay;
   const a = d.audio;
-  const toggle = (key: keyof SettingsData, label: string, desc: string, enabled = true): SettingRow => ({ kind: "toggle", key, label, desc, value: v[key], enabled });
+  const toggle = (key: keyof SettingsData, label: string, desc: string, enabled = true): SettingRow => ({ kind: "toggle", key, label, desc, value: v[key] as boolean, enabled });
+  const delay = (key: keyof SettingsData, label: string): SettingRow => ({
+    kind: "number", key, label, desc: "Move left or right until the sound and the picture agree: a minus shows the picture earlier.", value: v[key] as number, min: -1000, max: 1000, step: 50, unit: "ms",
+  });
   if (s.settingsPage === "video") {
     return [
       toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
@@ -121,6 +125,9 @@ export function settingRows(s: State): SettingRow[] {
       toggle("passthroughAc3", "Dolby Digital", pass(a.ac3, "Dolby Digital"), a.ac3),
       toggle("passthroughDtsHd", "DTS-HD / DTS:X", pass(a.dtsHd, "DTS-HD Master Audio and DTS:X"), a.dtsHd),
       toggle("passthroughDts", "DTS", pass(a.dts, "DTS"), a.dts),
+      delay("delayAc3Ms", "Dolby Digital delay"),
+      delay("delayEac3Ms", "Dolby Digital Plus delay"),
+      delay("delayDtsMs", "DTS delay"),
       toggle("downmixStereo", "Downmix to stereo", "Mix decoded multichannel audio down to two channels."),
       toggle("nightMode", "Night mode", "Compress the dynamic range of decoded audio, for quiet listening."),
     ];
@@ -176,6 +183,15 @@ function settingsKey(s: State, k: string): State {
   const list = settingRows(s);
   if (k === "ArrowUp") return { ...s, setRow: clamp(s.setRow - 1, 0, list.length - 1) };
   if (k === "ArrowDown") return { ...s, setRow: clamp(s.setRow + 1, 0, list.length - 1) };
+  if (k === "ArrowLeft" || k === "ArrowRight") {
+    const row = list[s.setRow];
+    if (row?.kind === "number") {
+      const value = clamp(row.value + (k === "ArrowRight" ? row.step : -row.step), row.min, row.max);
+      const patch = { [row.key]: value } as Partial<SettingsData>;
+      return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
+    }
+    return s;
+  }
   if (k === "Enter") {
     const row = list[s.setRow];
     if (!row) return s;
@@ -353,6 +369,7 @@ function Settings({ s }: { s: State }) {
               <div className="slabel">{r.label}</div>
               <div className="sdesc">{r.desc}</div>
               {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
+              {r.kind === "number" && <div className="svalue">‹ {r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
               {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
               {r.kind === "link" && <div className="schev">›</div>}
             </div>

@@ -158,6 +158,7 @@ export const api = {
 export type SettingsData = {
   dolbyVision: boolean; convertDvTo81: boolean; hdr10Plus: boolean;
   passthroughAc3: boolean; passthroughEac3: boolean; passthroughDts: boolean; passthroughDtsHd: boolean; passthroughTruehd: boolean;
+  delayAc3Ms: number; delayEac3Ms: number; delayDtsMs: number;
   downmixStereo: boolean; nightMode: boolean;
 };
 export type AudioCaps = { pcmChannels: number; ac3: boolean; eac3: boolean; dts: boolean; dtsHd: boolean; truehd: boolean };
@@ -167,6 +168,7 @@ export type AccountData = { signedIn: boolean; url: string | null; user: string 
 export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
+  delayAc3Ms: 0, delayEac3Ms: 0, delayDtsMs: -300,
   downmixStereo: false, nightMode: false,
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
