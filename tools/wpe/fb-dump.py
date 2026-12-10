@@ -10,6 +10,8 @@ import sys
 
 drm = ctypes.CDLL("libdrm.so.2", use_errno=True)
 fd = os.open("/dev/dri/card0", os.O_RDWR)
+# whoever opens the device first becomes its master, and a browser that starts later could not set the mode
+drm.drmDropMaster(fd)
 drm.drmSetClientCap(fd, 2, 1)
 
 

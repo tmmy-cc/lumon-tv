@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- Finds tiles that are missing or hold the content of another layer: shows the UI in a frame and presses the keys of a closed
+     round through the home and the detail screens (nothing is played). The round rests in five places (keys with *), so that a
+     picture at rest that is none of the five is a defect. tools/wpe/tile-check.py compares them on the box.
+     Copy this file into the web directory next to index.html. -->
+<style>
+    html, body { margin: 0; background: #000; overflow: hidden; }
+    iframe { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; border: 0; }
+</style>
+<iframe src="index.html?video=1"></iframe>
+<script>
+    const round = "ArrowDown ArrowDown Enter* Escape ArrowUp ArrowRight Enter* Escape ArrowLeft ArrowUp* Enter* Escape ArrowDown* ArrowUp".split(" ");
+    const ui = document.querySelector("iframe");
+    let step = 0;
+    function press() {
+        const key = round[step++ % round.length];
+        ui.contentWindow.dispatchEvent(new ui.contentWindow.KeyboardEvent("keydown", { key: key.replace("*", "") }));
+        setTimeout(press, key.endsWith("*") ? 1500 : 350);
+    }
+    ui.addEventListener("load", () => setTimeout(press, 2000));
+</script>
