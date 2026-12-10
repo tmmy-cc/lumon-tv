@@ -207,6 +207,18 @@ impl Client {
         }
     }
 
+    /// The movies and series the user marked as favourites.
+    pub fn favourites(&self) -> Result<Vec<Item>> {
+        let page: Page = self
+            .get(
+                "/Items",
+                &[("UserId", self.user_id.as_str()), ("Recursive", "true"), ("IncludeItemTypes", "Movie,Series"), ("Filters", "IsFavorite"), ("Fields", FIELDS), ("SortBy", "SortName")],
+            )
+            .call()?
+            .into_json()?;
+        Ok(page.items.into_iter().map(Item::from).collect())
+    }
+
     /// Items with a resume point, newest first: the "Continue Watching" row.
     pub fn resume(&self, limit: usize) -> Result<Vec<Item>> {
         let limit = limit.to_string();
@@ -399,5 +411,14 @@ mod tests {
         assert!(request.join().unwrap().starts_with("GET /Items/abc/Images/Backdrop?maxWidth=1920"));
         let (url, _) = answer_once("404 Not Found", "");
         assert!(Client::new(&url, "tok", "user").image("abc", "Logo", 600).unwrap().is_none());
+    }
+
+    #[test]
+    fn favourites_are_asked_for_with_the_favourite_filter() {
+        let (url, request) = answer_once("200 OK", r#"{"Items":[{"Id":"A","Type":"Movie","Name":"Alpha"}],"TotalRecordCount":1}"#);
+        let items = Client::new(&url, "tok", "user").favourites().unwrap();
+        assert_eq!(items.len(), 1);
+        let request = request.join().unwrap();
+        assert!(request.contains("Filters=IsFavorite") && request.contains("IncludeItemTypes=Movie%2CSeries"), "{request}");
     }
 }

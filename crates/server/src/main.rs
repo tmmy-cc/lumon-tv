@@ -135,7 +135,34 @@ async fn health(State(app): State<App>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true, "items": items, "jellyfin": app.client.read().unwrap().is_some() }))
 }
 
-async fn api_rows(State(app): State<App>) -> Result<Json<rows::Rows>, StatusCode> {
+#[derive(serde::Deserialize, Default)]
+struct RowsQuery {
+    /// `home` (default), `movies`, `shows`, `favourites` or `search`.
+    tab: Option<String>,
+    /// The words of a search.
+    q: Option<String>,
+}
+
+async fn api_rows(State(app): State<App>, axum::extract::Query(query): axum::extract::Query<RowsQuery>) -> Result<Json<rows::Rows>, StatusCode> {
+    let tab = query.tab.unwrap_or_else(|| "home".to_string());
+    let ratings = app.ratings.read().unwrap();
+    match tab.as_str() {
+        "movies" => return Ok(Json(rows::movies_rows(&app.library.read().unwrap(), &ratings))),
+        "shows" => return Ok(Json(rows::shows_rows(&app.library.read().unwrap(), &ratings))),
+        "search" => return Ok(Json(rows::search_rows(&app.library.read().unwrap(), query.q.as_deref().unwrap_or(""), &ratings))),
+        "favourites" => {
+            let client = app.client.read().unwrap().clone();
+            let Some(client) = client else { return Ok(Json(rows::favourite_rows(Vec::new(), &ratings))) };
+            drop(ratings);
+            let favourites = tokio::task::spawn_blocking(move || client.favourites())
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                .map_err(|_| StatusCode::BAD_GATEWAY)?;
+            return Ok(Json(rows::favourite_rows(favourites, &app.ratings.read().unwrap())));
+        }
+        _ => {}
+    }
+    drop(ratings);
     // The resume points change whenever something is watched, so they are read live; the rest comes from the synced library.
     let current_client = app.client.read().unwrap().clone();
     let resume: Vec<Item> = match current_client {
@@ -342,6 +369,19 @@ pub(crate) mod tests {
         assert_eq!(rows[0]["items"][0]["progress"], 0.06);
         assert_eq!(rows[0]["items"][0]["runtimeMin"], 90);
         assert_eq!(rows[1]["title"], "Recently Added Movies");
+    }
+
+    #[tokio::test]
+    async fn the_tabs_have_rows_of_their_own_and_search_filters_the_library() {
+        let app = router(fixture_app(None), &std::env::temp_dir());
+        let movies = get_json(app.clone(), "/api/rows?tab=movies").await;
+        let titles: Vec<&str> = movies["rows"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Recently Added Movies", "Drama"]);
+        assert!(get_json(app.clone(), "/api/rows?tab=shows").await["rows"].as_array().unwrap().is_empty());
+        assert!(get_json(app.clone(), "/api/rows?tab=favourites").await["rows"].as_array().unwrap().is_empty(), "no account, no favourites");
+        let found = get_json(app.clone(), "/api/rows?tab=search&q=m2").await;
+        assert_eq!(found["rows"][0]["items"][0]["id"], "m2");
+        assert!(get_json(app, "/api/rows?tab=search&q=").await["rows"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
