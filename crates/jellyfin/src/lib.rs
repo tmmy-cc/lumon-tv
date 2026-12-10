@@ -60,7 +60,7 @@ struct AuthResult {
 }
 
 /// The `X-Emby-Authorization` header names this client to the server.
-const AUTH_HEADER: &str = "MediaBrowser Client=\"Lumen\", Device=\"CoreELEC\", DeviceId=\"lumen-coreelec\", Version=\"0.1.0\"";
+const AUTH_HEADER: &str = "MediaBrowser Client=\"Lumon TV\", Device=\"CoreELEC\", DeviceId=\"lumen-coreelec\", Version=\"0.1.0\"";
 
 /// Adds `http://` to an address typed without a scheme and drops a trailing slash.
 pub fn normalize_url(address: &str) -> String {
