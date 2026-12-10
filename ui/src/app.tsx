@@ -414,7 +414,6 @@ function MarkView({ mark }: { mark: Mark }) {
     case "dolby-digital-plus": return <DolbyDigitalPlusLogo />;
     case "dolby-truehd": return <DolbyTrueHdLogo />;
     case "dts": return <DtsLogo />;
-    case "dts-x": return <DtsLogo suffix=":X" />;
     case "hdr10": return <HdrLogo label="HDR10" />;
     case "hdr10-plus": return <HdrLogo label="HDR10+" />;
     case "hlg": return <HdrLogo label="HLG" />;
@@ -504,7 +503,7 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 
 /* ---------------------------------------------------------------- pages */
 
-const clockText = () => new Date(2026, 11, 9, 15, 49).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const clockText = () => new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 /** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
 function SettingsDialog({ s }: { s: State }) {
@@ -685,9 +684,6 @@ function Player({ s }: { s: State }) {
     ? { idle: "", loading: "Loading…", playing: "Playing", paused: "Paused", ended: "Ended", error: live.message ?? "Error" }[live.state]
     : s.playing ? "Playing" : "Paused";
   const endsAt = new Date(Date.now() + (1 - s.pos) * total * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-  const liveBadges = live && live.width
-    ? [live.width >= 3800 ? "4K" : live.width >= 1900 ? "HD" : "SD", ...(live.transfer === "pq" ? ["HDR10"] : live.transfer === "hlg" ? ["HLG"] : []), ...(live.audio ? [live.audio] : [])]
-    : null;
   const iconOf: Record<string, string> = { stop: "stop", chapters: "chapters", back10: "back10", play: s.playing ? "pause" : "play", fwd30: "fwd30", subtitles: "subtitles", audio: "audio", settings: "settings", moon: "moon", info: "info" };
   const geo: Record<string, { size: 72 | 84 | 104; left: number; top: number }> = {
     stop: { size: 72, left: 110, top: 768 }, chapters: { size: 72, left: 196, top: 768 },
@@ -728,7 +724,7 @@ function Player({ s }: { s: State }) {
           {transport.map((b, i) => {
             const g = geo[b];
             return <GlassButton key={b} size={g.size} left={g.left} top={g.top} icon={iconOf[b]} iconSize={b === "play" ? 48 : 40}
-              focused={s.pzone === "transport" && s.pidx === i} on={(b === "subtitles" && false) || undefined} />;
+              focused={s.pzone === "transport" && s.pidx === i} />;
           })}
           <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
           <div className="badges">
@@ -780,6 +776,7 @@ export function App() {
   });
   const [scale, setScale] = useState(1);
   const demoIdx = useRef(0);
+  const delayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(s);
   stateRef.current = s;
 
@@ -843,9 +840,11 @@ export function App() {
     const { tab, q } = s.tabLoad;
     void loadTabRows(tab, q).then((loaded) => {
       if (cancelled) return;
+      // the focus moves into the rows only when it is still on the tabs; a user who went elsewhere meanwhile keeps it
+      const stillOnTabs = stateRef.current.zone === "tabs" && stateRef.current.route === "home" && stateRef.current.dialog === null;
       dispatch({ type: "set", patch: {
         rows: loaded, row: 0, cols: loaded.map(() => 0), tabLoad: null,
-        zone: loaded.length ? "rows" : "tabs",
+        zone: loaded.length && stillOnTabs ? "rows" : stateRef.current.zone,
         tabNote: loaded.length ? "" : tab === "search" ? `No titles match “${q}”.` : tab === "favourites" ? "No favourites yet." : "Nothing here yet.",
       } });
     });
@@ -933,7 +932,11 @@ export function App() {
       const duration = stateRef.current.live?.durationMs;
       void api.seek(cmd.ms);
       if (duration) dispatch({ type: "set", patch: { pos: Math.min(1, cmd.ms / duration) } });
-    } else if (cmd.type === "delay") void settingsApi.set({ [cmd.key satisfies DelayKey]: cmd.ms });
+    } else if (cmd.type === "delay") {
+      // each step restarts the sound: the steps of a quick series are sent as one change, in order
+      if (delayTimer.current) clearTimeout(delayTimer.current);
+      delayTimer.current = setTimeout(() => void settingsApi.set({ [cmd.key satisfies DelayKey]: cmd.ms }), 450);
+    }
     else if (cmd.type === "subSize") void settingsApi.set({ subtitleSize: cmd.size satisfies SubtitleSize });
   }, [s.playerCmd]);
 

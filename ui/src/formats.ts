@@ -31,7 +31,7 @@ export function colourSpace(live: PlayerStatus | null): string {
 
 export type Mark =
   | { kind: "text"; label: string }
-  | { kind: "dolby-vision" | "hdr10" | "hdr10-plus" | "hlg" | "dolby-digital" | "dolby-digital-plus" | "dolby-truehd" | "dolby-atmos" | "dts" | "dts-x" };
+  | { kind: "dolby-vision" | "hdr10" | "hdr10-plus" | "hlg" | "dolby-digital" | "dolby-digital-plus" | "dolby-truehd" | "dolby-atmos" | "dts" };
 
 /** Which audio track of the file plays, by position: the session lists the tracks in file order, like the server's media information. */
 function playingTrack(live: PlayerStatus | null, item: Item | undefined) {

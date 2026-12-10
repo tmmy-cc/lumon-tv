@@ -171,29 +171,6 @@ export const episodes: Episode[] = [
   { n: 6, title: "Du sollst die Mörder töten", runtime: "49m", date: "12/01/2026" },
 ];
 
-export const audioTracks = [
-  { lang: "German", detail: "Dolby Digital+ 5.1", current: true },
-  { lang: "English", detail: "Dolby Digital+ Atmos 5.1", current: false },
-];
-
-export const subtitleTracks = [
-  { lang: "German", detail: "Forced", current: false },
-  { lang: "English", detail: "SDH", current: false },
-];
-
-const channelLayout = (n: number) => (n === 2 ? "2.0" : n === 6 ? "5.1" : n === 8 ? "7.1" : n === 1 ? "1.0" : n ? `${n}ch` : "");
-
-/** `Dolby Digital+ Atmos 5.1` */
-export const audioDetail = (a: AudioTrackInfo) => [a.format, a.atmos ? "Atmos" : a.dtsx ? "DTS:X" : "", channelLayout(a.channels)].filter(Boolean).join(" ");
-
-/** The tracks of the player menus: those of the file, the fixture without a server. */
-export const audioMenu = (item: Item | undefined) =>
-  item?.media?.audio.length ? item.media.audio.map((a) => ({ lang: a.language, detail: audioDetail(a), current: a.default })) : audioTracks;
-export const subtitleMenu = (item: Item | undefined) =>
-  item?.media?.subtitles.length
-    ? item.media.subtitles.map((t) => ({ lang: t.language, detail: [t.forced && "Forced", t.sdh && "SDH"].filter(Boolean).join(" "), current: false }))
-    : item?.media ? [] : subtitleTracks;
-
 export const fmtRuntime = (min: number | null) =>
   min == null ? "" : min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`;
 
