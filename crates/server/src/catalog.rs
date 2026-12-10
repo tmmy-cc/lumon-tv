@@ -57,8 +57,15 @@ fn blocking_failed<T>(_: T) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
+/// A title with its episodes.
+#[derive(Debug, Serialize)]
+pub struct Details {
+    pub item: View,
+    pub episodes: Vec<View>,
+}
+
 /// The details of one title; for a series also its episodes.
-pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Value>, StatusCode> {
+pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Details>, StatusCode> {
     let id = id.to_lowercase();
     let known = app.library.read().unwrap().get(&id).cloned();
     let client = app.client.read().unwrap().clone();
@@ -69,7 +76,10 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
             (None, None) => return Err(StatusCode::NOT_FOUND),
         };
         let episodes = match (&client, item.kind.as_str()) {
-            (Some(client), "series") => client.episodes(&item.id).map_err(|_| StatusCode::BAD_GATEWAY)?,
+            (Some(client), "series") => client.episodes(&item.id).map_err(|error| {
+                eprintln!("episodes of {}: {error}", item.id);
+                StatusCode::BAD_GATEWAY
+            })?,
             _ => Vec::new(),
         };
         Ok((item, episodes))
@@ -77,10 +87,7 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
     .await
     .map_err(blocking_failed)??;
     let cache = app.ratings.read().unwrap();
-    Ok(Json(json!({
-        "item": View::of(item, &cache),
-        "episodes": episodes.into_iter().map(|e| View::of(e, &cache)).collect::<Vec<_>>(),
-    })))
+    Ok(Json(Details { item: View::of(item, &cache), episodes: episodes.into_iter().map(|e| View::of(e, &cache)).collect() }))
 }
 
 /// The images of Jellyfin that stand behind each file name of the UI, and the widest size kept.
