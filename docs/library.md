@@ -48,12 +48,29 @@ kept as an empty answer. The key does not appear in any error. Without a key the
 shows the server's own community score and, where the server has one, its critic score as the
 Rotten Tomatoes score.
 
+## Watched and resume
+
+The watched flag and the resume point are the ones of the Jellyfin user, read with each item and written back, so other
+Jellyfin clients see them.
+
+- Playing an item that has a resume point starts there (a point under 10 seconds in is ignored). The details page then
+  shows `Resume 20:09`. The context menu offers Play from the beginning, which clears the point first.
+- The position is written when playback stops, when another item replaces it and every 20 seconds
+  (`POST /UserItems/{id}/UserData`). An item with `watchedThresholdPct` percent of its runtime or less left (default 10,
+  Settings > Playback, 0 to 50), or whose file ends, is marked as watched (`POST /UserPlayedItems/{id}`), which drops its
+  resume point. A start that stopped within 10 seconds leaves no point.
+- `c`, the menu key of a remote or the north or west button of a controller opens the context menu of a movie or an
+  episode (in the rows and on the details page): Mark as watched or Mark as not seen (`POST /api/watched
+  {"id", "watched"}`), Play from the beginning. A watched title shows a check on its card.
+- The library kept here is updated in place after a change; the details of a movie or an episode are read from the server
+  again each time they open. Changes made in other clients reach the rows with the next full sync.
+
 ## Power
 
 The power button at the right of the home header opens a dialog with Power off, Restart and Exit to
 Kodi. `POST /api/power {"action": "poweroff" | "reboot" | "kodi"}` runs the command of
 `LUMEN_POWER_OFF` (default `systemctl poweroff`), `LUMEN_POWER_REBOOT` (`systemctl reboot`) or
-`LUMEN_POWER_KODI` (`systemctl start kodi`) a moment after the answer. A running playback is
+`LUMEN_POWER_KODI` (`systemctl start kodi`; on the box `exit-to-kodi.sh`, see [box.md](box.md)) a moment after the answer. A running playback is
 stopped first. An empty command removes the action from the dialog.
 
 ## Running the server and the UI without Jellyfin
