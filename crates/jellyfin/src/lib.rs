@@ -343,7 +343,7 @@ mod tests {
         assert_eq!(session, Session { token: "tok123".into(), user_id: "u1".into(), user_name: "thomas".into() });
         let request = request.join().unwrap();
         assert!(request.starts_with("POST /Users/AuthenticateByName"), "{request}");
-        assert!(request.to_lowercase().contains("x-emby-authorization: mediabrowser client=\"lumen\""));
+        assert!(request.to_lowercase().contains("x-emby-authorization: mediabrowser client=\"lumon tv\""));
         assert!(request.contains(r#""Username":"thomas""#) && request.contains(r#""Pw":"s3cret""#));
     }
 
