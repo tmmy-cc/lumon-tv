@@ -7,6 +7,9 @@
 //! - Dolby Digital (AC-3): one syncframe of 1536 samples per burst of 6144 bytes, at the sample rate of the stream.
 //! - DTS core: one frame of 512, 1024 or 2048 samples per burst of 2048, 4096 or 8192 bytes, at the sample rate
 //!   of the stream; a DTS-HD extension behind the core is left out.
+//! - Dolby TrueHD (and Atmos in it): the access units are packed into MAT frames of 61424 bytes (with the
+//!   timing codes of the format and padding that keeps the nominal spacing of the access units), and a MAT frame
+//!   becomes one burst of 61440 bytes, sent as eight channels at 192 kHz.
 //! - Dolby Digital Plus (E-AC-3, also Atmos): the access units of six blocks (1536 samples) per burst of
 //!   24576 bytes, at four times the sample rate.
 
@@ -19,6 +22,7 @@ pub const AC3_BURST: usize = 6144;
 pub const EAC3_BURST: usize = 24576;
 
 const TYPE_AC3: u16 = 1;
+const TYPE_TRUEHD: u16 = 22;
 const TYPE_DTS1: u16 = 11;
 const TYPE_DTS2: u16 = 12;
 const TYPE_DTS3: u16 = 13;
@@ -77,6 +81,223 @@ pub fn pack_dts(frame: &[u8]) -> Option<Vec<u8>> {
         return Some(out);
     }
     burst(burst_size, type_code, (size * 8) as u16, core)
+}
+
+/// Size of one burst of a MAT frame, in bytes.
+pub const TRUEHD_BURST: usize = 61440;
+const MAT_FRAME_SIZE: usize = 61424;
+/// Nominal space of an access unit in the MAT frame, in bytes.
+const TRUEHD_NOMINAL_AU_SPACING: i32 = 2560;
+
+const MAT_START: [u8; 20] = [0x07, 0x9E, 0x00, 0x03, 0x84, 0x01, 0x01, 0x01, 0x80, 0x00, 0x56, 0xA5, 0x3B, 0xF4, 0x81, 0x83, 0x49, 0x80, 0x77, 0xE0];
+const MAT_MIDDLE: [u8; 12] = [0xC3, 0xC1, 0x42, 0x49, 0x3B, 0xFA, 0x82, 0x83, 0x49, 0x80, 0x77, 0xE0];
+const MAT_END: [u8; 16] = [0xC3, 0xC2, 0xC0, 0xC4, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x97, 0x11];
+
+/// Where each code sits in a MAT frame.
+fn mat_codes() -> [(usize, &'static [u8]); 3] {
+    [(0, &MAT_START), (30708, &MAT_MIDDLE), (MAT_FRAME_SIZE - MAT_END.len(), &MAT_END)]
+}
+
+/// What the packer needs from the header of a TrueHD access unit.
+#[derive(Default)]
+struct TruehdUnit {
+    input_timing: u16,
+    output_timing: Option<u16>,
+    samples_per_frame: Option<i32>,
+}
+
+struct Bits<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl Bits<'_> {
+    fn left(&self) -> usize {
+        self.data.len() * 8 - self.pos
+    }
+    fn get(&mut self, n: usize) -> u32 {
+        let mut v = 0;
+        for _ in 0..n {
+            v = v << 1 | ((self.data[self.pos / 8] >> (7 - self.pos % 8)) & 1) as u32;
+            self.pos += 1;
+        }
+        v
+    }
+}
+
+fn parse_truehd_unit(au: &[u8]) -> Option<TruehdUnit> {
+    if au.len() < 4 {
+        return None;
+    }
+    let mut unit = TruehdUnit { input_timing: u16::from_be_bytes([au[2], au[3]]), ..Default::default() };
+    let data = &au[4..];
+    if data.len() < 6 || data[..3] != [0xF8, 0x72, 0x6F] {
+        return Some(unit);
+    }
+    // the major sync: the sample rate
+    let ratebits = match data[3] {
+        0xBA => data[4] >> 4,
+        0xBB => data[5] >> 4,
+        _ => return None,
+    };
+    unit.samples_per_frame = Some(40 << (ratebits & 3));
+    if data.len() < 27 {
+        return Some(unit);
+    }
+    let mut major = 28;
+    if data[3] == 0xBA && data[25] & 1 == 1 {
+        major += 2 + (data[26] >> 4) as usize * 2;
+    }
+    if major > data.len() {
+        return Some(unit);
+    }
+    let mut bits = Bits { data: &data[major..], pos: 0 };
+    let substreams = data[16] >> 4;
+    if substreams == 0 {
+        return Some(unit);
+    }
+    for _ in 0..substreams {
+        if bits.left() < 16 {
+            return Some(unit);
+        }
+        let extra = bits.get(1) == 1;
+        bits.pos += 15;
+        if extra {
+            if bits.left() < 16 {
+                return Some(unit);
+            }
+            bits.pos += 16;
+        }
+    }
+    // the output timing sits in the restart header of the first substream, when there is one
+    if bits.left() < 2 || bits.get(1) == 0 || bits.get(1) == 0 || bits.left() < 13 + 1 + 16 {
+        return Some(unit);
+    }
+    if bits.get(13) != 0x31EA >> 1 {
+        return Some(unit);
+    }
+    bits.pos += 1;
+    unit.output_timing = Some(bits.get(16) as u16);
+    Some(unit)
+}
+
+/// Packs TrueHD access units into MAT frames and bursts, as FFmpeg's spdif muxer does.
+#[derive(Default)]
+pub struct TruehdPacker {
+    /// The MAT frame being filled.
+    buffer: Vec<u8>,
+    /// Timestamp of the first access unit that put data into the frame being filled.
+    buffer_pts: Option<u64>,
+    prev_time: u16,
+    prev_size: i32,
+    samples_per_frame: i32,
+    output_timing: u16,
+    output_timing_valid: bool,
+    oi_delta: i32,
+}
+
+impl TruehdPacker {
+    pub fn reset(&mut self) {
+        *self = TruehdPacker::default();
+    }
+
+    /// Adds an access unit; returns the bursts of the MAT frames it completed, each with the timestamp of the
+    /// first access unit in it.
+    pub fn push(&mut self, pts_us: u64, au: &[u8]) -> Vec<(u64, Vec<u8>)> {
+        let mut done = Vec::new();
+        if au.len() < 10 {
+            return done;
+        }
+        let Some(unit) = parse_truehd_unit(au) else { return done };
+        if let Some(spf) = unit.samples_per_frame {
+            self.samples_per_frame = spf;
+        }
+        if self.samples_per_frame == 0 {
+            return done;
+        }
+        let spf = self.samples_per_frame;
+        let max_padding = (MAT_FRAME_SIZE * 2) as i32;
+        let mut padding = 0i32;
+        let mut discontinuity = false;
+        self.output_timing = self.output_timing.wrapping_add(spf as u16);
+        if let Some(output_timing) = unit.output_timing {
+            if self.output_timing_valid && output_timing != self.output_timing {
+                // the output timing jumped: pad so that the input timing catches up
+                let bytes_per_sample = TRUEHD_NOMINAL_AU_SPACING / spf;
+                let current = output_timing.wrapping_sub(spf as u16).wrapping_sub(unit.input_timing) as i16 as i32;
+                let discontinuity_padding = (self.oi_delta - current) * bytes_per_sample;
+                let prev_padding = if self.prev_size != 0 { TRUEHD_NOMINAL_AU_SPACING - self.prev_size } else { 0 };
+                discontinuity = true;
+                padding = prev_padding + discontinuity_padding;
+                if padding < 0 || padding > max_padding {
+                    padding = 0;
+                }
+            }
+            self.output_timing = output_timing;
+            self.output_timing_valid = true;
+        }
+        if self.prev_size != 0 && !discontinuity {
+            let delta_samples = unit.input_timing.wrapping_sub(self.prev_time) as i32;
+            let delta_bytes = delta_samples * TRUEHD_NOMINAL_AU_SPACING / spf;
+            padding = delta_bytes - self.prev_size;
+            if padding < 0 || padding > max_padding {
+                padding = 0;
+            }
+        }
+        if self.output_timing_valid {
+            self.oi_delta = self.output_timing.wrapping_sub(spf as u16).wrapping_sub(unit.input_timing) as i16 as i32;
+        }
+
+        let codes = mat_codes();
+        let mut next = codes.iter().position(|c| self.buffer.len() <= c.0).unwrap_or(0);
+        let mut total_size = au.len() as i32;
+        let mut data = au;
+        while padding > 0 || !data.is_empty() || codes[next].0 == self.buffer.len() {
+            if codes[next].0 == self.buffer.len() {
+                let code = codes[next].1;
+                let mut code_left = code.len() as i32;
+                self.buffer.extend_from_slice(code);
+                next += 1;
+                if next == codes.len() {
+                    next = 0;
+                    // the frame is complete: it becomes a burst and the next one starts
+                    let frame = std::mem::take(&mut self.buffer);
+                    let first = self.buffer_pts.take().unwrap_or(pts_us);
+                    if let Some(burst) = burst(TRUEHD_BURST, TYPE_TRUEHD, MAT_FRAME_SIZE as u16, &frame) {
+                        done.push((first, burst));
+                    }
+                    // the gap between two frames counts as well
+                    code_left += (TRUEHD_BURST - MAT_FRAME_SIZE) as i32;
+                }
+                if padding > 0 {
+                    // the code counts as padding
+                    let counted = padding.min(code_left);
+                    padding -= counted;
+                    code_left -= counted;
+                }
+                total_size += code_left;
+            }
+            if padding > 0 {
+                let insert = (codes[next].0 - self.buffer.len()).min(padding as usize);
+                self.buffer.resize(self.buffer.len() + insert, 0);
+                padding -= insert as i32;
+                if padding > 0 {
+                    continue;
+                }
+            }
+            if !data.is_empty() {
+                let insert = (codes[next].0 - self.buffer.len()).min(data.len());
+                if insert > 0 && self.buffer_pts.is_none() {
+                    self.buffer_pts = Some(pts_us);
+                }
+                self.buffer.extend_from_slice(&data[..insert]);
+                data = &data[insert..];
+            }
+        }
+        self.prev_size = total_size;
+        self.prev_time = unit.input_timing;
+        done
+    }
 }
 
 /// Whether the data starts with an AC-3 syncframe.
@@ -158,8 +379,42 @@ mod tests {
         units
     }
 
+    const THD: &[u8] = include_bytes!("../tests/tone.thd");
+    const THD_SPDIF: &[u8] = include_bytes!("../tests/tone.thd.spdif");
     const DTS: &[u8] = include_bytes!("../tests/tone.dts");
     const DTS_SPDIF: &[u8] = include_bytes!("../tests/tone.dts.spdif");
+
+    /// The access units of a raw TrueHD stream: the first 12 bits of a unit are its length in 16-bit words.
+    fn thd_units() -> Vec<&'static [u8]> {
+        let mut units = Vec::new();
+        let mut pos = 0;
+        while pos + 4 <= THD.len() {
+            let size = ((((THD[pos] & 0x0F) as usize) << 8) | THD[pos + 1] as usize) * 2;
+            if size == 0 || pos + size > THD.len() {
+                break;
+            }
+            units.push(&THD[pos..pos + size]);
+            pos += size;
+        }
+        units
+    }
+
+    #[test]
+    fn truehd_mat_bursts_match_ffmpegs_spdif_muxer_byte_for_byte() {
+        let mut packer = TruehdPacker::default();
+        let mut out = Vec::new();
+        let mut firsts = Vec::new();
+        for (i, unit) in thd_units().into_iter().enumerate() {
+            for (pts, burst) in packer.push(i as u64 * 833, unit) {
+                firsts.push(pts);
+                out.extend(burst);
+            }
+        }
+        assert_eq!(out.len(), THD_SPDIF.len(), "{} bursts", out.len() / TRUEHD_BURST);
+        assert!(out == THD_SPDIF, "the bursts differ from FFmpeg's");
+        assert_eq!(firsts[0], 0, "the first burst starts with the first access unit");
+        assert!(firsts.windows(2).all(|w| w[1] > w[0]), "{firsts:?}");
+    }
 
     #[test]
     fn dts_bursts_match_ffmpegs_spdif_muxer_byte_for_byte() {
