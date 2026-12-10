@@ -157,7 +157,7 @@ async fn same_origin_posts(request: axum::extract::Request, next: axum::middlewa
 
 async fn health(State(app): State<App>) -> Json<serde_json::Value> {
     let items = app.library.read().unwrap().len();
-    Json(serde_json::json!({ "ok": true, "items": items, "jellyfin": app.client.read().unwrap().is_some() }))
+    Json(serde_json::json!({ "ok": true, "items": items, "jellyfin": app.client.read().unwrap().is_some(), "version": env!("CARGO_PKG_VERSION") }))
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -463,6 +463,7 @@ pub(crate) mod tests {
         let json = get_json(router(fixture_app(None), &std::env::temp_dir()), "/api/health").await;
         assert_eq!(json["items"], 3);
         assert_eq!(json["jellyfin"], false);
+        assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
     }
 
     pub(crate) async fn post_json(router: Router, uri: &str, body: &str) -> (StatusCode, serde_json::Value) {

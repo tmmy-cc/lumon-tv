@@ -29,7 +29,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .scrim-top { position: absolute; left: 0; top: 0; width: 1920px; height: 220px; background: linear-gradient(180deg, rgba(6,7,10,0.7), rgba(6,7,10,0)); }
 
 /* ---------- top bar ---------- */
-.tabs { position: absolute; left: 150px; top: 42px; height: 60px; display: flex; gap: 6px; }
+.tabs { position: absolute; left: 80px; top: 42px; height: 60px; display: flex; gap: 6px; }
 .tab { height: 60px; padding: 0 30px; border-radius: 30px; font: 500 30px/60px Inter; color: var(--text-dim); transition: background-color 200ms, color 200ms; }
 .tab.cur { background: rgba(255, 255, 255, 0.13); color: var(--text); }
 .tab.focus { background: #fff; color: var(--focus-text); }
@@ -320,6 +320,22 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .menu.info { width: 800px; }
 .menu.info .info-line .k { width: 230px; }
 
-/* the name of the player: the mark before the tabs and the wordmark in the settings */
-.brand-mark { position: absolute; left: 86px; top: 46px; width: 52px; height: 52px; }
-.dialog .wordmark { position: absolute; right: 60px; top: 44px; height: 46px; width: auto; opacity: 0.9; }
+/* the About page of the settings */
+.about { position: absolute; left: 60px; right: 60px; top: 150px; }
+.about-logo { display: block; height: 96px; width: auto; margin: 10px 0 56px 0; }
+.about-line { height: 64px; display: flex; gap: 32px; font: 500 30px/64px Inter; white-space: nowrap; }
+.about-line .k { width: 220px; flex: none; color: rgba(245,245,247,0.72); }
+.about-line .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* the boot animation: the frame draws itself, the L follows, the light pops into the gap, the name is written */
+.splash { position: absolute; inset: 0; z-index: 100; background: #06070a; display: flex; align-items: center; justify-content: center; animation: splashOut 500ms ease 2700ms both; }
+.splash-lockup { display: flex; align-items: center; gap: 44px; }
+.splash-mark .frame, .splash-mark .el { stroke-dasharray: 1; stroke-dashoffset: 1; }
+.splash-mark .frame { animation: draw 1000ms var(--ease) 200ms forwards; }
+.splash-mark .el { animation: draw 600ms var(--ease) 800ms forwards; }
+.splash-mark .dot { transform-origin: 50px 14px; opacity: 0; animation: dot 700ms var(--ease) 1250ms forwards; }
+.splash-word { height: 120px; width: auto; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); opacity: 0; animation: write 900ms var(--ease) 1500ms forwards; }
+@keyframes draw { to { stroke-dashoffset: 0; } }
+@keyframes dot { 0% { opacity: 0; transform: scale(0); } 60% { opacity: 1; transform: scale(1.7); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes write { 0% { opacity: 0; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); } 15% { opacity: 1; } 100% { opacity: 1; -webkit-clip-path: inset(0 0 0 0); clip-path: inset(0 0 0 0); } }
+@keyframes splashOut { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }

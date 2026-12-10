@@ -18,7 +18,7 @@ import { playerMarks, type Mark } from "./formats.ts";
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
 type Dialog = null | "settings" | "power" | "item";
-type SettingsPage = "menu" | "video" | "audio" | "playback" | "ratings" | "jellyfin";
+type SettingsPage = "menu" | "video" | "audio" | "playback" | "ratings" | "jellyfin" | "about";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | MenuKind;
@@ -85,6 +85,8 @@ export type State = {
   act: Act | null;
   settings: SettingsData | null;
   display: DisplayData | null;
+  /** The About page: the version of the server and the size of the library, once it has answered. */
+  about: { version: string; items: number } | null;
   /** A changed setting the server has not been told yet. */
   save: Partial<SettingsData> | null;
 };
@@ -97,7 +99,7 @@ export const initialState = (): State => ({
   detailId: "", detailZone: "button", detailBtn: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
-  settings: null, display: null, save: null,
+  settings: null, display: null, about: null, save: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -218,6 +220,7 @@ export function settingRows(s: State): SettingRow[] {
   const delay = (key: keyof SettingsData, label: string): SettingRow => ({
     kind: "number", key, label, desc: "Move left or right until the sound and the picture agree: a minus shows the picture earlier.", value: v[key] as number, min: -1000, max: 1000, step: 50, unit: "ms",
   });
+  if (s.settingsPage === "about") return [];
   if (s.settingsPage === "video") {
     return [
       toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
@@ -272,10 +275,11 @@ export function settingRows(s: State): SettingRow[] {
     { kind: "link", id: "playback", label: "Playback", desc: `A title counts as watched with ${(v.watchedThresholdPct)}% or less left.` },
     { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
     { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? `Signed in as ${s.account.user ?? "?"}.` : "Sign in to play your library." },
+    { kind: "link", id: "about", label: "About", desc: "Lumon TV, its version and your library." },
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", playback: "Playback", ratings: "Ratings", jellyfin: "Jellyfin" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", playback: "Playback", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -607,6 +611,44 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
   );
 }
 
+/** The About page of the settings: the wordmark and a few facts. */
+function AboutPage({ s }: { s: State }) {
+  const facts: [string, string][] = [
+    ["Version", s.about?.version ?? "…"],
+    ["Library", s.about ? `${s.about.items} titles` : "…"],
+    ["Jellyfin", s.account?.signedIn ? `${s.account.user ?? "?"} on ${s.account.url ?? "?"}` : "Not signed in"],
+    ["Player", "Hardware decoding on the Amlogic SoC, passthrough of Dolby and DTS sound"],
+  ];
+  return (
+    <div className="about">
+      <img className="about-logo" src={`${import.meta.env.BASE_URL}lumon-tv.svg`} alt="Lumon TV" />
+      {facts.map(([k, v]) => (
+        <div className="about-line" key={k}><span className="k">{k}</span><span className="v">{v}</span></div>
+      ))}
+    </div>
+  );
+}
+
+/** The boot animation: the mark draws itself, the light appears in its gap and the name is written beside it. */
+function Splash({ onDone }: { onDone: () => void }) {
+  useEffect(() => {
+    const timer = setTimeout(onDone, 3200);
+    return () => clearTimeout(timer);
+  }, [onDone]);
+  return (
+    <div className="splash">
+      <div className="splash-lockup">
+        <svg className="splash-mark" viewBox="0 0 64 64" width="168" height="168" fill="none" stroke="#fff" strokeWidth="5">
+          <path className="frame" pathLength="1" d="M42 5H20A15 15 0 0 0 5 20V44A15 15 0 0 0 20 59H44A15 15 0 0 0 59 44V32" />
+          <path className="el" pathLength="1" strokeWidth="7" d="M24 19V45H43" />
+          <circle className="dot" cx="50" cy="14" r="4.5" fill="#fff" stroke="none" />
+        </svg>
+        <img className="splash-word" src={`${import.meta.env.BASE_URL}lumon-word.svg`} alt="Lumon TV" />
+      </div>
+    </div>
+  );
+}
+
 /** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
 function SettingsDialog({ s }: { s: State }) {
   const list = settingRows(s);
@@ -619,7 +661,7 @@ function SettingsDialog({ s }: { s: State }) {
       <div className="dialog-scrim" />
       <div className="dialog settings">
         <div className="stitle">Settings{title && <span className="sub"> › {title}</span>}</div>
-        <img className="wordmark" src={`${import.meta.env.BASE_URL}lumon-tv.svg`} alt="Lumon TV" />
+        {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
           <div className="slist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)` }}>
             {list.map((r, i) => {
@@ -706,7 +748,6 @@ function Home({ s }: { s: State }) {
     <div className="page">
       {focusItem && <Backdrop id={artOwner(focusItem)} />}
       <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
-      <img className="brand-mark" src={`${import.meta.env.BASE_URL}lumon-mark.svg`} alt="Lumon TV" />
       <div className="tabs">
         {tabs.map((t, i) => <div key={t} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
       </div>
@@ -903,6 +944,8 @@ export function App() {
     return start ? { ...initialState(), ...JSON.parse(decodeURIComponent(start)) } : initialState();
   });
   const [scale, setScale] = useState(1);
+  // the boot animation plays when the page is opened fresh, not when it is reloaded for a display mode or in a test
+  const [splash, setSplash] = useState(() => !params.get("state") && !params.get("still") && !params.get("demo") && !params.get("nosplash"));
   const demoIdx = useRef(0);
   const delayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(s);
@@ -956,8 +999,9 @@ export function App() {
   useEffect(() => {
     if (s.dialog !== "settings") return;
     let cancelled = false;
-    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status()]).then(([settings, display, account, ratings]) => {
-      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings } });
+    const health = fetch(`${import.meta.env.BASE_URL}api/health`).then((r) => r.json() as Promise<{ version?: string; items?: number }>).catch(() => null);
+    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status(), health]).then(([settings, display, account, ratings, h]) => {
+      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings, about: h?.version ? { version: h.version, items: h.items ?? 0 } : null } });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1140,6 +1184,7 @@ export function App() {
       {s.route === "home" && s.dialog === null && s.kb && <Keyboard kb={s.kb} />}
       {s.route === "detail" && <Detail s={s} />}
       {s.route === "player" && <Player s={s} />}
+      {splash && <Splash onDone={() => setSplash(false)} />}
     </div>
   );
 }
