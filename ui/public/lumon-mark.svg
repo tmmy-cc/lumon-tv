@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="butt" stroke-linejoin="miter">
+  <title>Lumon TV</title>
+  <path d="M42 5H20A15 15 0 0 0 5 20V44A15 15 0 0 0 20 59H44A15 15 0 0 0 59 44V32"/>
+  <path d="M24 19V45H43" stroke-width="7"/>
+  <circle cx="50" cy="14" r="4.5" fill="#fff" stroke="none"/>
+</svg>

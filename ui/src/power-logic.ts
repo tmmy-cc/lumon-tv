@@ -3,7 +3,7 @@
 export const powerChoices = [
   { id: "poweroff", label: "Power off", desc: "Switch the box off." },
   { id: "reboot", label: "Restart", desc: "Restart the box." },
-  { id: "kodi", label: "Exit to Kodi", desc: "Leave Lumen and start Kodi." },
+  { id: "kodi", label: "Exit to Kodi", desc: "Leave Lumon TV and start Kodi." },
 ] as const;
 
 export type PowerChoice = (typeof powerChoices)[number];

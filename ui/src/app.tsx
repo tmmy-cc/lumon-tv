@@ -619,6 +619,7 @@ function SettingsDialog({ s }: { s: State }) {
       <div className="dialog-scrim" />
       <div className="dialog settings">
         <div className="stitle">Settings{title && <span className="sub"> › {title}</span>}</div>
+        <img className="wordmark" src={`${import.meta.env.BASE_URL}lumon-tv.svg`} alt="Lumon TV" />
         <div className="sview" style={{ height: visible * pitch }}>
           <div className="slist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)` }}>
             {list.map((r, i) => {
@@ -705,6 +706,7 @@ function Home({ s }: { s: State }) {
     <div className="page">
       {focusItem && <Backdrop id={artOwner(focusItem)} />}
       <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
+      <img className="brand-mark" src={`${import.meta.env.BASE_URL}lumon-mark.svg`} alt="Lumon TV" />
       <div className="tabs">
         {tabs.map((t, i) => <div key={t} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
       </div>

@@ -29,7 +29,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .scrim-top { position: absolute; left: 0; top: 0; width: 1920px; height: 220px; background: linear-gradient(180deg, rgba(6,7,10,0.7), rgba(6,7,10,0)); }
 
 /* ---------- top bar ---------- */
-.tabs { position: absolute; left: 80px; top: 42px; height: 60px; display: flex; gap: 6px; }
+.tabs { position: absolute; left: 150px; top: 42px; height: 60px; display: flex; gap: 6px; }
 .tab { height: 60px; padding: 0 30px; border-radius: 30px; font: 500 30px/60px Inter; color: var(--text-dim); transition: background-color 200ms, color 200ms; }
 .tab.cur { background: rgba(255, 255, 255, 0.13); color: var(--text); }
 .tab.focus { background: #fff; color: var(--focus-text); }
@@ -319,3 +319,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .menu.info .scrollbar .thumb { position: absolute; left: 0; top: 0; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.8); transition: transform 220ms var(--ease); will-change: transform; }
 .menu.info { width: 800px; }
 .menu.info .info-line .k { width: 230px; }
+
+/* the name of the player: the mark before the tabs and the wordmark in the settings */
+.brand-mark { position: absolute; left: 86px; top: 46px; width: 52px; height: 52px; }
+.dialog .wordmark { position: absolute; right: 60px; top: 44px; height: 46px; width: auto; opacity: 0.9; }
