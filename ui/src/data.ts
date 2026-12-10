@@ -128,7 +128,38 @@ export async function loadDetail(id: string): Promise<Detail | null> {
   }
 }
 
-export const tabs = ["Home", "Movies", "TV shows", "Favourites", "Add-ons", "Search", "Settings"];
+export const tabs = ["Home", "Movies", "TV shows", "Favourites", "Search", "Settings"];
+/** The id the server knows a tab by; Settings is a dialog and has none. */
+export const tabIds = ["home", "movies", "shows", "favourites", "search"] as const;
+export type TabId = (typeof tabIds)[number];
+
+/** The rows of a tab, from the server or, without one, built from the bundled library. */
+export async function loadTabRows(tab: TabId, query = ""): Promise<Row[]> {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}api/rows?tab=${tab}&q=${encodeURIComponent(query)}`);
+    if (response.ok) {
+      const body = (await response.json()) as { rows: Row[] };
+      for (const row of body.rows) for (const item of row.items) known.set(item.id, item);
+      return body.rows;
+    }
+  } catch {
+    /* standalone: use the bundled library */
+  }
+  return fixtureTabRows(tab, query);
+}
+
+export function fixtureTabRows(tab: TabId, query: string): Row[] {
+  const poster = (id: string, title: string, items: Item[]): Row[] => (items.length ? [{ id, title, style: "poster", items }] : []);
+  const byTitle = (a: Item, b: Item) => a.title.localeCompare(b.title);
+  if (tab === "home") return fixtureRows;
+  if (tab === "movies") return poster("movies", "Movies", library.filter((i) => i.kind === "movie").sort(byTitle));
+  if (tab === "shows") return poster("shows", "TV Shows", library.filter((i) => i.kind === "series").sort(byTitle));
+  if (tab === "favourites") return [];
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const hits = library.filter((i) => words.every((w) => i.title.toLowerCase().includes(w))).sort(byTitle);
+  return [...poster("found-movies", "Movies", hits.filter((i) => i.kind === "movie")), ...poster("found-shows", "TV Shows", hits.filter((i) => i.kind === "series"))];
+}
 
 export const episodes: Episode[] = [
   { n: 1, title: "Hades", runtime: "1h 2m", date: "11/24/2026", progress: 0.1 },

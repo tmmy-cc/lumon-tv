@@ -237,3 +237,5 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .subtitle-line.size-small { font-size: 38px; line-height: 48px; }
 .subtitle-line.size-medium { font-size: 48px; line-height: 60px; }
 .subtitle-line.size-large { font-size: 62px; line-height: 76px; }
+
+.empty-tab { position: absolute; left: 110px; top: 420px; font: 600 44px/56px Inter; color: var(--text-dim); }

@@ -3,7 +3,7 @@ import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
   accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
-  ratingsApi, rows, settingsApi, tabs,
+  loadTabRows, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
   type AccountData, type Detail, type DisplayData, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
@@ -17,7 +17,7 @@ type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
 type Dialog = null | "settings" | "power";
 type SettingsPage = "menu" | "video" | "audio" | "ratings" | "jellyfin";
-type FormField = "url" | "user" | "password" | "token" | "omdbKey";
+type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | MenuKind;
 
@@ -34,6 +34,14 @@ export type State = {
   playId: string;
   ratings: RatingsStatus | null;
   zone: "tabs" | "rows";
+  /** The rows the home screen shows: those of the active tab. */
+  rows: Row[];
+  /** The tab whose rows are shown, the last search and a tab whose rows the server has not sent yet. */
+  activeTab: number;
+  search: string;
+  tabLoad: { tab: (typeof tabIds)[number]; q: string } | null;
+  /** What the home screen says when a tab has no rows. */
+  tabNote: string;
   tab: number;
   row: number;
   cols: number[];
@@ -76,10 +84,10 @@ export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtit
 
 export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", detail: null, playId: "", ratings: null,
-  zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
+  zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
-  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "" }, kb: null, account: null, notice: "", act: null,
+  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, save: null,
 });
 
@@ -92,6 +100,7 @@ export function reducer(s: State, a: Action): State {
   // with a live session the position comes from the server
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
+  if (s.kb) return keyboardStep(s, k);
   if (s.dialog === "power") return powerKey(s, k);
   if (s.dialog === "settings") return settingsKey(s, k);
   if (s.route === "home") return homeKey(s, k);
@@ -109,22 +118,39 @@ function powerKey(s: State, k: string): State {
   return step.close ? { ...s, dialog: null } : { ...s, powerRow: step.row, powerChosen: step.chosen };
 }
 
+/** A key in the text entry (the settings pages and the search): Done stores the text in its field. */
+function keyboardStep(s: State, k: string): State {
+  const result = keyboardKey(s.kb!, k);
+  if (result === "close") return { ...s, kb: null };
+  if (!result.done) return { ...s, kb: result.kb };
+  const text = result.kb.text;
+  const target = s.kb!.target as FormField;
+  if (target === "search") {
+    // a search shows its results in the rows of the home screen
+    const searchTab = tabs.indexOf("Search");
+    return { ...s, kb: null, search: text, form: { ...s.form, search: text }, tab: searchTab, activeTab: searchTab, tabLoad: { tab: "search", q: text }, zone: "tabs" };
+  }
+  return { ...s, form: { ...s.form, [target]: text }, kb: null };
+}
+
 function homeKey(s: State, k: string): State {
   if (s.zone === "tabs") {
     if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, powerTab) };
     if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, powerTab) };
-    if (k === "ArrowDown") return { ...s, zone: "rows" };
+    if (k === "ArrowDown") return s.rows.length ? { ...s, zone: "rows" } : s;
     if (k === "Enter" && s.tab === powerTab) return { ...s, dialog: "power", powerRow: 0, powerChosen: "" };
     if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, dialog: "settings", settingsPage: "menu", setRow: 0, notice: "" };
+    if (k === "Enter" && tabs[s.tab] === "Search") return { ...s, kb: newKeyboard("Search", "search", s.search, false) };
+    if (k === "Enter" && s.tab < tabIds.length) return { ...s, activeTab: s.tab, tabLoad: { tab: tabIds[s.tab], q: "" } };
     return s;
   }
-  const len = rows[s.row].items.length;
+  const len = s.rows[s.row].items.length;
   const cols = s.cols.slice();
   if (k === "ArrowLeft") { cols[s.row] = clamp(cols[s.row] - 1, 0, len - 1); return { ...s, cols }; }
   if (k === "ArrowRight") { cols[s.row] = clamp(cols[s.row] + 1, 0, len - 1); return { ...s, cols }; }
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
-  if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, rows.length - 1) };
-  if (k === "Enter") return { ...s, route: "detail", detailId: rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0, detail: null };
+  if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, s.rows.length - 1) };
+  if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0, detail: null };
   return s;
 }
 
@@ -220,12 +246,6 @@ export function capabilityLine(s: State): string {
 }
 
 function settingsKey(s: State, k: string): State {
-  if (s.kb) {
-    const result = keyboardKey(s.kb, k);
-    if (result === "close") return { ...s, kb: null };
-    if (result.done) return { ...s, form: { ...s.form, [s.kb.target]: result.kb.text }, kb: null };
-    return { ...s, kb: result.kb };
-  }
   if (k === "Escape" || k === "Backspace") {
     return s.settingsPage === "menu" ? { ...s, dialog: null, zone: "tabs" } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
   }
@@ -529,32 +549,37 @@ function PowerDialog({ s }: { s: State }) {
 }
 
 function Home({ s }: { s: State }) {
+  const rows = s.rows;
   const focusRow = s.zone === "tabs" ? 0 : s.row;
-  const focusItem = rows[focusRow].items[s.cols[focusRow]];
+  const focusItem = rows[focusRow]?.items[s.cols[focusRow] ?? 0];
   const rowPitch = 440;
   return (
     <div className="page">
-      <Backdrop id={focusItem.id} />
+      {focusItem && <Backdrop id={focusItem.id} />}
       <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
       <div className="tabs">
-        {tabs.map((t, i) => <div key={t} className={cx("tab", i === 0 && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
+        {tabs.map((t, i) => <div key={t} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
       </div>
       <div className={cx("power-btn", s.zone === "tabs" && s.tab === powerTab && "focus")} aria-label="Power">
         <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
       </div>
       <div className="clock">{clockText()}</div>
-      <div className={cx("hero", s.row > 0 && s.zone === "rows" && "hidden")}>
-        <div className="hero-in" key={focusItem.id}>
-          <Logo item={focusItem} cls="logo" />
-          <div className="meta"><Meta item={focusItem} /></div>
-          <div className="plot">{focusItem.plot}</div>
+      {focusItem ? (
+        <div className={cx("hero", s.row > 0 && s.zone === "rows" && "hidden")}>
+          <div className="hero-in" key={focusItem.id}>
+            <Logo item={focusItem} cls="logo" />
+            <div className="meta"><Meta item={focusItem} /></div>
+            <div className="plot">{focusItem.plot}</div>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="empty-tab">{s.tabLoad ? "Loading…" : s.tabNote || "Nothing here yet."}</div>
+      )}
       <div className="rows" style={{ transform: `translate3d(0, ${-s.row * rowPitch}px, 0)` }}>
         {rows.map((r, ri) => {
           const pitch = r.style === "poster" ? 240 : 414;
           return (
-            <div className={cx("row", s.zone === "rows" && ri < s.row && "gone")} key={r.id} style={{ top: 600 + ri * rowPitch }}>
+            <div className={cx("row", s.zone === "rows" && ri < s.row && "gone")} key={`${r.id}-${r.title}`} style={{ top: 600 + ri * rowPitch }}>
               <div className="row-title">{r.title}</div>
               <div className="track" style={{ transform: `translate3d(${-s.cols[ri] * pitch}px, 0, 0)` }}>
                 {r.items.map((it, i) => (
@@ -777,6 +802,22 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.dialog]);
 
+  // a tab asks the server for its rows; an empty answer leaves the focus on the tabs and says why
+  useEffect(() => {
+    if (!s.tabLoad) return;
+    let cancelled = false;
+    const { tab, q } = s.tabLoad;
+    void loadTabRows(tab, q).then((loaded) => {
+      if (cancelled) return;
+      dispatch({ type: "set", patch: {
+        rows: loaded, row: 0, cols: loaded.map(() => 0), tabLoad: null,
+        zone: loaded.length ? "rows" : "tabs",
+        tabNote: loaded.length ? "" : tab === "search" ? `No titles match “${q}”.` : tab === "favourites" ? "No favourites yet." : "Nothing here yet.",
+      } });
+    });
+    return () => { cancelled = true; };
+  }, [s.tabLoad]);
+
   // the power dialog asks the server which actions it offers
   useEffect(() => {
     if (s.dialog !== "power") return;
@@ -901,6 +942,7 @@ export function App() {
       {s.route === "home" && <Home s={s} />}
       {s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
       {s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
+      {s.route === "home" && s.dialog === null && s.kb && <Keyboard kb={s.kb} />}
       {s.route === "detail" && <Detail s={s} />}
       {s.route === "player" && <Player s={s} />}
     </div>
