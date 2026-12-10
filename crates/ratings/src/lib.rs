@@ -1,0 +1,289 @@
+//! Scores of films and series from IMDb, Rotten Tomatoes and Metacritic.
+//!
+//! The scores come from OMDb (<https://www.omdbapi.com>), which is asked by IMDb id and needs a free key.
+//! [`Cache`] keeps the answers in a file so that a title is asked for once in a while, not on every start.
+//! The key never appears in an error: the request URL carries it, so errors are scrubbed before they leave.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub type Error = Box<dyn std::error::Error + Send + Sync>;
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// How long an answer counts as fresh.
+pub const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 3600);
+
+/// The scores of one title; a service without a score is `None`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ratings {
+    /// IMDb, 0 to 10.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imdb: Option<f32>,
+    /// Rotten Tomatoes Tomatometer, 0 to 100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotten_tomatoes: Option<u32>,
+    /// Metacritic Metascore, 0 to 100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metacritic: Option<u32>,
+    /// When the answer was fetched, seconds since 1970.
+    #[serde(default, skip_serializing)]
+    pub fetched: u64,
+}
+
+impl Ratings {
+    pub fn is_empty(&self) -> bool {
+        self.imdb.is_none() && self.rotten_tomatoes.is_none() && self.metacritic.is_none()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Answer {
+    response: String,
+    error: Option<String>,
+    #[serde(rename = "imdbRating")]
+    imdb_rating: Option<String>,
+    metascore: Option<String>,
+    ratings: Option<Vec<Source>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Source {
+    source: String,
+    value: String,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// `"87%"` is 87, `"74/100"` is 74, `"N/A"` is nothing.
+fn number(text: &str) -> Option<u32> {
+    text.trim().trim_end_matches('%').split('/').next()?.trim().parse().ok()
+}
+
+fn parse(answer: Answer) -> Ratings {
+    let mut out = Ratings { fetched: now(), ..Ratings::default() };
+    out.imdb = answer.imdb_rating.as_deref().and_then(|r| r.trim().parse::<f32>().ok());
+    out.metacritic = answer.metascore.as_deref().and_then(number);
+    for source in answer.ratings.unwrap_or_default() {
+        match source.source.as_str() {
+            "Rotten Tomatoes" => out.rotten_tomatoes = number(&source.value),
+            "Metacritic" if out.metacritic.is_none() => out.metacritic = number(&source.value),
+            "Internet Movie Database" if out.imdb.is_none() => out.imdb = source.value.split('/').next().and_then(|v| v.trim().parse().ok()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A client of OMDb.
+pub struct Omdb {
+    base: String,
+    key: String,
+    agent: ureq::Agent,
+}
+
+impl Omdb {
+    pub fn new(key: &str) -> Omdb {
+        Omdb::with_base("https://www.omdbapi.com", key)
+    }
+
+    pub fn with_base(base: &str, key: &str) -> Omdb {
+        Omdb { base: base.trim_end_matches('/').to_string(), key: key.to_string(), agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build() }
+    }
+
+    /// The scores of an IMDb id such as `tt1160419`. `None` when OMDb does not know the title; an error when the
+    /// key is refused, the daily limit is reached or the service cannot be reached.
+    pub fn fetch(&self, imdb_id: &str) -> Result<Option<Ratings>> {
+        let response = self.agent.get(&format!("{}/", self.base)).query("i", imdb_id).query("apikey", &self.key).call().map_err(|e| self.scrub(&e.to_string()))?;
+        let answer: Answer = response.into_json().map_err(|e| self.scrub(&e.to_string()))?;
+        if answer.response != "True" {
+            let reason = answer.error.unwrap_or_default();
+            let reason_lower = reason.to_lowercase();
+            return if reason_lower.contains("not found") || reason_lower.contains("incorrect imdb id") { Ok(None) } else { Err(self.scrub(&format!("OMDb: {reason}")).into()) };
+        }
+        Ok(Some(parse(answer)))
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        if self.key.is_empty() {
+            text.to_string()
+        } else {
+            text.replace(&self.key, "<key>")
+        }
+    }
+}
+
+/// The answers kept in a file.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Cache {
+    entries: HashMap<String, StoredRatings>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredRatings {
+    imdb: Option<f32>,
+    rotten_tomatoes: Option<u32>,
+    metacritic: Option<u32>,
+    fetched: u64,
+}
+
+impl From<&Ratings> for StoredRatings {
+    fn from(r: &Ratings) -> StoredRatings {
+        StoredRatings { imdb: r.imdb, rotten_tomatoes: r.rotten_tomatoes, metacritic: r.metacritic, fetched: r.fetched }
+    }
+}
+
+impl From<&StoredRatings> for Ratings {
+    fn from(r: &StoredRatings) -> Ratings {
+        Ratings { imdb: r.imdb, rotten_tomatoes: r.rotten_tomatoes, metacritic: r.metacritic, fetched: r.fetched }
+    }
+}
+
+impl Cache {
+    pub fn load(path: &Path) -> Cache {
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(self)?)?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    }
+
+    /// The scores kept for an id, however old.
+    pub fn get(&self, imdb_id: &str) -> Option<Ratings> {
+        self.entries.get(imdb_id).map(Ratings::from)
+    }
+
+    pub fn put(&mut self, imdb_id: &str, ratings: &Ratings) {
+        self.entries.insert(imdb_id.to_string(), ratings.into());
+    }
+
+    /// Whether the id has no answer or only one older than [`MAX_AGE`].
+    pub fn is_stale(&self, imdb_id: &str) -> bool {
+        match self.entries.get(imdb_id) {
+            Some(r) => now().saturating_sub(r.fetched) > MAX_AGE.as_secs(),
+            None => true,
+        }
+    }
+
+    /// Asks `omdb` for the ids that have no fresh answer, at most `limit` of them (the free key allows 1000 a day).
+    /// Stops at the first error and returns it with what was fetched until then.
+    pub fn refresh(&mut self, omdb: &Omdb, ids: &[String], limit: usize) -> (usize, Option<Error>) {
+        let mut fetched = 0;
+        let wanted: Vec<&String> = ids.iter().filter(|id| self.is_stale(id)).take(limit).collect();
+        for id in wanted {
+            match omdb.fetch(id) {
+                // an unknown title is kept as an empty answer so it is not asked again every start
+                Ok(found) => {
+                    self.put(id, &found.unwrap_or(Ratings { fetched: now(), ..Ratings::default() }));
+                    fetched += 1;
+                }
+                Err(error) => return (fetched, Some(error)),
+            }
+        }
+        (fetched, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Answers each request with the next body; returns the base URL and the request lines.
+    fn mock(bodies: Vec<&'static str>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                lines.push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string());
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            lines
+        });
+        (url, handle)
+    }
+
+    const DUNE: &str = r#"{"Title":"Dune","imdbRating":"8.0","Metascore":"74","Ratings":[
+        {"Source":"Internet Movie Database","Value":"8.0/10"},{"Source":"Rotten Tomatoes","Value":"83%"},{"Source":"Metacritic","Value":"74/100"}],
+        "imdbID":"tt1160419","Response":"True"}"#;
+
+    #[test]
+    fn the_three_scores_are_read_from_the_answer() {
+        let (url, lines) = mock(vec![DUNE]);
+        let ratings = Omdb::with_base(&url, "secret").fetch("tt1160419").unwrap().unwrap();
+        assert_eq!((ratings.imdb, ratings.rotten_tomatoes, ratings.metacritic), (Some(8.0), Some(83), Some(74)));
+        let line = lines.join().unwrap().remove(0);
+        assert!(line.starts_with("GET /?i=tt1160419&apikey=secret"), "{line}");
+    }
+
+    #[test]
+    fn a_service_without_a_score_is_none() {
+        let (url, _) = mock(vec![r#"{"imdbRating":"N/A","Metascore":"N/A","Ratings":[{"Source":"Rotten Tomatoes","Value":"N/A"}],"Response":"True"}"#]);
+        let ratings = Omdb::with_base(&url, "k").fetch("tt1").unwrap().unwrap();
+        assert!(ratings.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_title_is_none_and_a_refused_key_is_an_error_without_the_key() {
+        let (url, _) = mock(vec![r#"{"Response":"False","Error":"Incorrect IMDb ID."}"#, r#"{"Response":"False","Error":"Invalid API key!"}"#]);
+        let omdb = Omdb::with_base(&url, "hunter2");
+        assert!(omdb.fetch("tt0").is_ok_and(|r| r.is_none()), "incorrect id counts as unknown");
+        let error = omdb.fetch("tt1").unwrap_err().to_string();
+        assert!(error.contains("Invalid API key"), "{error}");
+        assert!(!error.contains("hunter2"));
+    }
+
+    #[test]
+    fn a_connection_error_does_not_show_the_key() {
+        let error = Omdb::with_base("http://127.0.0.1:9", "hunter2").fetch("tt1").unwrap_err().to_string();
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+
+    #[test]
+    fn the_cache_asks_for_ids_without_a_fresh_answer_only_and_survives_a_restart() {
+        let (url, lines) = mock(vec![DUNE, r#"{"Response":"False","Error":"Incorrect IMDb ID."}"#]);
+        let omdb = Omdb::with_base(&url, "k");
+        let mut cache = Cache::default();
+        cache.put("tt-old", &Ratings { imdb: Some(5.0), fetched: now(), ..Ratings::default() });
+        let ids: Vec<String> = ["tt-old", "tt1160419", "tt-unknown"].iter().map(|s| s.to_string()).collect();
+        let (fetched, error) = cache.refresh(&omdb, &ids, 10);
+        assert_eq!((fetched, error.is_none()), (2, true));
+        assert_eq!(lines.join().unwrap().len(), 2, "the fresh one was not asked for");
+        assert_eq!(cache.get("tt1160419").unwrap().rotten_tomatoes, Some(83));
+        assert!(cache.get("tt-unknown").unwrap().is_empty());
+        assert!(!cache.is_stale("tt-unknown"), "an unknown title is not asked again at once");
+
+        let dir = std::env::temp_dir().join(format!("lumen-ratings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ratings.json");
+        cache.save(&path).unwrap();
+        let loaded = Cache::load(&path);
+        assert_eq!(loaded.get("tt1160419").unwrap().metacritic, Some(74));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_limit_and_the_first_error_stop_a_refresh() {
+        let (url, _) = mock(vec![DUNE, r#"{"Response":"False","Error":"Request limit reached!"}"#]);
+        let omdb = Omdb::with_base(&url, "k");
+        let mut cache = Cache::default();
+        let ids: Vec<String> = (0..5).map(|i| format!("tt{i}")).collect();
+        let (fetched, error) = cache.refresh(&omdb, &ids, 3);
+        assert_eq!(fetched, 1);
+        assert!(error.unwrap().to_string().contains("limit"));
+    }
+}
