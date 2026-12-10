@@ -4,17 +4,21 @@
 //! The thread works against a [`Sink`], so everything but the sound card is testable; [`Alsa`] is the real
 //! sink, loaded from `libasound.so.2` at run time.
 //!
-//! A playback starts with [`AudioOut::flush`] (the position to start from), then packets, then
-//! [`AudioOut::begin`], which starts the sound and returns how long it takes to come out; the video waits for that
-//! long before it shows the matching picture. Pausing drops what the card has buffered; the next flush replays the
-//! most recent bursts from the position of the picture, so the sound neither jumps ahead nor skips.
+//! A playback starts with [`AudioOut::seek`] (the position to start from), then packets, then
+//! [`AudioOut::begin`], which starts the sound behind enough silence for the first picture to be ready and returns
+//! the position of the sound card. While it plays, [`AudioOut::position`] reports that position after each burst: the
+//! timestamp of the end of what was written less what the card has not played yet (`snd_pcm_delay`). The video follows
+//! it. Pausing drops what the card has buffered; [`AudioOut::resume`] replays the most recent bursts from the
+//! position of the picture.
 
 use crate::iec61937::{pack_ac3, pack_dts, Eac3Packer, TruehdPacker};
+use crate::avsync::Position;
 use crate::{AudioPacket, Result};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the thread plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,23 +67,27 @@ impl AudioKind {
             AudioKind::TrueHd { sample_rate } => 40 * 1_000_000 / sample_rate as u64,
         }
     }
-
-    /// Bursts queued before the sound starts: about 190 ms.
-    fn preroll(self) -> usize {
-        match self {
-            AudioKind::Ac3 { .. } | AudioKind::Eac3 { .. } => 6,
-            AudioKind::Dts { .. } => 18,
-            AudioKind::TrueHd { .. } => 10,
-        }
-    }
 }
+
+/// Sound that is queued before it starts.
+const PREROLL_US: u64 = 190_000;
+/// Silence is written in pieces of this length, so that a pause or a stop does not wait for the end of a long one.
+const SILENCE_US: u64 = 10_000;
+/// A hole in the timestamps longer than this is filled with silence.
+const GAP_US: i64 = 40_000;
 
 /// Where the bytes of the bursts go.
 pub trait Sink: Send {
     /// Writes the bytes (16-bit little-endian stereo samples), waiting while the card's buffer is full.
     fn write(&mut self, bytes: &[u8]) -> Result<()>;
-    /// Frames written to the card that have not been played yet.
-    fn delay_frames(&mut self) -> i64;
+    /// Frames the card takes before a write waits.
+    fn buffer_frames(&self) -> u64;
+    /// Plays what was written from now on.
+    fn start(&mut self);
+    /// Frames written to the card that have not been played yet, `None` while it does not play.
+    fn delay_frames(&mut self) -> Option<i64>;
+    /// Waits until everything written has been played.
+    fn drain(&mut self);
     /// Throws away what is buffered and stops.
     fn drop_buffered(&mut self);
 }
@@ -88,12 +96,22 @@ type SinkFactory = Box<dyn FnOnce(AudioKind) -> Result<Box<dyn Sink>> + Send>;
 
 enum Message {
     Packet(AudioPacket),
-    Flush(u64),
-    Begin(Sender<Duration>),
+    Seek(u64),
+    Resume(u64),
+    Begin(Start, Sender<Option<Position>>),
+    /// The pictures started without the sound: it joins them at this position as soon as it can.
+    Join(Position),
     Pause,
     /// Plays what is queued, then ends.
     Finish,
     Stop,
+}
+
+/// The sound of `target_us` comes out `lead_us` after the start or later.
+#[derive(Clone, Copy)]
+struct Start {
+    target_us: i64,
+    lead_us: i64,
 }
 
 /// A burst ready to be written and the time of the audio it carries.
@@ -108,18 +126,22 @@ struct Burst {
 pub struct AudioOut {
     tx: Sender<Message>,
     delay_ms: i64,
+    /// The latest measured position of the card, until it is taken.
+    position: Arc<Mutex<Option<Position>>>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// Bursts kept for a replay after a pause: about 1.3 seconds.
-const HISTORY: usize = 40;
+/// Sound kept for a replay after a pause.
+const HISTORY_US: u64 = 1_500_000;
 
 impl AudioOut {
     /// Starts the thread; the sound card is opened by `open` inside it.
     pub fn start(kind: AudioKind, open: SinkFactory) -> AudioOut {
         let (tx, rx) = channel();
-        let thread = std::thread::spawn(move || run(kind, open, rx));
-        AudioOut { tx, delay_ms: 0, thread: Some(thread) }
+        let position = Arc::new(Mutex::new(None));
+        let published = position.clone();
+        let thread = std::thread::spawn(move || run(kind, open, rx, published));
+        AudioOut { tx, delay_ms: 0, position, thread: Some(thread) }
     }
 
     /// The real thing: Dolby Digital (Plus) to the HDMI device of the box.
@@ -127,7 +149,7 @@ impl AudioOut {
         AudioOut::start(kind, Box::new(|kind| Ok(Box::new(Alsa::open(kind)?) as Box<dyn Sink>)))
     }
 
-    /// How much later than the card's latency the receiver plays this format, in milliseconds (negative: earlier).
+    /// How much later than it leaves the card this format is heard, against the delay of the display, in milliseconds.
     /// Receivers take different times to decode a format, so the picture is shifted by this much.
     pub fn with_receiver_delay(mut self, ms: i64) -> AudioOut {
         self.delay_ms = ms;
@@ -146,24 +168,38 @@ impl AudioOut {
         let _ = self.tx.send(Message::Packet(packet));
     }
 
-    /// Starts again at `from_us`: stops the sound, forgets what is queued older than that and replays the history
-    /// from there (after a pause) or discards it (`from_us` far from it, after a seek).
-    pub fn flush(&self, from_us: u64) {
-        let _ = self.tx.send(Message::Flush(from_us));
+    /// Starts again at another position: everything queued and played before is forgotten, the packets from
+    /// `from_us` on follow.
+    pub fn seek(&self, from_us: u64) {
+        let _ = self.tx.send(Message::Seek(from_us));
     }
 
-    /// Starts the sound with what is queued. Returns how long it takes until it is heard; zero when there is
-    /// no sound card or nothing to play.
-    pub fn begin(&self) -> Duration {
+    /// Continues after a pause: what was played after `from_us` is queued again, ahead of what is queued already.
+    pub fn resume(&self, from_us: u64) {
+        let _ = self.tx.send(Message::Resume(from_us));
+    }
+
+    /// Starts the sound so that `target_us` leaves the card `lead` from now or a little later, with silence before it
+    /// as needed. Returns the position of the card; `None` when there is no sound card or nothing to play yet.
+    pub fn begin(&self, target_us: u64, lead: Duration) -> Option<Position> {
         let (reply, answer) = channel();
-        if self.tx.send(Message::Begin(reply)).is_err() {
-            return Duration::ZERO;
-        }
+        self.tx.send(Message::Begin(Start { target_us: target_us as i64, lead_us: lead.as_micros() as i64 }, reply)).ok()?;
         // the thread answers when the pre-roll is queued; the picture does not wait longer than this for it
-        answer.recv_timeout(Duration::from_millis(700)).unwrap_or(Duration::ZERO)
+        answer.recv_timeout(Duration::from_millis(700)).ok().flatten()
     }
 
-    /// Stops the sound at once (pause) and keeps what was played last; a flush and a begin start it again.
+    /// After a `begin` without an answer: the pictures run as if the sound were at `position`, and the sound joins
+    /// them there once it is queued.
+    pub fn join(&self, position: Position) {
+        let _ = self.tx.send(Message::Join(position));
+    }
+
+    /// The position of the card measured since the last call.
+    pub fn position(&self) -> Option<Position> {
+        self.position.lock().unwrap().take()
+    }
+
+    /// Stops the sound at once (pause) and keeps what was played last; `resume` and `begin` start it again.
     pub fn pause(&self) {
         let _ = self.tx.send(Message::Pause);
     }
@@ -190,6 +226,8 @@ struct State {
     kind: AudioKind,
     sink: Option<Box<dyn Sink>>,
     eac3: Eac3Packer,
+    /// Timestamp of the first packet in the burst being collected.
+    eac3_pts: Option<u64>,
     truehd: TruehdPacker,
     /// Bursts waiting for their turn.
     queue: VecDeque<Burst>,
@@ -197,8 +235,14 @@ struct State {
     history: VecDeque<Burst>,
     from_us: u64,
     playing: bool,
+    /// Silence to write before the next burst.
+    silence_us: u64,
+    /// The position in the film where everything written so far ends.
+    end_us: i64,
     /// A begin that waits for the pre-roll to be queued.
-    pending_begin: Option<Sender<Duration>>,
+    pending_begin: Option<(Start, Sender<Option<Position>>)>,
+    pending_join: Option<Position>,
+    published: Arc<Mutex<Option<Position>>>,
 }
 
 impl State {
@@ -211,77 +255,161 @@ impl State {
     fn bursts_for(&mut self, packet: &AudioPacket) -> Vec<Burst> {
         match self.kind {
             AudioKind::Ac3 { .. } => pack_ac3(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
-            AudioKind::Eac3 { .. } => self.eac3.push(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
+            AudioKind::Eac3 { .. } => {
+                let first = *self.eac3_pts.get_or_insert(packet.pts_us);
+                let burst = self.eac3.push(&packet.data);
+                if burst.is_some() {
+                    self.eac3_pts = None;
+                }
+                burst.map(|b| self.burst(first, b)).into_iter().collect()
+            }
             AudioKind::Dts { .. } => pack_dts(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
             AudioKind::TrueHd { .. } => self.truehd.push(packet.pts_us, &packet.data).into_iter().map(|(pts, b)| self.burst(pts, b)).collect(),
         }
     }
 
-    /// Writes one burst; a failing card ends the playing state (the thread goes on and keeps taking packets).
-    fn play(&mut self, burst: Burst) {
-        let ok = match self.sink.as_mut() {
-            Some(sink) => sink.write(&burst.bytes).is_ok(),
-            None => false,
-        };
-        if !ok {
+    /// Writes to the card; a failing card ends the playing state (the thread goes on and keeps taking packets).
+    fn write(&mut self, bytes: &[u8]) {
+        if !self.sink.as_mut().is_some_and(|sink| sink.write(bytes).is_ok()) {
             self.playing = false;
         }
-        self.history.push_back(burst);
-        while self.history.len() > HISTORY {
-            self.history.pop_front();
+    }
+
+    fn has_work(&self) -> bool {
+        self.silence_us > 0 || !self.queue.is_empty()
+    }
+
+    /// Writes the next piece, silence or a burst, and publishes the position of the card. Returns the duration of the
+    /// piece, `None` when nothing is queued.
+    fn step(&mut self) -> Option<u64> {
+        if self.silence_us == 0 {
+            let next = self.queue.front()?;
+            let gap = next.pts_us as i64 - self.end_us;
+            if gap > GAP_US {
+                self.silence_us = gap as u64;
+            }
         }
+        let duration_us = if self.silence_us > 0 {
+            let piece = self.silence_us.min(SILENCE_US);
+            let frames = (piece * self.kind.link_rate() as u64 / 1_000_000) as usize;
+            self.write(&vec![0; frames * self.kind.frame_bytes()]);
+            self.silence_us -= piece;
+            self.end_us += piece as i64;
+            piece
+        } else {
+            let burst = self.queue.pop_front()?;
+            self.write(&burst.bytes);
+            self.end_us = (burst.pts_us + burst.duration_us) as i64;
+            let duration = burst.duration_us;
+            self.history.push_back(burst);
+            while self.history.front().is_some_and(|b| b.pts_us as i64 + (HISTORY_US as i64) < self.end_us) {
+                self.history.pop_front();
+            }
+            duration
+        };
+        let position = self.position();
+        *self.published.lock().unwrap() = position;
+        Some(duration_us)
+    }
+
+    /// What the card plays now: the end of what was written less what it has not played.
+    fn position(&mut self) -> Option<Position> {
+        let frames = self.sink.as_mut()?.delay_frames()?.max(0);
+        Some(Position { at: Instant::now(), media_us: self.end_us - frames * 1_000_000 / self.kind.link_rate() as i64 })
     }
 
     /// Stops the sound and keeps the history and the queue.
     fn pause(&mut self) {
         self.pending_begin = None;
+        self.pending_join = None;
         if let Some(sink) = self.sink.as_mut() {
             sink.drop_buffered();
         }
         self.playing = false;
-        self.eac3.reset();
+        self.silence_us = 0;
+        *self.published.lock().unwrap() = None;
     }
 
-    fn flush(&mut self, from_us: u64) {
-        self.pending_begin = None;
+    fn seek(&mut self, from_us: u64) {
         self.pause();
-        // after a pause the position is where the history ends: replay from there; after a seek, or at the start,
-        // the position is elsewhere and the history is of no use
-        let replay: Vec<Burst> = self.history.drain(..).filter(|b| b.pts_us + b.duration_us > from_us).collect();
-        let continues = replay.last().is_some_and(|b| b.pts_us + 2 * b.duration_us >= from_us) && replay.first().is_some_and(|b| b.pts_us <= from_us + b.duration_us);
-        if !continues {
-            // a seek or a start: a MAT frame that was being filled belongs to the old position
-            self.truehd.reset();
-        }
-        let mut queue: VecDeque<Burst> = if continues { replay.into() } else { VecDeque::new() };
-        // what was queued behind the history stays in line, what was queued from before the position goes
-        queue.extend(self.queue.drain(..).filter(|b| b.pts_us + b.duration_us > from_us));
-        self.queue = queue;
+        // the file is read again from the new position: nothing of the old one may stay in line
+        self.queue.clear();
+        self.history.clear();
+        self.eac3.reset();
+        self.eac3_pts = None;
+        self.truehd.reset();
         self.from_us = from_us;
     }
 
-    fn begin(&mut self) -> Duration {
-        // the sound starts with what is queued; the card's buffer fills and the first sound is `delay` away
+    fn resume(&mut self, from_us: u64) {
+        self.pause();
+        while let Some(burst) = self.history.pop_back() {
+            self.queue.push_front(burst);
+        }
+        self.queue.retain(|b| b.pts_us + b.duration_us > from_us);
+        self.from_us = from_us;
+    }
+
+    fn is_prerolled(&self) -> bool {
+        self.queue.iter().map(|b| b.duration_us).sum::<u64>() >= PREROLL_US
+    }
+
+    /// Starts the card: silence so that the target is heard late enough, then the queue.
+    fn begin(&mut self, start: Start) -> Option<Position> {
+        let buffer_us = {
+            let sink = self.sink.as_ref()?;
+            sink.buffer_frames() * 1_000_000 / self.kind.link_rate() as u64
+        };
+        let first_us = self.queue.front()?.pts_us as i64;
+        self.silence_us = (start.lead_us + first_us - start.target_us).max(0) as u64;
+        self.end_us = first_us - self.silence_us as i64;
+        self.playing = true;
+        // half of the buffer is written before the card starts, the thread writes the rest while it plays
         let mut written = 0;
-        while written < self.kind.preroll() {
-            match self.queue.pop_front() {
-                Some(burst) => {
-                    self.play(burst);
-                    written += 1;
-                }
+        while written < buffer_us / 2 && self.playing {
+            match self.step() {
+                Some(us) => written += us,
                 None => break,
             }
         }
-        if written == 0 || self.sink.is_none() {
-            return Duration::ZERO;
+        if !self.playing {
+            return None;
         }
-        self.playing = true;
-        let frames = self.sink.as_mut().map(|s| s.delay_frames()).unwrap_or(0).max(0) as u64;
-        Duration::from_micros(frames * 1_000_000 / self.kind.link_rate() as u64)
+        self.sink.as_mut()?.start();
+        *self.published.lock().unwrap() = None;
+        self.position()
+    }
+
+    /// Starts the sound behind pictures that run already: what is over is skipped, what is to come waits in silence.
+    fn join(&mut self, pictures: Position) {
+        let now = Instant::now();
+        let target_us = pictures.media_us + now.saturating_duration_since(pictures.at).as_micros() as i64 - pictures.at.saturating_duration_since(now).as_micros() as i64;
+        while self.queue.front().is_some_and(|b| (b.pts_us as i64) < target_us) {
+            self.queue.pop_front();
+        }
+        if self.queue.is_empty() {
+            // all of it was over: wait for more
+            self.pending_join = Some(pictures);
+            return;
+        }
+        self.begin(Start { target_us, lead_us: 0 });
+    }
+
+    /// Starts a sound that was waiting for its pre-roll.
+    fn start_pending(&mut self) {
+        if !self.is_prerolled() {
+            return;
+        }
+        if let Some((start, reply)) = self.pending_begin.take() {
+            let position = self.begin(start);
+            let _ = reply.send(position);
+        } else if let Some(pictures) = self.pending_join.take() {
+            self.join(pictures);
+        }
     }
 }
 
-fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
+fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>, published: Arc<Mutex<Option<Position>>>) {
     let sink = match open(kind) {
         Ok(sink) => Some(sink),
         Err(error) => {
@@ -289,16 +417,29 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
             None
         }
     };
-    let mut state = State { kind, sink, eac3: Eac3Packer::default(), truehd: TruehdPacker::default(), queue: VecDeque::new(), history: VecDeque::new(), from_us: 0, playing: false, pending_begin: None };
+    let mut state = State {
+        kind,
+        sink,
+        eac3: Eac3Packer::default(),
+        eac3_pts: None,
+        truehd: TruehdPacker::default(),
+        queue: VecDeque::new(),
+        history: VecDeque::new(),
+        from_us: 0,
+        playing: false,
+        silence_us: 0,
+        end_us: 0,
+        pending_begin: None,
+        pending_join: None,
+        published,
+    };
     loop {
         // while playing, the queued bursts are written between the messages
-        let message = if state.playing && !state.queue.is_empty() {
+        let message = if state.playing && state.has_work() {
             match rx.try_recv() {
                 Ok(message) => message,
                 Err(TryRecvError::Empty) => {
-                    if let Some(burst) = state.queue.pop_front() {
-                        state.play(burst);
-                    }
+                    state.step();
                     continue;
                 }
                 Err(TryRecvError::Disconnected) => break,
@@ -319,30 +460,31 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
                 for burst in state.bursts_for(&packet) {
                     state.queue.push_back(burst);
                 }
-                // a begin that was waiting for the pre-roll starts now
-                if state.pending_begin.is_some() && state.queue.len() >= state.kind.preroll() {
-                    let latency = state.begin();
-                    if let Some(reply) = state.pending_begin.take() {
-                        let _ = reply.send(latency);
-                    }
+                state.start_pending();
+            }
+            Message::Seek(from_us) => state.seek(from_us),
+            Message::Resume(from_us) => state.resume(from_us),
+            Message::Pause => state.pause(),
+            Message::Begin(start, reply) => {
+                if state.sink.is_none() {
+                    let _ = reply.send(None);
+                } else {
+                    state.pending_begin = Some((start, reply));
+                    state.start_pending();
                 }
             }
-            Message::Flush(from_us) => state.flush(from_us),
-            Message::Pause => state.pause(),
-            Message::Begin(reply) => {
-                if state.queue.len() >= state.kind.preroll() || state.sink.is_none() {
-                    let latency = state.begin();
-                    let _ = reply.send(latency);
-                } else {
-                    // not enough queued yet: answer when the packets have arrived
-                    state.pending_begin = Some(reply);
+            Message::Join(pictures) => {
+                state.pending_begin = None;
+                if !state.playing && state.sink.is_some() {
+                    state.pending_join = Some(pictures);
+                    state.start_pending();
                 }
             }
             Message::Finish => {
-                while state.playing {
-                    match state.queue.pop_front() {
-                        Some(burst) => state.play(burst),
-                        None => break,
+                while state.playing && state.step().is_some() {}
+                if state.playing {
+                    if let Some(sink) = state.sink.as_mut() {
+                        sink.drain();
                     }
                 }
                 break;
@@ -366,6 +508,10 @@ use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CString};
 const SND_PCM_STREAM_PLAYBACK: c_int = 0;
 const SND_PCM_FORMAT_S16_LE: c_int = 2;
 const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
+const SND_PCM_STATE_PREPARED: c_int = 2;
+const SND_PCM_STATE_RUNNING: c_int = 3;
+/// The buffer of the card in microseconds, as in Kodi's ALSA sink.
+const BUFFER_US: c_uint = 200_000;
 
 /// IEC 958 channel status code of a sampling rate (AES3 byte), as the "hdmi" device takes it.
 pub fn aes3_for_rate(rate: u32) -> &'static str {
@@ -399,6 +545,10 @@ struct Api {
     writei: unsafe extern "C" fn(Pcm, *const c_void, c_ulong) -> c_long,
     recover: unsafe extern "C" fn(Pcm, c_int, c_int) -> c_int,
     delay: unsafe extern "C" fn(Pcm, *mut c_long) -> c_int,
+    get_params: unsafe extern "C" fn(Pcm, *mut c_ulong, *mut c_ulong) -> c_int,
+    state: unsafe extern "C" fn(Pcm) -> c_int,
+    start: unsafe extern "C" fn(Pcm) -> c_int,
+    drain: unsafe extern "C" fn(Pcm) -> c_int,
     drop: unsafe extern "C" fn(Pcm) -> c_int,
     prepare: unsafe extern "C" fn(Pcm) -> c_int,
     close: unsafe extern "C" fn(Pcm) -> c_int,
@@ -430,6 +580,10 @@ impl Api {
                 writei: symbol!("snd_pcm_writei"),
                 recover: symbol!("snd_pcm_recover"),
                 delay: symbol!("snd_pcm_delay"),
+                get_params: symbol!("snd_pcm_get_params"),
+                state: symbol!("snd_pcm_state"),
+                start: symbol!("snd_pcm_start"),
+                drain: symbol!("snd_pcm_drain"),
                 drop: symbol!("snd_pcm_drop"),
                 prepare: symbol!("snd_pcm_prepare"),
                 close: symbol!("snd_pcm_close"),
@@ -507,13 +661,14 @@ pub struct Alsa {
     api: Api,
     pcm: Pcm,
     frame_bytes: usize,
+    buffer_frames: u64,
 }
 
 // SAFETY: the PCM handle is used by the audio thread only.
 unsafe impl Send for Alsa {}
 
 impl Alsa {
-    /// Opens the device for `kind`: 16-bit samples, 100 ms of buffer, no resampling.
+    /// Opens the device for `kind`: 16-bit samples, 200 ms of buffer, no resampling.
     pub fn open(kind: AudioKind) -> Result<Alsa> {
         let api = Api::load()?;
         // the card is told what the stream is before the device is opened
@@ -532,12 +687,17 @@ impl Alsa {
         if ret < 0 {
             return Err(format!("snd_pcm_open {}: error {ret}", name.to_string_lossy()));
         }
-        let ret = unsafe { (api.set_params)(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, kind.link_channels(), rate, 0, 100_000) };
+        let ret = unsafe { (api.set_params)(pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED, kind.link_channels(), rate, 0, BUFFER_US) };
         if ret < 0 {
             unsafe { (api.close)(pcm) };
             return Err(format!("snd_pcm_set_params {} channels at {rate} Hz: error {ret}", kind.link_channels()));
         }
-        Ok(Alsa { api, pcm, frame_bytes: kind.frame_bytes() })
+        let (mut buffer, mut period): (c_ulong, c_ulong) = (0, 0);
+        if unsafe { (api.get_params)(pcm, &mut buffer, &mut period) } < 0 || buffer == 0 {
+            buffer = rate as c_ulong / 10;
+        }
+        eprintln!("audio: {} channels at {rate} Hz, buffer of {buffer} frames, period of {period}", kind.link_channels());
+        Ok(Alsa { api, pcm, frame_bytes: kind.frame_bytes(), buffer_frames: buffer as u64 })
     }
 }
 
@@ -561,12 +721,31 @@ impl Sink for Alsa {
         Ok(())
     }
 
-    fn delay_frames(&mut self) -> i64 {
-        let mut delay: c_long = 0;
-        if unsafe { (self.api.delay)(self.pcm, &mut delay) } < 0 {
-            return 0;
+    fn buffer_frames(&self) -> u64 {
+        self.buffer_frames
+    }
+
+    fn start(&mut self) {
+        // a card that started by itself when its buffer was full is left alone
+        if unsafe { (self.api.state)(self.pcm) } == SND_PCM_STATE_PREPARED {
+            let ret = unsafe { (self.api.start)(self.pcm) };
+            if ret < 0 {
+                eprintln!("audio: snd_pcm_start: error {ret}");
+            }
         }
-        delay as i64
+    }
+
+    fn delay_frames(&mut self) -> Option<i64> {
+        // before the start and after an underrun the delay stands still and says nothing about the position
+        if unsafe { (self.api.state)(self.pcm) } != SND_PCM_STATE_RUNNING {
+            return None;
+        }
+        let mut delay: c_long = 0;
+        (unsafe { (self.api.delay)(self.pcm, &mut delay) } >= 0).then_some(delay as i64)
+    }
+
+    fn drain(&mut self) {
+        unsafe { (self.api.drain)(self.pcm) };
     }
 
     fn drop_buffered(&mut self) {
@@ -591,7 +770,6 @@ impl Drop for Alsa {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
 
     const AC3: &[u8] = include_bytes!("../tests/tone.ac3");
     const EAC3: &[u8] = include_bytes!("../tests/tone.eac3");
@@ -605,25 +783,43 @@ mod tests {
         lengths: Vec<u16>,
         drops: usize,
         buffered_frames: i64,
+        running: bool,
+        /// Frames of silence written in pieces of their own.
+        silence_frames: usize,
     }
 
-    struct Fake(Arc<Mutex<Log>>, usize);
+    /// The log, the bytes of a frame and the frames of the buffer.
+    struct Fake(Arc<Mutex<Log>>, usize, u64);
 
     impl Sink for Fake {
         fn write(&mut self, bytes: &[u8]) -> Result<()> {
             let mut log = self.0.lock().unwrap();
+            log.buffered_frames += (bytes.len() / self.1) as i64;
+            if bytes.iter().all(|&b| b == 0) {
+                log.silence_frames += bytes.len() / self.1;
+                return Ok(());
+            }
             log.writes.push(bytes.len());
             log.lengths.push(u16::from_le_bytes([bytes[6], bytes[7]]));
-            log.buffered_frames += (bytes.len() / self.1) as i64;
             Ok(())
         }
-        fn delay_frames(&mut self) -> i64 {
-            self.0.lock().unwrap().buffered_frames
+        fn buffer_frames(&self) -> u64 {
+            self.2
         }
+        fn start(&mut self) {
+            self.0.lock().unwrap().running = true;
+        }
+        /// The card plays nothing by itself, so the position stays where the sound began.
+        fn delay_frames(&mut self) -> Option<i64> {
+            let log = self.0.lock().unwrap();
+            log.running.then_some(log.buffered_frames)
+        }
+        fn drain(&mut self) {}
         fn drop_buffered(&mut self) {
             let mut log = self.0.lock().unwrap();
             log.drops += 1;
             log.buffered_frames = 0;
+            log.running = false;
         }
     }
 
@@ -636,7 +832,7 @@ mod tests {
     fn start(kind: AudioKind) -> (AudioOut, Arc<Mutex<Log>>) {
         let log = Arc::new(Mutex::new(Log::default()));
         let l = log.clone();
-        (AudioOut::start(kind, Box::new(move |kind| Ok(Box::new(Fake(l, kind.frame_bytes())) as Box<dyn Sink>))), log)
+        (AudioOut::start(kind, Box::new(move |kind| Ok(Box::new(Fake(l, kind.frame_bytes(), kind.link_rate() as u64 / 5)) as Box<dyn Sink>))), log)
     }
 
     #[test]
@@ -661,15 +857,14 @@ mod tests {
     }
 
     #[test]
-    fn a_playback_starts_with_the_queued_bursts_reports_the_delay_and_plays_the_rest_in_order() {
+    fn a_playback_starts_with_the_queued_bursts_reports_the_position_and_plays_the_rest_in_order() {
         let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         for p in ac3_packets(8) {
             out.push(p);
         }
-        let latency = out.begin();
-        // six bursts of 1536 frames are buffered before the answer: 9216 frames at 48 kHz = 192 ms
-        assert_eq!(latency, Duration::from_millis(192));
+        let position = out.begin(0, Duration::ZERO).expect("the card plays");
+        assert_eq!(position.media_us, 0, "nothing is played yet: the card is at the first burst, whatever it has buffered");
         for p in ac3_packets(10).into_iter().skip(8) {
             out.push(p);
         }
@@ -683,11 +878,11 @@ mod tests {
     #[test]
     fn packets_older_than_the_start_position_are_not_played() {
         let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
-        out.flush(320_000); // ten frames in
+        out.seek(320_000); // ten frames in
         for p in ac3_packets(20) {
             out.push(p);
         }
-        out.begin();
+        out.begin(0, Duration::ZERO);
         out.finish();
         assert_eq!(log.lock().unwrap().writes.len(), 10, "frames 10 to 19");
     }
@@ -695,38 +890,39 @@ mod tests {
     #[test]
     fn a_pause_drops_the_card_and_the_resume_replays_from_the_position_of_the_picture() {
         let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         for p in ac3_packets(30) {
             out.push(p);
         }
-        out.begin();
+        out.begin(0, Duration::ZERO);
         wait_for_writes(&log, 30);
         out.pause();
         // the picture stopped at the 10th frame: the 20 bursts from there are written again
-        out.flush(10 * 32_000);
-        out.begin();
+        out.resume(10 * 32_000);
+        let position = out.begin(10 * 32_000, Duration::ZERO).unwrap();
+        assert_eq!(position.media_us, 10 * 32_000);
         out.finish();
         let log = log.lock().unwrap();
-        assert_eq!(log.drops, 3, "the first flush, the pause and the second flush");
+        assert_eq!(log.drops, 3, "the seek, the pause and the resume");
         assert_eq!(log.writes.len(), 30 + 20);
     }
 
     #[test]
     fn a_resume_without_history_for_the_position_starts_from_what_is_queued() {
         let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         for p in ac3_packets(10) {
             out.push(p);
         }
-        out.begin();
+        out.begin(0, Duration::ZERO);
         wait_for_writes(&log, 10);
         out.pause();
         // a position far beyond what was played: the history is no use, new packets follow
-        out.flush(60_000_000);
+        out.resume(60_000_000);
         for p in ac3_packets(8).into_iter().map(|p| AudioPacket { pts_us: p.pts_us + 60_000_000, data: p.data }) {
             out.push(p);
         }
-        out.begin();
+        out.begin(0, Duration::ZERO);
         out.finish();
         assert_eq!(log.lock().unwrap().writes.len(), 10 + 8);
     }
@@ -734,19 +930,19 @@ mod tests {
     #[test]
     fn a_seek_forgets_the_old_audio() {
         let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         for p in ac3_packets(12) {
             out.push(p);
         }
-        out.begin();
+        out.begin(0, Duration::ZERO);
         wait_for_writes(&log, 12);
-        out.flush(60_000_000);
+        out.seek(60_000_000);
         // an old packet that arrives late is not played
         out.push(AudioPacket { pts_us: 13 * 32_000, data: AC3[..1792].to_vec() });
         for p in ac3_packets(8).into_iter().map(|p| AudioPacket { pts_us: p.pts_us + 60_000_000, data: p.data }) {
             out.push(p);
         }
-        out.begin();
+        out.begin(0, Duration::ZERO);
         out.finish();
         assert_eq!(log.lock().unwrap().writes.len(), 12 + 8);
     }
@@ -754,7 +950,7 @@ mod tests {
     #[test]
     fn dolby_digital_plus_bursts_are_four_times_as_long() {
         let (out, log) = start(AudioKind::Eac3 { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         // the three access units of the fixture, repeated to eight
         let mut units = Vec::new();
         let mut pos = 0;
@@ -767,24 +963,23 @@ mod tests {
         for i in 0..8usize {
             out.push(AudioPacket { pts_us: i as u64 * 32_000, data: units[i % 3].to_vec() });
         }
-        let latency = out.begin();
+        let position = out.begin(0, Duration::ZERO).unwrap();
         out.finish();
         let log = log.lock().unwrap();
         assert_eq!(log.writes, vec![24576; 8]);
-        // six bursts of 6144 frames at 192 kHz are buffered when the sound starts: 192 ms, as for 48 kHz
-        assert_eq!(latency, Duration::from_millis(192));
+        assert_eq!(position.media_us, 0);
     }
 
     #[test]
-    fn dts_frames_are_played_with_a_preroll_of_the_same_length() {
+    fn dts_frames_are_played_from_the_same_position() {
         let dts = include_bytes!("../tests/tone.dts");
         let (out, log) = start(AudioKind::Dts { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         for (i, frame) in dts.chunks(1024).enumerate() {
             out.push(AudioPacket { pts_us: i as u64 * 10_667, data: frame.to_vec() });
         }
-        // eighteen bursts of 512 frames at 48 kHz = 192 ms
-        assert_eq!(out.begin(), Duration::from_millis(192));
+        // the durations are whole microseconds, so their sum is off by some
+        assert!(out.begin(0, Duration::ZERO).unwrap().media_us.abs() < 100);
         out.finish();
         let log = log.lock().unwrap();
         assert_eq!(log.writes, vec![2048; 24]);
@@ -795,7 +990,7 @@ mod tests {
         let thd = include_bytes!("../tests/tone.thd");
         let (out, log) = start(AudioKind::TrueHd { sample_rate: 48000 });
         assert_eq!(AudioKind::TrueHd { sample_rate: 48000 }.link_channels(), 8);
-        out.flush(0);
+        out.seek(0);
         let mut pos = 0;
         let mut i = 0u64;
         while pos + 4 <= thd.len() {
@@ -807,8 +1002,8 @@ mod tests {
             pos += size;
             i += 1;
         }
-        // ten bursts of 3840 frames at 192 kHz = 200 ms
-        assert_eq!(out.begin(), Duration::from_millis(200));
+        // the durations are whole microseconds, so their sum is off by some
+        assert!(out.begin(0, Duration::ZERO).unwrap().media_us.abs() < 100);
         out.finish();
         let log = log.lock().unwrap();
         assert_eq!(log.writes, vec![61440; 19]);
@@ -817,7 +1012,7 @@ mod tests {
     #[test]
     fn a_begin_before_the_pre_roll_is_there_waits_for_the_packets() {
         let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
-        out.flush(0);
+        out.seek(0);
         let packets = ac3_packets(8);
         let (first, rest) = packets.split_at(2);
         for p in first {
@@ -831,22 +1026,131 @@ mod tests {
                 let _ = sender.send(Message::Packet(p));
             }
         });
-        let latency = out.begin();
+        let position = out.begin(0, Duration::ZERO);
         feeder.join().unwrap();
-        assert_eq!(latency, Duration::from_millis(192), "answered when six bursts were queued");
+        assert_eq!(position.map(|p| p.media_us), Some(0), "answered when the pre-roll was queued");
         out.finish();
         assert_eq!(log.lock().unwrap().writes.len(), 8);
     }
 
     #[test]
-    fn without_a_sound_card_nothing_breaks_and_the_latency_is_zero() {
+    fn without_a_sound_card_nothing_breaks_and_there_is_no_position() {
         let out = AudioOut::start(AudioKind::Ac3 { sample_rate: 48000 }, Box::new(|_| Err("no card".to_string())));
-        out.flush(0);
+        out.seek(0);
         for p in ac3_packets(8) {
             out.push(p);
         }
-        assert_eq!(out.begin(), Duration::ZERO);
+        assert_eq!(out.begin(0, Duration::ZERO), None);
+        out.join(Position { at: Instant::now(), media_us: 0 });
         out.pause();
         out.finish();
+    }
+
+    #[test]
+    fn silence_leads_in_so_that_the_target_is_heard_after_the_lead() {
+        let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
+        // the target is 8 ms into the burst that holds it
+        out.seek(40_000);
+        for p in ac3_packets(12) {
+            out.push(p);
+        }
+        let position = out.begin(40_000, Duration::from_millis(100)).unwrap();
+        assert_eq!(position.media_us, 40_000 - 100_000, "the target is 100 ms away");
+        out.finish();
+        let log = log.lock().unwrap();
+        assert_eq!(log.silence_frames, 92 * 48, "the burst begins 8 ms before the target");
+        assert_eq!(log.writes.len(), 11);
+    }
+
+    #[test]
+    fn a_track_that_starts_later_than_the_picture_waits_in_silence() {
+        let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
+        out.seek(0);
+        for p in ac3_packets(10) {
+            out.push(AudioPacket { pts_us: p.pts_us + 500_000, data: p.data });
+        }
+        assert_eq!(out.begin(0, Duration::from_millis(50)).unwrap().media_us, -50_000);
+        out.finish();
+        assert_eq!(log.lock().unwrap().silence_frames, 550 * 48);
+    }
+
+    #[test]
+    fn a_hole_in_the_track_is_filled_with_silence() {
+        let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
+        out.seek(0);
+        for (i, p) in ac3_packets(16).into_iter().enumerate() {
+            out.push(AudioPacket { pts_us: p.pts_us + if i < 8 { 0 } else { 300_000 }, data: p.data });
+        }
+        out.begin(0, Duration::ZERO);
+        wait_for_writes(&log, 16);
+        let position = (0..200).find_map(|_| out.position().or_else(|| { std::thread::sleep(Duration::from_millis(5)); None }));
+        assert_eq!(position.unwrap().media_us, 0, "the fake card never moves: the end less all that was written is the start");
+        out.finish();
+        assert_eq!(log.lock().unwrap().silence_frames, 300 * 48);
+    }
+
+    #[test]
+    fn a_seek_to_where_the_sound_is_does_not_play_anything_twice() {
+        let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
+        out.seek(0);
+        for p in ac3_packets(30) {
+            out.push(p);
+        }
+        out.begin(0, Duration::ZERO);
+        wait_for_writes(&log, 30);
+        // another delay or subtitle: the session seeks to the current position and reads the file from there again
+        out.seek(10 * 32_000);
+        for p in ac3_packets(30) {
+            out.push(p);
+        }
+        out.begin(10 * 32_000, Duration::ZERO);
+        out.finish();
+        assert_eq!(log.lock().unwrap().writes.len(), 30 + 20);
+    }
+
+    #[test]
+    fn a_sound_that_comes_too_late_joins_the_running_pictures() {
+        let (out, log) = start(AudioKind::Ac3 { sample_rate: 48000 });
+        out.seek(0);
+        // the first two seconds of the sound are over when it arrives
+        let at = Instant::now();
+        out.join(Position { at, media_us: 2_000_000 });
+        for p in ac3_packets(150) {
+            out.push(p);
+        }
+        wait_for_writes(&log, 20);
+        let position = (0..200).find_map(|_| out.position().or_else(|| { std::thread::sleep(Duration::from_millis(5)); None })).unwrap();
+        // the card starts where the pictures were when it started
+        let late = position.media_us - 2_000_000;
+        assert!((0..2_000_000).contains(&late), "{late}");
+        out.finish();
+        assert!(log.lock().unwrap().writes.len() <= 150 - 62);
+    }
+
+    #[test]
+    fn a_burst_of_several_packets_has_the_time_of_the_first() {
+        let mut state = State {
+            kind: AudioKind::Eac3 { sample_rate: 48000 },
+            sink: None,
+            eac3: Eac3Packer::default(),
+            eac3_pts: None,
+            truehd: TruehdPacker::default(),
+            queue: VecDeque::new(),
+            history: VecDeque::new(),
+            from_us: 0,
+            playing: false,
+            silence_us: 0,
+            end_us: 0,
+            pending_begin: None,
+            pending_join: None,
+            published: Arc::default(),
+        };
+        // a frame of two blocks (fscod 48 kHz, block code 1): three packets make a burst
+        let mut unit = EAC3[..64].to_vec();
+        unit[4] = unit[4] & 0x0F | 0x10;
+        let mut push = |pts_us| state.bursts_for(&AudioPacket { pts_us, data: unit.clone() });
+        assert!(push(1000).is_empty() && push(11_667).is_empty());
+        assert_eq!(push(22_333)[0].pts_us, 1000);
+        assert!(push(33_000).is_empty());
     }
 }

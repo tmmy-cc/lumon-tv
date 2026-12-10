@@ -1,10 +1,13 @@
 //! A playback session: demux a file, decode on the hardware and show each frame at its time.
 //!
 //! One thread demuxes and writes access units into the decoder; the session thread takes the
-//! decoded frames from the video queue and releases each at its presentation time. Pausing
-//! holds the pending frame and moves the clock forward by the paused time. The status is
-//! readable at any time from other threads.
+//! decoded frames from the video queue and releases each at the refresh of the display that puts it
+//! on the HDMI link when its sound is heard (`avsync`). A start, a seek and a resume set the clock from the
+//! position of the sound card; while it plays the clock follows that position. The status is readable at any
+//! time from other threads.
 
+use crate::avsync::{shift, AvClock, Position, Presenter};
+use crate::vblank::Vblanks;
 use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, SubtitleCue, SubtitleInfo, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +18,8 @@ use std::time::{Duration, Instant};
 const PREFILL: usize = 12;
 /// How long after the last frame, with the file read to its end, the session counts as finished.
 const END_GRACE: Duration = Duration::from_millis(1500);
+/// How long after a refresh a frame is released: the interrupt that takes the previous frame is over by then.
+const RELEASE_MARGIN: Duration = Duration::from_millis(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -107,7 +112,8 @@ pub struct AudioOptions {
     pub eac3: bool,
     pub dts: bool,
     pub truehd: bool,
-    /// Per format: how much later (earlier when negative) the receiver plays the sound, in milliseconds.
+    /// Per format: how much later (earlier when negative) than it leaves the sound card the sound is heard, against
+    /// the delay of the display, in milliseconds.
     pub delay_ac3_ms: i32,
     pub delay_eac3_ms: i32,
     pub delay_dts_ms: i32,
@@ -196,12 +202,20 @@ fn env_flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty())
 }
 
-/// The moment the pictures start: when the sound is heard, `latency` from now plus the receiver's own delay in
-/// milliseconds (negative when the receiver is quicker than the card's latency suggests).
-fn clock_origin(latency: Duration, receiver_delay_ms: i64) -> Instant {
-    let now = Instant::now();
-    let wait = latency + Duration::from_millis(receiver_delay_ms.max(0) as u64);
-    (now + wait).checked_sub(Duration::from_millis((-receiver_delay_ms).max(0) as u64)).unwrap_or(now)
+/// Starts the sound and the clock for the picture `media_us`, which can be on the HDMI link `lead` from now. The
+/// picture is due when its sound is heard: at the time it leaves the sound card plus the receiver's delay.
+fn start_clock(audio: Option<&AudioOut>, media_us: u64, lead: Duration) -> AvClock {
+    let delay_us = audio.map_or(0, |a| a.receiver_delay_ms()) * 1000;
+    let sound_lead_us = lead.as_micros() as i64 - delay_us;
+    if let Some(position) = audio.and_then(|a| a.begin(media_us, Duration::from_micros(sound_lead_us.max(0) as u64))) {
+        return AvClock::new(position, delay_us);
+    }
+    // no sound, or not yet: the pictures start and the sound joins them
+    let position = Position { at: shift(Instant::now(), sound_lead_us), media_us: media_us as i64 };
+    if let Some(audio) = audio {
+        audio.join(position);
+    }
+    AvClock::new(position, delay_us)
 }
 
 /// Asks the owner of the display for a mode and a Dolby Vision state (`DvMode::name`).
@@ -670,7 +684,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
     let started = Instant::now();
     // the sound starts again at the target; the packets read while the target was found come first
     if let Some(audio) = audio {
-        audio.flush(target_us);
+        audio.seek(target_us);
     }
     let eof = AtomicBool::new(false);
     let display_done = AtomicBool::new(false);
@@ -780,12 +794,15 @@ enum DisplayEnd {
 fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>, eof: &AtomicBool, writer_error: &Mutex<Option<String>>, skip_before_us: u64, base_us: u64, segment_started: Instant) -> Result<DisplayEnd> {
     let mut shown_in_segment = 0u64;
     let mut dropped_in_segment = 0u64;
-    // the first frame shown starts the clock: (its wall time, its timestamp)
-    let mut clock_start: Option<(Instant, u64)> = None;
-    let mut paused_total = Duration::ZERO;
-    let mut paused_since: Option<Instant> = None;
+    let mut late_in_segment = 0u64;
+    let mut moved_us = 0i64;
+    // set by the first frame of the segment and again by the first one after a pause
+    let mut clock: Option<AvClock> = None;
+    let mut presenter = Presenter::default();
+    let mut vblanks = Vblanks::open(&std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default());
+    let mut paused = false;
     // the timestamp of the picture on screen, to restart the sound from it after a pause
-    let mut last_shown_pts = 0u64;
+    let mut last_shown_pts = skip_before_us;
     let mut pending: Option<crate::Frame> = None;
     let mut last_frame_at = Instant::now();
 
@@ -794,28 +811,22 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
             return Ok(DisplayEnd::Seek(position));
         }
         if shared.paused.load(Ordering::Relaxed) {
-            if paused_since.is_none() {
-                paused_since = Some(Instant::now());
+            if !paused {
+                paused = true;
                 set_state(shared, State::Paused);
-                if let (Some(audio), Some(_)) = (audio, clock_start) {
+                // the sound stops; it and the clock start again together
+                if let (Some(audio), Some(_)) = (audio, clock.take()) {
                     audio.pause();
+                    audio.resume(base_us + last_shown_pts);
                 }
             }
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
-        if let Some(since) = paused_since.take() {
-            // a pause before the first picture of a segment (a seek or a track change while paused) is no part of the
-            // clock: it has not started yet
-            if clock_start.is_some() {
-                paused_total += since.elapsed();
-            }
+        if paused {
+            paused = false;
             set_state(shared, State::Playing);
-            if let (Some(audio), Some(_)) = (audio, clock_start) {
-                // the sound restarts from the picture on screen and the pictures wait for it
-                audio.flush(base_us + last_shown_pts);
-                paused_total += clock_origin(audio.begin(), audio.receiver_delay_ms()).saturating_duration_since(Instant::now());
-            }
+            presenter = Presenter::default();
         }
 
         let frame = match pending.take() {
@@ -845,20 +856,40 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
             dropped_in_segment += 1;
             continue;
         }
-        // the clock starts at the first shown frame; later frames follow their timestamps
-        // the sound starts with the first picture; the picture waits as long as the sound takes to come out
-        let (start, first_pts) = *clock_start.get_or_insert_with(|| {
-            let latency = audio.map(|a| a.begin()).unwrap_or_default();
-            (clock_origin(latency, audio.map_or(0, |a| a.receiver_delay_ms())), frame.pts_us)
-        });
-        let due = start + paused_total + Duration::from_micros(frame.pts_us.saturating_sub(first_pts));
+        let refresh = vblanks.now();
+        let media_us = (base_us + frame.pts_us) as i64;
+        let clock = clock.get_or_insert_with(|| start_clock(audio, media_us as u64, refresh.lead()));
+        if let Some(measured) = audio.and_then(|a| a.position()) {
+            if let Some(correction) = clock.observe(measured) {
+                moved_us += correction;
+                if correction.abs() >= 1000 {
+                    eprintln!("player: the clock follows the sound by {correction} us, {moved_us} us in this segment");
+                }
+            }
+        }
+        let picture_at = clock.picture_at(media_us);
+        let due = presenter.release_at(picture_at, media_us, &refresh) + RELEASE_MARGIN;
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
             // short sleeps keep stop and pause responsive
             std::thread::sleep(wait.min(Duration::from_millis(10)));
             pending = Some(frame);
             continue;
         }
+        let edge = refresh.before(Instant::now());
+        // a late frame gives way when the next one is due as well
+        if presenter.is_late(picture_at, edge, &refresh) {
+            if let Some(next) = output.dequeue()? {
+                last_frame_at = Instant::now();
+                pending = Some(next);
+                if presenter.is_due(clock.picture_at((base_us + next.pts_us) as i64), edge, &refresh) {
+                    output.queue(frame.index, true)?;
+                    late_in_segment += 1;
+                    continue;
+                }
+            }
+        }
         output.queue(frame.index, false)?;
+        presenter.released(edge, media_us);
         last_shown_pts = frame.pts_us;
 
         let mut status = shared.status.lock().unwrap();
@@ -874,6 +905,10 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
         if shown_in_segment == 1 {
             eprintln!("player: first frame of the segment shown {} ms after it started, {} earlier frames dropped", segment_started.elapsed().as_millis(), dropped_in_segment);
         }
+        if shown_in_segment % 720 == 0 {
+            let off_us = picture_at.saturating_duration_since(edge + refresh.period * 2).as_micros() as i64 - (edge + refresh.period * 2).saturating_duration_since(picture_at).as_micros() as i64;
+            eprintln!("player: {shown_in_segment} frames shown, {late_in_segment} skipped, the picture is {off_us} us ahead of the sound, refresh {:.4} ms", refresh.period.as_secs_f64() * 1000.0);
+        }
         if status.frames_shown == 48 {
             status.hdmi_hdr = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/hdmi_hdr_status").ok().map(|s| s.trim().to_string());
         }
@@ -884,8 +919,9 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_label, choose_audio, clock_origin, display_size, pick_mode, AudioOptions};
-    use crate::{AudioInfo, AudioKind};
+    use super::{audio_label, choose_audio, display_size, pick_mode, start_clock, AudioOptions};
+    use crate::{AudioInfo, AudioKind, AudioOut, AudioPacket, Result, Sink};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_video_axis_follows_the_display_mode() {
@@ -963,16 +999,97 @@ mod tests {
         assert_eq!(audio_label(&track(1, "A_TRUEHD", 8, false)), "TRUEHD 7.1");
     }
 
+    /// A card at 48 kHz that plays in real time.
+    struct RealTime {
+        written: i64,
+        started: Option<Instant>,
+    }
+
+    impl Sink for RealTime {
+        fn write(&mut self, bytes: &[u8]) -> Result<()> {
+            self.written += bytes.len() as i64 / 4;
+            while self.delay_frames().is_some_and(|d| d > 9600) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(())
+        }
+        fn buffer_frames(&self) -> u64 {
+            9600
+        }
+        fn start(&mut self) {
+            self.started = Some(Instant::now());
+        }
+        fn delay_frames(&mut self) -> Option<i64> {
+            self.started.map(|s| self.written - s.elapsed().as_micros() as i64 * 48 / 1000)
+        }
+        fn drain(&mut self) {}
+        fn drop_buffered(&mut self) {
+            *self = RealTime { written: 0, started: None };
+        }
+    }
+
+    fn sound(delay_ms: i64) -> AudioOut {
+        let out = AudioOut::start(AudioKind::Ac3 { sample_rate: 48000 }, Box::new(|_| Ok(Box::new(RealTime { written: 0, started: None }) as Box<dyn Sink>)));
+        out.with_receiver_delay(delay_ms)
+    }
+
+    fn feed(out: &AudioOut, from: u64, count: u64) {
+        let frame = &include_bytes!("../tests/tone.ac3")[..1792];
+        for i in 0..count {
+            out.push(AudioPacket { pts_us: from + i * 32_000, data: frame.to_vec() });
+        }
+    }
+
+    /// Milliseconds from now until the picture is due.
+    fn due_ms(at: Instant) -> i64 {
+        let now = Instant::now();
+        at.saturating_duration_since(now).as_millis() as i64 - now.saturating_duration_since(at).as_millis() as i64
+    }
+
     #[test]
-    fn the_pictures_start_when_the_sound_is_heard() {
-        use std::time::{Duration, Instant};
-        let ahead = |latency_ms: u64, delay: i64| {
-            let now = Instant::now();
-            let origin = clock_origin(Duration::from_millis(latency_ms), delay);
-            (origin.checked_duration_since(now).map(|d| d.as_millis() as i64)).unwrap_or_else(|| -(now.duration_since(origin).as_millis() as i64))
+    fn the_first_picture_has_its_lead_and_matches_the_position_of_the_card() {
+        for delay_ms in [0, 80, -300] {
+            let out = sound(delay_ms);
+            out.seek(1_000_000);
+            feed(&out, 1_000_000, 60);
+            let clock = start_clock(Some(&out), 1_000_000, Duration::from_millis(135));
+            let first = clock.picture_at(1_000_000);
+            assert!((110..=140).contains(&due_ms(first)), "delay {delay_ms}: {}", due_ms(first));
+            std::thread::sleep(Duration::from_millis(400));
+            let card = out.position().expect("the card plays");
+            // the picture of what the card plays is due the receiver delay after it
+            let late = due_ms(clock.picture_at(card.media_us)) - due_ms(card.at);
+            assert!((late - delay_ms).abs() <= 3, "delay {delay_ms}: {late}");
+        }
+    }
+
+    #[test]
+    fn a_resume_and_a_seek_give_the_same_relation_as_a_start() {
+        let out = sound(50);
+        out.seek(0);
+        feed(&out, 0, 60);
+        start_clock(Some(&out), 0, Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(500));
+        let check = |media_us: u64| {
+            let clock = start_clock(Some(&out), media_us, Duration::from_millis(100));
+            // a burst that begins well before the picture needs no silence and can take longer than the lead
+            assert!((80..=150).contains(&due_ms(clock.picture_at(media_us as i64))), "{}", due_ms(clock.picture_at(media_us as i64)));
+            std::thread::sleep(Duration::from_millis(200));
+            let card = out.position().expect("the card plays");
+            let late = due_ms(clock.picture_at(card.media_us)) - due_ms(card.at);
+            assert!((late - 50).abs() <= 3, "{late}");
         };
-        assert!((100..=105).contains(&ahead(100, 0)));
-        assert!((150..=155).contains(&ahead(100, 50)), "a slow receiver: the picture waits longer");
-        assert!((-205..=-195).contains(&ahead(100, -300)), "a quick receiver: the picture is due 200 ms ago");
+        out.pause();
+        out.resume(375_000);
+        check(416_667);
+        out.seek(60_000_000);
+        feed(&out, 59_980_000, 60);
+        check(60_000_000);
+    }
+
+    #[test]
+    fn without_sound_the_pictures_start_after_the_lead() {
+        let clock = start_clock(None, 7_000_000, Duration::from_millis(100));
+        assert!((95..=100).contains(&due_ms(clock.picture_at(7_000_000))));
     }
 }
