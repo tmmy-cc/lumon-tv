@@ -7,17 +7,18 @@
 mod model;
 mod sync;
 
-pub use model::{badges, Item, Kind, MediaStream};
+pub use model::{badges, AudioTrack, Item, Kind, MediaInfo, MediaStream, SubtitleTrack, VideoTrack};
 pub use sync::{Delta, Library};
 
 use model::ApiItem;
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::io::Read;
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
-const FIELDS: &str = "Overview,Genres,MediaStreams,DateLastSaved";
+const FIELDS: &str = "Overview,Genres,MediaStreams,DateLastSaved,ProviderIds,CriticRating,OfficialRating,Taglines,PremiereDate";
 const PAGE: usize = 200;
 
 #[derive(Deserialize)]
@@ -199,6 +200,39 @@ impl Client {
         format!("{}/Videos/{}/stream?static=true&api_key={}", self.base, id, self.token)
     }
 
+    /// The episodes of a series in order of season and number.
+    pub fn episodes(&self, series_id: &str) -> Result<Vec<Item>> {
+        let page: Page = self
+            .get(&format!("/Shows/{series_id}/Episodes"), &[("UserId", self.user_id.as_str()), ("Fields", FIELDS)])
+            .call()?
+            .into_json()?;
+        let mut episodes: Vec<Item> = page.items.into_iter().map(Item::from).collect();
+        episodes.sort_by_key(|e| (e.season.unwrap_or(0), e.episode.unwrap_or(0)));
+        Ok(episodes)
+    }
+
+    /// One item with all the fields the details page shows.
+    pub fn item(&self, id: &str) -> Result<Item> {
+        let item: ApiItem = self.get(&format!("/Users/{}/Items/{id}", self.user_id), &[]).call()?.into_json()?;
+        Ok(item.into())
+    }
+
+    /// An image of an item (`Primary`, `Backdrop`, `Thumb` or `Logo`) as the server has it, at most `max_width` wide.
+    /// `None` when the item has no such image.
+    pub fn image(&self, id: &str, kind: &str, max_width: u32) -> Result<Option<(Vec<u8>, String)>> {
+        let width = max_width.to_string();
+        match self.get(&format!("/Items/{id}/Images/{kind}"), &[("maxWidth", width.as_str()), ("quality", "90")]).call() {
+            Ok(response) => {
+                let content_type = response.content_type().to_string();
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut response.into_reader().take(32 * 1024 * 1024), &mut bytes)?;
+                Ok(Some((bytes, content_type)))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn image_url(&self, id: &str, kind: &str, max_width: u32) -> String {
         format!("{}/Items/{}/Images/{}?maxWidth={}", self.base, id, kind, max_width)
     }
@@ -284,5 +318,27 @@ mod tests {
     fn stream_url_points_at_the_original_file_with_the_token() {
         let client = Client::new("http://jf.example/", "tok", "user");
         assert_eq!(client.stream_url("abc"), "http://jf.example/Videos/abc/stream?static=true&api_key=tok");
+    }
+
+    #[test]
+    fn episodes_come_back_in_order_of_season_and_number() {
+        let body = r#"{"Items":[
+            {"Id":"B","Type":"Episode","Name":"Two","ParentIndexNumber":1,"IndexNumber":2},
+            {"Id":"C","Type":"Episode","Name":"Three","ParentIndexNumber":2,"IndexNumber":1},
+            {"Id":"A","Type":"Episode","Name":"One","ParentIndexNumber":1,"IndexNumber":1}],"TotalRecordCount":3}"#;
+        let (url, request) = answer_once("200 OK", body);
+        let episodes = Client::new(&url, "tok", "user").episodes("S1").unwrap();
+        assert_eq!(episodes.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["One", "Two", "Three"]);
+        assert!(request.join().unwrap().starts_with("GET /Shows/S1/Episodes?UserId=user"));
+    }
+
+    #[test]
+    fn an_image_comes_with_its_type_and_a_missing_one_is_none() {
+        let (url, request) = answer_once("200 OK", "JPEGDATA");
+        let image = Client::new(&url, "tok", "user").image("abc", "Backdrop", 1920).unwrap().unwrap();
+        assert_eq!(image.0, b"JPEGDATA");
+        assert!(request.join().unwrap().starts_with("GET /Items/abc/Images/Backdrop?maxWidth=1920"));
+        let (url, _) = answer_once("404 Not Found", "");
+        assert!(Client::new(&url, "tok", "user").image("abc", "Logo", 600).unwrap().is_none());
     }
 }
