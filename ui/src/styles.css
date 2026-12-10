@@ -275,3 +275,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .logo-dolby.stacked .wordmark { height: 16px; width: auto; display: block; }
 .logo-dolby.stacked .drawn { display: inline-flex; align-items: center; gap: 6px; font: 800 12px/12px Inter; letter-spacing: 0.2em; }
 .logo-dolby.stacked i { font: 600 15px/16px Inter; letter-spacing: 0.12em; font-style: normal; }
+
+/* the official Dolby Vision and Dolby Atmos artwork: one height for both, close to the stacked Dolby Digital mark */
+.brand-img[alt="Dolby Vision"], .brand-img[alt="Dolby Atmos"] { height: 34px; width: auto; }
+.detail .meta.marks .brand-img[alt="Dolby Vision"], .detail .meta.marks .brand-img[alt="Dolby Atmos"] { height: 34px; }
