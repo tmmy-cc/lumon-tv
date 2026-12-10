@@ -63,6 +63,8 @@ pub struct App {
     pub telemetry: Option<Arc<PathBuf>>,
     /// The running playback session, if any.
     pub player: Arc<Mutex<Option<aml::Player>>>,
+    /// The sleep timer of the player: its generation and when it stops the playback.
+    pub sleep_at: Arc<Mutex<Option<(u64, std::time::Instant)>>>,
     /// File played for every item when Jellyfin is not configured (LUMEN_PLAY_FILE).
     pub play_file: Option<PathBuf>,
     /// Play that file even when Jellyfin is configured (LUMEN_PLAY_FILE_FORCE).
@@ -110,6 +112,9 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/play", post(player::play))
         .route("/api/pause", post(player::pause))
         .route("/api/seek", post(player::seek))
+        .route("/api/audio", post(player::audio))
+        .route("/api/subtitle", post(player::subtitle))
+        .route("/api/sleep", post(player::sleep))
         .route("/api/stop", post(player::stop))
         .route("/api/player", get(player::status))
         .route("/api/note", post(player::note))
@@ -256,6 +261,7 @@ async fn main() {
         resync,
         telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
         player: Arc::new(Mutex::new(None)),
+        sleep_at: Arc::new(Mutex::new(None)),
         play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
         force_play_file: env("LUMEN_PLAY_FILE_FORCE").is_some(),
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
@@ -299,6 +305,7 @@ pub(crate) mod tests {
             resync: Arc::new(tokio::sync::Notify::new()),
             telemetry: telemetry.map(Arc::new),
             player: Arc::new(Mutex::new(None)),
+            sleep_at: Arc::new(Mutex::new(None)),
             play_file: None,
             force_play_file: false,
             mode_request: None,

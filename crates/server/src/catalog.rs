@@ -16,10 +16,11 @@ use ratings::{Cache, Omdb};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path as FsPath;
-use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 #[cfg(test)]
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::{Arc, RwLock};
 
 /// An item with the scores of the other services next to its own.
 #[derive(Debug, Serialize)]

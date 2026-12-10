@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 #[derive(Deserialize)]
 pub struct PlayRequest {
     pub id: String,
+    /// The title the screen is on when it is not the item itself: the series of an episode.
+    #[serde(default, rename = "detailId")]
+    pub detail_id: Option<String>,
 }
 
 /// The playback status as the UI reads it.
@@ -33,6 +36,16 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
         "hdmiHdr": s.hdmi_hdr,
         "dolbyVisionConverted": s.dv_converted,
         "audio": s.audio,
+        "audioTrack": s.audio_track,
+        "subtitleTrack": s.subtitle_track,
+        "subtitle": s.subtitle_text,
+        "audioTracks": s.audio_tracks.iter().map(|t| json!({
+            "id": t.id, "label": t.label, "language": t.language, "name": t.name, "default": t.default, "playable": t.playable,
+        })).collect::<Vec<_>>(),
+        "subtitleTracks": s.subtitle_tracks.iter().map(|t| json!({
+            "id": t.id, "codec": t.codec, "language": t.language, "name": t.name, "default": t.default, "forced": t.forced,
+            "hearingImpaired": t.hearing_impaired, "playable": t.playable,
+        })).collect::<Vec<_>>(),
         "dolbyVision": if s.dv == aml::DvMode::Off { Value::Null } else { Value::String(s.dv.name().to_string()) },
         "wantedMode": s.wanted_mode,
     })
@@ -82,7 +95,8 @@ pub fn write_mode_request(path: &std::path::Path, mode: &str, page: &str, dv: &s
 }
 
 pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> Result<Json<Value>, StatusCode> {
-    if app.library.read().unwrap().get(&request.id).is_none() {
+    // an item of the library, or with Jellyfin any item of the server (an episode is not in the library)
+    if app.library.read().unwrap().get(&request.id).is_none() && app.client.read().unwrap().is_none() {
         return Err(StatusCode::NOT_FOUND);
     }
     let source = resolve_source(&app, &request.id).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
@@ -96,8 +110,8 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         let audio = aml::AudioOptions { ac3: settings.passthrough_ac3 && receiver.ac3, eac3: settings.passthrough_eac3 && receiver.eac3, dts: settings.passthrough_dts && receiver.dts, truehd: settings.passthrough_truehd && receiver.truehd, delay_ac3_ms: settings.delay_ac3_ms, delay_eac3_ms: settings.delay_eac3_ms, delay_dts_ms: settings.delay_dts_ms, delay_truehd_ms: settings.delay_truehd_ms };
         (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
     };
-    let id = request.id.clone();
-    *app.last_played.lock().unwrap() = request.id.clone();
+    let id = request.detail_id.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| request.id.clone());
+    *app.last_played.lock().unwrap() = id.clone();
     // stopping a running session joins its threads, which can take a moment
     let status = tokio::task::spawn_blocking(move || {
         let mut slot = player.lock().unwrap();
@@ -123,6 +137,13 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
 }
 
 pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
+    stop_playback(&app).await?;
+    Ok(Json(json!({ "state": "idle" })))
+}
+
+/// Ends the session and, when the display is in the mode of the file, asks for the default mode back.
+pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
+    *app.sleep_at.lock().unwrap() = None;
     let player = app.player.clone();
     let (mode_request, default_mode, dv_state) = (app.mode_request.clone(), app.default_mode.clone(), app.dv_state.clone());
     let id = app.last_played.lock().unwrap().clone();
@@ -146,7 +167,7 @@ pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Json(json!({ "state": "idle" })))
+    Ok(())
 }
 
 /// Toggles pause, or sets it when the body is `{"paused": true|false}`.
@@ -174,8 +195,73 @@ pub async fn seek(State(app): State<App>, Json(request): Json<SeekRequest>) -> J
     Json(status_json(&slot))
 }
 
+#[derive(Deserialize)]
+pub struct AudioRequest {
+    pub track: u64,
+}
+
+/// Switches to another audio track of the playing file.
+pub async fn audio(State(app): State<App>, Json(request): Json<AudioRequest>) -> Result<Json<Value>, StatusCode> {
+    let slot = app.player.lock().unwrap();
+    let player = slot.as_ref().ok_or(StatusCode::CONFLICT)?;
+    if !player.set_audio(request.track) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(Json(status_json(&slot)))
+}
+
+#[derive(Deserialize)]
+pub struct SubtitleRequest {
+    /// The track number; absent or null for no subtitles.
+    #[serde(default)]
+    pub track: Option<u64>,
+}
+
+/// Shows the lines of a subtitle track or none.
+pub async fn subtitle(State(app): State<App>, Json(request): Json<SubtitleRequest>) -> Result<Json<Value>, StatusCode> {
+    let slot = app.player.lock().unwrap();
+    let player = slot.as_ref().ok_or(StatusCode::CONFLICT)?;
+    if !player.set_subtitle(request.track) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(Json(status_json(&slot)))
+}
+
+#[derive(Deserialize)]
+pub struct SleepRequest {
+    /// Minutes until the playback stops; 0 cancels the timer.
+    pub minutes: u64,
+}
+
+/// Stops the playback after some minutes, as the sleep timer of the player menu does.
+pub async fn sleep(State(app): State<App>, Json(request): Json<SleepRequest>) -> Json<Value> {
+    let generation = {
+        let mut slot = app.sleep_at.lock().unwrap();
+        let generation = slot.map(|(g, _)| g + 1).unwrap_or(1);
+        *slot = (request.minutes > 0).then(|| (generation, std::time::Instant::now() + std::time::Duration::from_secs(request.minutes * 60)));
+        generation
+    };
+    if request.minutes > 0 {
+        let app = app.clone();
+        let wait = std::time::Duration::from_secs(request.minutes * 60);
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            // a later request replaced this timer
+            let still_mine = app.sleep_at.lock().unwrap().is_some_and(|(g, _)| g == generation);
+            if still_mine {
+                eprintln!("sleep timer: stopping the playback");
+                let _ = stop_playback(&app).await;
+            }
+        });
+    }
+    Json(json!({ "sleepMinutes": request.minutes }))
+}
+
 pub async fn status(State(app): State<App>) -> Json<Value> {
     let mut json = status_json(&app.player.lock().unwrap());
+    if let Some((_, at)) = *app.sleep_at.lock().unwrap() {
+        json["sleepInMs"] = Value::from(at.saturating_duration_since(std::time::Instant::now()).as_millis() as u64);
+    }
     let note = app.note.lock().unwrap().clone();
     if !note.is_empty() {
         json["note"] = Value::String(note);
@@ -209,6 +295,39 @@ mod tests {
         let clear = axum::http::Request::post("/api/note").body(axum::body::Body::empty()).unwrap();
         router.clone().oneshot(clear).await.unwrap();
         assert!(get(router).await.get("note").is_none());
+    }
+
+    #[tokio::test]
+    async fn track_choices_without_a_session_are_a_conflict() {
+        let router = crate::router(crate::tests::fixture_app(None), &std::env::temp_dir());
+        let (status, _) = crate::tests::post_json(router.clone(), "/api/audio", r#"{"track":2}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = crate::tests::post_json(router, "/api/subtitle", r#"{"track":null}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn the_sleep_timer_shows_its_remaining_time_and_can_be_cancelled() {
+        let router = crate::router(crate::tests::fixture_app(None), &std::env::temp_dir());
+        let (status, json) = crate::tests::post_json(router.clone(), "/api/sleep", r#"{"minutes":30}"#).await;
+        assert_eq!((status, json["sleepMinutes"].clone()), (StatusCode::OK, 30.into()));
+        let remaining = crate::tests::get_json(router.clone(), "/api/player").await["sleepInMs"].as_u64().unwrap();
+        assert!((1_790_000..=1_800_000).contains(&remaining), "{remaining}");
+        crate::tests::post_json(router.clone(), "/api/sleep", r#"{"minutes":0}"#).await;
+        assert!(crate::tests::get_json(router, "/api/player").await.get("sleepInMs").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_episode_that_is_not_in_the_library_plays_when_jellyfin_is_configured() {
+        let mut app = crate::tests::fixture_app(None);
+        *app.client.write().unwrap() = Some(jellyfin::Client::new("http://127.0.0.1:9", "tok", "user"));
+        app.mode_request = None;
+        let router = crate::router(app.clone(), &std::env::temp_dir());
+        let (status, json) = crate::tests::post_json(router.clone(), "/api/play", r#"{"id":"episode-1","detailId":"series-1"}"#).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(json["state"], "loading");
+        assert_eq!(*app.last_played.lock().unwrap(), "series-1", "the page after a mode switch is the one of the series");
+        crate::tests::post_json(router, "/api/stop", "").await;
     }
 
     #[test]
