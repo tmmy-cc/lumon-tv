@@ -1,4 +1,6 @@
-# lumen-player
+# Lumon TV
+
+The repository, the crates (`lumen-server`, `lumen-shell`) and the service (`lumen.service`) keep the name lumen-player.
 
 A Rust server and a React UI that replace Kodi's interface on the CoreELEC box
 (`coreelec.local`, Amlogic S905-class SoC with a Mali-G310 GPU). The UI
@@ -71,9 +73,9 @@ and starts Kodi again (also on failure). It refuses to run while a video is play
 `?demo=1` drives the UI through Home, Detail and Player with a key press every
 650 ms; `?telemetry=1` reports the frame rate to the server.
 
-## Lumen as the box's player
+## Lumon TV as the box's player
 
-See [docs/box.md](docs/box.md): `tools/box/install.sh` makes Lumen start at boot instead of Kodi, `tools/box/uninstall.sh` undoes it.
+See [docs/box.md](docs/box.md): `tools/box/install.sh` makes Lumon TV start at boot instead of Kodi, `tools/box/uninstall.sh` undoes it.
 
 ## Measured on the box (9 December 2026)
 

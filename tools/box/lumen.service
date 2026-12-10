@@ -1,8 +1,8 @@
 [Unit]
-Description=Lumen player
+Description=Lumon TV player
 After=network-online.target graphical.target
 Wants=network-online.target
-# no Conflicts= with Kodi: it works both ways, and a start of Kodi that its condition refuses would still stop Lumen
+# no Conflicts= with Kodi: it works both ways, and a start of Kodi that its condition refuses would still stop Lumon TV
 
 [Service]
 Environment=LUMEN_STANDALONE=1
