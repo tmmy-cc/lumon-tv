@@ -259,3 +259,10 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .brand-img.wide { height: 30px; }
 /* the HDR10+ logo has dark lettering: it sits on a light plate */
 .brand-img.wide { background: rgba(255,255,255,0.92); border-radius: 6px; padding: 4px 9px; box-sizing: content-box; }
+
+/* the Dolby lockups have one width for the second line, so that Vision and Atmos look equally big */
+.logo-dolby:not(.small) .words { width: 112px; }
+.logo-dolby:not(.small) .words b { text-align-last: justify; width: 100%; display: block; }
+.logo-dolby:not(.small) .words i { text-align-last: justify; width: 100%; display: block; }
+.brand-img { height: 52px; }
+.detail .meta.marks .brand-img { height: 46px; }
