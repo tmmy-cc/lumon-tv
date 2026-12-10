@@ -23,6 +23,7 @@ mod account;
 mod catalog;
 mod display;
 mod input;
+mod locale;
 mod player;
 mod progress;
 mod power;
@@ -127,6 +128,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/note", post(player::note))
         .route("/api/settings", get(settings::get).post(settings::post))
         .route("/api/display", get(display::get))
+        .route("/api/locale", get(locale::get))
         .route("/api/jellyfin", get(account::status))
         .route("/api/jellyfin/login", post(account::login))
         .route("/api/jellyfin/token", post(account::token))

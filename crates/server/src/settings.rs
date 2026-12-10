@@ -31,6 +31,14 @@ pub struct Settings {
     pub subtitle_size: String,
     /// An item with this percentage of its runtime or less left counts as watched when playback stops.
     pub watched_threshold_pct: u32,
+    /// The zone times are shown in; empty follows the box.
+    pub timezone: String,
+    /// The language of the screens: `en` or `de`.
+    pub language: String,
+    /// `12h` or `24h`.
+    pub time_format: String,
+    /// The order of the parts of a date: `mdy`, `dmy` or `ymd`.
+    pub date_format: String,
     /// Mix multichannel audio that is decoded to stereo.
     pub downmix_stereo: bool,
     /// Compress the dynamic range of decoded audio, for quiet listening.
@@ -54,6 +62,10 @@ impl Default for Settings {
             delay_truehd_ms: 100,
             subtitle_size: "medium".to_string(),
             watched_threshold_pct: 10,
+            timezone: String::new(),
+            language: "en".to_string(),
+            time_format: "12h".to_string(),
+            date_format: "mdy".to_string(),
             downmix_stereo: false,
             night_mode: false,
         }
@@ -187,6 +199,18 @@ pub async fn post(State(app): State<App>, Json(update): Json<Value>) -> Result<J
         if !["small", "medium", "large"].contains(&merged.subtitle_size.as_str()) {
             merged.subtitle_size = old.subtitle_size.clone();
         }
+        if !crate::locale::valid_zone(&merged.timezone, &crate::locale::zones()) {
+            merged.timezone = old.timezone.clone();
+        }
+        if !crate::locale::LANGUAGES.contains(&merged.language.as_str()) {
+            merged.language = old.language.clone();
+        }
+        if !crate::locale::TIME_FORMATS.contains(&merged.time_format.as_str()) {
+            merged.time_format = old.time_format.clone();
+        }
+        if !crate::locale::DATE_FORMATS.contains(&merged.date_format.as_str()) {
+            merged.date_format = old.date_format.clone();
+        }
         if merged.watched_threshold_pct > 50 {
             merged.watched_threshold_pct = old.watched_threshold_pct;
         }
@@ -219,6 +243,15 @@ mod tests {
     fn the_defaults_output_dolby_vision_with_both_layers() {
         let d = Settings::default();
         assert!(d.dolby_vision && d.hdr10_plus && !d.convert_dv_to_81);
+    }
+
+    #[tokio::test]
+    async fn the_language_and_the_formats_take_known_values_only() {
+        let router = crate::router(crate::tests::fixture_app(None), std::path::Path::new("."));
+        let (_, json) = crate::tests::post_json(router.clone(), "/api/settings", r#"{"language":"de","timeFormat":"24h","dateFormat":"dmy"}"#).await;
+        assert_eq!((json["language"].as_str(), json["timeFormat"].as_str(), json["dateFormat"].as_str()), (Some("de"), Some("24h"), Some("dmy")));
+        let (_, json) = crate::tests::post_json(router, "/api/settings", r#"{"language":"xx","timeFormat":"25h","dateFormat":"x","timezone":"../etc"}"#).await;
+        assert_eq!((json["language"].as_str(), json["timeFormat"].as_str(), json["dateFormat"].as_str(), json["timezone"].as_str()), (Some("de"), Some("24h"), Some("dmy"), Some("")));
     }
 
     #[tokio::test]
