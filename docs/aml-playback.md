@@ -28,6 +28,8 @@ are handed to the V4L2 device `/dev/video10`:
 - `VIDIOC_DQBUF` (type `VIDEO_CAPTURE`, no buffer setup) returns the next frame: its index and
   its presentation time, packed as `tv_sec << 32 | tv_usec` in microseconds.
 - `VIDIOC_QBUF` with that index shows the frame; with `V4L2_BUF_FLAG_DONE` it drops it.
+- The video layer takes the queued frame at the next refresh and shows it one later. Of several frames queued
+  within one refresh only the last is shown. When a frame is queued is described in [audio.md](audio.md#sync).
 - A frame that is never dequeued stalls the decoder after two frames: without the queue the
   first run decoded one frame, filled the stream buffer and showed `vpts` 0.
 

@@ -1,8 +1,8 @@
 # Audio
 
 Sound goes out over HDMI as it is (passthrough); the receiver decodes it. The audio thread in
-`crates/aml` (`audio.rs`) writes IEC 61937 bursts to ALSA (`libasound.so.2`, loaded at run time) and tells
-the video how long the sound takes to come out, so that the picture starts when the sound is heard.
+`crates/aml` (`audio.rs`) writes IEC 61937 bursts to ALSA (`libasound.so.2`, loaded at run time) and reports
+the position of the card, which the picture follows.
 
 | Format | Packing (`iec61937.rs`) | Link | Checked against |
 |--------|------------------------|------|-----------------|
@@ -31,13 +31,42 @@ which the player screen shows.
 
 ## Pause, resume, seek
 
-A pause drops what the card has buffered. The resume writes the most recent bursts again from the
-position of the picture, so the sound does not skip. A seek flushes the thread and starts at the
-timestamp of the video keyframe the demuxer found.
+Start, resume, seek and a change of the track all begin the same way: the sound is queued (190 ms), the card
+gets silence until the first picture can be on the link, then the bursts, and the clock of the picture is set
+from the position the card reports. A pause drops what the card has buffered and the resume writes the bursts
+again from the position of the picture. A seek forgets everything queued and played, since the file is read again
+from the target. Sound that is not there within 700 ms joins the running pictures at their position, and a hole in
+the timestamps is filled with silence.
 
 ## Sync
 
-The picture starts when the sound is heard: the latency of the card (`snd_pcm_delay` after the
-pre-roll) plus a delay per format in milliseconds (Settings > Audio). The receivers decode the formats
-in different times; on the box DTS came 300 ms before the picture, so DTS defaults to -300 ms (the picture
-starts earlier), Dolby TrueHD to -150 ms (chosen by ear). Dolby Digital measured in step at 0.
+The sound is the master, as for passed-through sound in CoreELEC's Kodi; the picture follows it (`avsync.rs`).
+
+- **Position of the sound.** After each burst: the timestamp of its end less `snd_pcm_delay`. The delay covers the
+  buffer (200 ms) and the DMA FIFO, which the driver reports. It ends at the HDMI link; the decoding time of the
+  receiver is not in it.
+- **Clock.** It runs on the system time from that position. The error against the position is averaged for a second;
+  half of it is corrected, at most 10 ms at a time. An error above 40 ms (an underrun) is measured again for 100 ms
+  and then taken over whole.
+- **Release of a frame.** A frame handed to the video layer is taken at the next refresh and on the link one later, so
+  it is released two refreshes ahead, 2 ms after a refresh (`vblank.rs` reads them from the DRM device). The cadence
+  is kept until it is 0.65 refreshes off, so timestamps between two refreshes do not alternate. A frame that is
+  late gives way when the next one is due.
+- **Receiver delay.** Per format, in milliseconds (Settings > Audio): how much later than on the link the sound is heard,
+  less the delay of the display. A plus shows the picture later.
+
+| Format | Default | Comes from |
+|--------|---------|------------|
+| Dolby Digital | 250 ms | in step by eye with the test clip |
+| Dolby Digital Plus | 250 ms | same as Dolby Digital |
+| DTS | -50 ms | by eye with the test clip |
+| Dolby TrueHD | 100 ms | by ear |
+
+The EDID of the receiver (DENON-AVRHD) has no latency fields: bits 7 and 6 of byte 8 of the HDMI block are 0 and
+`lipsync_cap` reads `0, 0`, so the delays cannot be read from it.
+
+A settings file without the key `delaysFromSoundCard` holds delays that count from a picture 250 ms later; they are
+converted when it is loaded.
+
+The server log has a line every 720 frames with the frames skipped and the distance between picture and sound, and
+one for each correction of the clock of a millisecond or more.

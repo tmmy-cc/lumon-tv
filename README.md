@@ -92,9 +92,9 @@ CSS 10 KB, WPE root filesystem 465 MB on disk.
 
 ## Tests
 
-`cargo test --workspace`: 121 Rust tests (aml 53, jellyfin 18, ratings 6, server 44) and `npm test` in `ui/`:
-18 tests of the text entry, the details marks and the power dialog. They cover the IEC 61937
-packers against FFmpeg's output, the audio thread with a fake sound card, the demuxer and the player's
+`cargo test --workspace`: 173 Rust tests (aml 82, jellyfin 24, ratings 6, server 58, shell 3) and `npm test` in `ui/`:
+32 tests of the text entry, the details marks and the power dialog. They cover the IEC 61937
+packers against FFmpeg's output, the audio thread with a fake sound card, the clock and the frame release, the demuxer and the player's
 track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb client and
 cache (the key never in an error), the settings and account endpoints and the power actions.
 

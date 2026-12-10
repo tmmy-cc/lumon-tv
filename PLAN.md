@@ -21,8 +21,7 @@ Open:
   `dec_mode` stream path for FEL, and the DRM/sysfs policy properties Kodi sets.
 - HDR10 static metadata (the `config` string of `codec_para_t`) and HDR10+ through
   `codec_checkin_hdr10p_data`; without them the TV is not told the picture is HDR.
-- Pause, seek, end of stream, the other codecs (H.264, AV1, VP9), and a video clock shared
-  with audio instead of the free-running release.
+- The other codecs (H.264, AV1, VP9).
 - A look at the picture on the TV: the measurements so far are layer counters.
 
 ## 3. Display mode
