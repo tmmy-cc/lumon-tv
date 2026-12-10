@@ -1,3 +1,5 @@
+import { t } from "./locale.ts";
+
 /** The context menu of a movie or an episode: mark it as watched or not seen, play it from the beginning. */
 
 export type MenuItem = {
@@ -15,7 +17,12 @@ export type ItemMenuRow = { id: ItemChoice; label: string; desc: string };
 /** Only movies and episodes have a watched state of their own here. */
 export const hasItemMenu = (item: { kind: string } | undefined | null): boolean => item?.kind === "movie" || item?.kind === "episode";
 
+/** The rows of the menu in the language of the screens. */
 export function itemMenuRows(item: MenuItem): ItemMenuRow[] {
+  return itemMenuRowsEn(item).map((r) => ({ ...r, label: t(r.label), desc: t(r.desc) }));
+}
+
+function itemMenuRowsEn(item: MenuItem): ItemMenuRow[] {
   const rows: ItemMenuRow[] = [];
   if ((item.resumeMs ?? 0) > 0 || (item.progress ?? 0) > 0) rows.push({ id: "fromStart", label: "Play from the beginning", desc: "Forgets where you stopped." });
   rows.push(item.played

@@ -42,12 +42,15 @@ export type MenuContext = {
   subtitleSize: SubtitleSize;
 };
 
-export const menuTitle = (kind: MenuKind): string =>
+export const menuTitle = (kind: MenuKind): string => t(menuTitleEn(kind));
+const menuTitleEn = (kind: MenuKind): string =>
   ({ audio: "Audio", subs: "Subtitles", chapters: "Chapters", info: "Information", sleep: "Sleep timer", settings: "Player settings" })[kind];
+
+import { t } from "./locale.ts";
 
 const languageName = (code: string | null | undefined) => {
   const names: Record<string, string> = { und: "Unknown", eng: "English", ger: "German", deu: "German", fre: "French", fra: "French", spa: "Spanish", ita: "Italian", jpn: "Japanese", kor: "Korean", chi: "Chinese", zho: "Chinese", por: "Portuguese", rus: "Russian", dut: "Dutch", nld: "Dutch", swe: "Swedish", dan: "Danish", nor: "Norwegian", fin: "Finnish", pol: "Polish", tur: "Turkish" };
-  return code ? (names[code.toLowerCase()] ?? code.toUpperCase()) : "Unknown";
+  return code ? (names[code.toLowerCase()] ? t(names[code.toLowerCase()]) : code.toUpperCase()) : t("Unknown");
 };
 
 const clock = (ms: number) => {
@@ -64,7 +67,12 @@ export const delayKeyOf = (audioLabel: string | null | undefined): DelayKey | nu
   return (delayKeys as Record<string, DelayKey>)[codec] ?? null;
 };
 
+/** The rows of a menu in the language of the screens. */
 export function menuRows(kind: MenuKind, c: MenuContext): MenuRow[] {
+  return menuRowsEn(kind, c).map((r) => ({ ...r, label: t(r.label), detail: t(r.detail) }));
+}
+
+function menuRowsEn(kind: MenuKind, c: MenuContext): MenuRow[] {
   const live = c.live;
   if (kind === "audio") {
     if (live?.audioTracks?.length) {
@@ -135,7 +143,7 @@ export function menuRows(kind: MenuKind, c: MenuContext): MenuRow[] {
     if (live?.hdmiHdr) rows.push(info("HDMI signal", live.hdmiHdr));
     if (live?.audioTracks?.length) rows.push(info("Audio tracks", String(live.audioTracks.length)));
     if (live?.subtitleTracks) rows.push(info("Subtitle tracks", String(live.subtitleTracks.length)));
-    if (live?.durationMs) rows.push(info("Length", `${clock(live.positionMs ?? 0)} of ${clock(live.durationMs)}`));
+    if (live?.durationMs) rows.push(info("Length", `${clock(live.positionMs ?? 0)} ${t("of")} ${clock(live.durationMs)}`));
     return rows;
   }
   // settings
@@ -144,14 +152,14 @@ export function menuRows(kind: MenuKind, c: MenuContext): MenuRow[] {
   const audioRow: MenuRow = {
     id: "delay",
     label: "Audio delay",
-    detail: key ? `${delay > 0 ? "+" : ""}${delay} ms for ${live?.audio?.split(" ")[0]} · left and right change it` : "The audio format has no delay setting",
+    detail: key ? `${delay > 0 ? "+" : ""}${delay} ms ${t("for")} ${live?.audio?.split(" ")[0]} · ${t("left and right change it")}` : "The audio format has no delay setting",
     enabled: key !== null,
     adjust: key ? (d) => ({ type: "delay", key, ms: Math.max(-1000, Math.min(1000, delay + d * 50)) }) : undefined,
   };
   const sizeRow: MenuRow = {
     id: "size",
     label: "Subtitle size",
-    detail: `${c.subtitleSize[0].toUpperCase()}${c.subtitleSize.slice(1)} · left and right change it`,
+    detail: `${t(c.subtitleSize[0].toUpperCase() + c.subtitleSize.slice(1))} · ${t("left and right change it")}`,
     enabled: true,
     adjust: (d) => ({ type: "subSize", size: subtitleSizes[Math.max(0, Math.min(subtitleSizes.length - 1, subtitleSizes.indexOf(c.subtitleSize) + d))] }),
   };

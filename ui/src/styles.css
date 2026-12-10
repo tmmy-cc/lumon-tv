@@ -339,3 +339,4 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 @keyframes dot { 0% { opacity: 0; transform: scale(0); } 60% { opacity: 1; transform: scale(1.7); } 100% { opacity: 1; transform: scale(1); } }
 @keyframes write { 0% { opacity: 0; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); } 15% { opacity: 1; } 100% { opacity: 1; -webkit-clip-path: inset(0 0 0 0); clip-path: inset(0 0 0 0); } }
 @keyframes splashOut { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+.dialog .svalue.linkvalue { right: 110px; }

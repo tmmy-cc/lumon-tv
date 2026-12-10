@@ -4,9 +4,10 @@ import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
   accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtClock, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
   loadTabRows, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
-  type AccountData, type Detail, type DisplayData, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
+  type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
+import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
@@ -18,7 +19,7 @@ import { playerMarks, type Mark } from "./formats.ts";
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
 type Dialog = null | "settings" | "power" | "item";
-type SettingsPage = "menu" | "video" | "audio" | "playback" | "ratings" | "jellyfin" | "about";
+type SettingsPage = "menu" | "video" | "audio" | "playback" | "region" | "timezone" | "ratings" | "jellyfin" | "about";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | MenuKind;
@@ -87,6 +88,8 @@ export type State = {
   display: DisplayData | null;
   /** The About page: the version of the server and the size of the library, once it has answered. */
   about: { version: string; items: number } | null;
+  /** The zone in effect, the box's own zone and the zones to choose from, once the server has sent them. */
+  locale: LocaleInfo | null;
   /** A changed setting the server has not been told yet. */
   save: Partial<SettingsData> | null;
 };
@@ -99,7 +102,7 @@ export const initialState = (): State => ({
   detailId: "", detailZone: "button", detailBtn: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
-  settings: null, display: null, about: null, save: null,
+  settings: null, display: null, about: null, locale: null, save: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -206,13 +209,20 @@ function homeKey(s: State, k: string): State {
 
 /** A row of the settings screen. A row the display or the receiver cannot do is shown but locked. */
 export type SettingRow =
-  | { kind: "link"; id: SettingsPage; label: string; desc: string }
+  | { kind: "link"; id: SettingsPage; label: string; desc: string; value?: string }
+  | { kind: "choice"; key: keyof SettingsData; label: string; desc: string; value: string; options: { value: string; label: string }[] }
+  | { kind: "pick"; key: keyof SettingsData; label: string; desc: string; value: string; checked: boolean }
   | { kind: "toggle"; key: keyof SettingsData; label: string; desc: string; value: boolean; enabled: boolean }
   | { kind: "number"; key: keyof SettingsData; label: string; desc: string; value: number; min: number; max: number; step: number; unit: string }
   | { kind: "text"; id: FormField; label: string; desc: string; value: string; secret: boolean }
   | { kind: "action"; id: Act; label: string; desc: string; enabled: boolean };
 
+/** The rows of the settings page in the language of the screens. */
 export function settingRows(s: State): SettingRow[] {
+  return settingRowsEn(s).map((r) => ({ ...r, label: t(r.label), desc: t(r.desc) }));
+}
+
+function settingRowsEn(s: State): SettingRow[] {
   const v = s.settings ?? defaultSettings;
   const d = s.display ?? defaultDisplay;
   const a = d.audio;
@@ -221,6 +231,22 @@ export function settingRows(s: State): SettingRow[] {
     kind: "number", key, label, desc: "Move left or right until the sound and the picture agree: a minus shows the picture earlier.", value: v[key] as number, min: -1000, max: 1000, step: 50, unit: "ms",
   });
   if (s.settingsPage === "about") return [];
+  if (s.settingsPage === "region") {
+    const zone = v.timezone || t("Same as the box ({zone})", { zone: s.locale?.systemTimezone ?? "UTC" });
+    return [
+      { kind: "choice", key: "language", label: "Language", desc: "The language of the screens.", value: v.language, options: languages.map((l) => ({ value: l, label: languageNames[l] })) },
+      { kind: "link", id: "timezone", label: "Time zone", desc: "The zone the clock and the end time are shown in.", value: zone },
+      { kind: "choice", key: "timeFormat", label: "Time format", desc: `${formatTime(new Date())}`, value: v.timeFormat, options: [{ value: "12h", label: t("12 hours") }, { value: "24h", label: t("24 hours") }] },
+      { kind: "choice", key: "dateFormat", label: "Date format", desc: formatDate("2026-12-09"), value: v.dateFormat, options: dateFormats.map((f) => ({ value: f, label: t(dateFormatNames[f]) })) },
+    ];
+  }
+  if (s.settingsPage === "timezone") {
+    const system = s.locale?.systemTimezone ?? "UTC";
+    return [
+      { kind: "pick", key: "timezone", label: t("Same as the box ({zone})", { zone: system }), desc: "Follows the time zone set on the box.", value: "", checked: v.timezone === "" },
+      ...(s.locale?.timezones ?? []).map((z): SettingRow => ({ kind: "pick", key: "timezone", label: z, desc: "", value: z, checked: v.timezone === z })),
+    ];
+  }
   if (s.settingsPage === "video") {
     return [
       toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
@@ -266,20 +292,21 @@ export function settingRows(s: State): SettingRow[] {
       { kind: "action", id: "login", label: "Sign in", desc: "Creates an access token and keeps it in the settings file.", enabled: Boolean(address && f.user && f.password) },
       { kind: "text", id: "token", label: "Access token", desc: "Or paste a token made under Dashboard > API Keys; the user name above says which user it acts as.", value: f.token, secret: true },
       { kind: "action", id: "token", label: "Sign in with the token", desc: "Checks the token and keeps it in the settings file.", enabled: Boolean(address && f.token) },
-      { kind: "action", id: "logout", label: "Sign out", desc: signedIn ? `Signed in as ${s.account?.user ?? "?"}. Forgets the token.` : "Not signed in.", enabled: signedIn },
+      { kind: "action", id: "logout", label: "Sign out", desc: signedIn ? `${t("Signed in as {user}.", { user: s.account?.user ?? "?" })} ${t("Forgets the token.")}` : "Not signed in.", enabled: signedIn },
     ];
   }
   return [
     { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+ and how profile 7 files play." },
     { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
-    { kind: "link", id: "playback", label: "Playback", desc: `A title counts as watched with ${(v.watchedThresholdPct)}% or less left.` },
+    { kind: "link", id: "playback", label: "Playback", desc: t("A title counts as watched with {n}% or less left.", { n: v.watchedThresholdPct }) },
+    { kind: "link", id: "region", label: "Region", desc: "Language, time zone, time and date formats." },
     { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
-    { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? `Signed in as ${s.account.user ?? "?"}.` : "Sign in to play your library." },
+    { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? t("Signed in as {user}.", { user: s.account.user ?? "?" }) : "Sign in to play your library." },
     { kind: "link", id: "about", label: "About", desc: "Lumon TV, its version and your library." },
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", playback: "Playback", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", playback: "Playback", region: "Region", timezone: "Time zone", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -303,13 +330,21 @@ export function capabilityLine(s: State): string {
 
 function settingsKey(s: State, k: string): State {
   if (k === "Escape" || k === "Backspace") {
-    return s.settingsPage === "menu" ? { ...s, dialog: null, zone: "tabs" } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
+    return s.settingsPage === "menu" ? { ...s, dialog: null, zone: "tabs" } : s.settingsPage === "timezone" ? { ...s, settingsPage: "region", setRow: 1 } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
   }
   const list = settingRows(s);
   if (k === "ArrowUp") return { ...s, setRow: clamp(s.setRow - 1, 0, list.length - 1) };
   if (k === "ArrowDown") return { ...s, setRow: clamp(s.setRow + 1, 0, list.length - 1) };
   if (k === "ArrowLeft" || k === "ArrowRight") {
     const row = list[s.setRow];
+    // the long list of zones: left and right jump ten
+    if (row?.kind === "pick") return { ...s, setRow: clamp(s.setRow + (k === "ArrowRight" ? 10 : -10), 0, list.length - 1) };
+    if (row?.kind === "choice") {
+      const at = row.options.findIndex((o) => o.value === row.value);
+      const next = row.options[clamp(at + (k === "ArrowRight" ? 1 : -1), 0, row.options.length - 1)];
+      const patch = { [row.key]: next.value } as Partial<SettingsData>;
+      return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
+    }
     if (row?.kind === "number") {
       const value = clamp(row.value + (k === "ArrowRight" ? row.step : -row.step), row.min, row.max);
       const patch = { [row.key]: value } as Partial<SettingsData>;
@@ -321,6 +356,16 @@ function settingsKey(s: State, k: string): State {
     const row = list[s.setRow];
     if (!row) return s;
     if (row.kind === "link") return { ...s, settingsPage: row.id, setRow: 0, notice: "" };
+    if (row.kind === "choice") {
+      // Enter goes to the next choice and round again
+      const at = row.options.findIndex((o) => o.value === row.value);
+      const patch = { [row.key]: row.options[(at + 1) % row.options.length].value } as Partial<SettingsData>;
+      return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
+    }
+    if (row.kind === "pick") {
+      const patch = { [row.key]: row.value } as Partial<SettingsData>;
+      return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch, settingsPage: "region", setRow: 1 };
+    }
     if (row.kind === "toggle") {
       if (!row.enabled) return s;
       const patch = { [row.key]: !row.value } as Partial<SettingsData>;
@@ -335,7 +380,7 @@ function settingsKey(s: State, k: string): State {
 /** What the episode row shows: the episodes of the server, the bundled ones without a server. */
 export type EpisodeCard = { key: string; id: string; title: string; subtitle: string; progress?: number; played?: boolean; resumeMs?: number };
 
-const premiereText = (iso: string | undefined) => (iso ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}` : "");
+const premiereText = formatDate;
 
 export function episodeCards(s: State): EpisodeCard[] {
   const live = s.detail?.episodes ?? [];
@@ -580,7 +625,7 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 
 /* ---------------------------------------------------------------- pages */
 
-const clockText = () => new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+const clockText = () => formatTime(new Date());
 
 /** The information about the playback as lines of text in a window with a scroll bar; down scrolls it smoothly. */
 function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?: string }[]; top: number }) {
@@ -615,7 +660,7 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
 function AboutPage({ s }: { s: State }) {
   const facts: [string, string][] = [
     ["Version", s.about?.version ?? "…"],
-    ["Library", s.about ? `${s.about.items} titles` : "…"],
+    ["Library", s.about ? t("{n} titles", { n: s.about.items }) : "…"],
     ["Jellyfin", s.account?.signedIn ? `${s.account.user ?? "?"} on ${s.account.url ?? "?"}` : "Not signed in"],
     ["Player", "Hardware decoding on the Amlogic SoC, passthrough of Dolby and DTS sound"],
   ];
@@ -623,7 +668,7 @@ function AboutPage({ s }: { s: State }) {
     <div className="about">
       <img className="about-logo" src={`${import.meta.env.BASE_URL}lumon-tv.svg`} alt="Lumon TV" />
       {facts.map(([k, v]) => (
-        <div className="about-line" key={k}><span className="k">{k}</span><span className="v">{v}</span></div>
+        <div className="about-line" key={k}><span className="k">{t(k)}</span><span className="v">{t(v)}</span></div>
       ))}
     </div>
   );
@@ -660,7 +705,7 @@ function SettingsDialog({ s }: { s: State }) {
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       <div className="dialog settings">
-        <div className="stitle">Settings{title && <span className="sub"> › {title}</span>}</div>
+        <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
           <div className="slist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)` }}>
@@ -673,7 +718,10 @@ function SettingsDialog({ s }: { s: State }) {
                   {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
                   {r.kind === "number" && <div className="svalue">‹ {r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
                   {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
+                  {r.kind === "link" && r.value && <div className="svalue linkvalue">{r.value}</div>}
                   {r.kind === "link" && <div className="schev">›</div>}
+                  {r.kind === "choice" && <div className="svalue">‹ {r.options.find((o) => o.value === r.value)?.label ?? r.value} ›</div>}
+                  {r.kind === "pick" && r.checked && <div className="svalue">✓</div>}
                 </div>
               );
             })}
@@ -715,17 +763,17 @@ function PowerDialog({ s }: { s: State }) {
   const list = powerRows(s);
   const cancel = list.length;
   const busy = s.powerChosen ? powerChoices.find((c) => c.id === s.powerChosen) : undefined;
-  const messages: Record<string, string> = { poweroff: "Shutting down…", reboot: "Restarting…", kodi: "Starting Kodi…" };
+  const messages: Record<string, string> = { poweroff: t("Shutting down…"), reboot: t("Restarting…"), kodi: t("Starting Kodi…") };
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       <div className="dialog power">
-        <div className="stitle">Power</div>
+        <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
         ) : (
           <div className="plist">
-            {[...list.map((c) => ({ id: c.id as string, label: c.label, desc: c.desc })), { id: "cancel", label: "Cancel", desc: "Close this dialog." }].map((c, i) => (
+            {[...list.map((c) => ({ id: c.id as string, label: c.label, desc: c.desc })), { id: "cancel", label: "Cancel", desc: "Close this dialog." }].map((c) => ({ ...c, label: t(c.label), desc: t(c.desc) })).map((c, i) => (
               <div key={c.id} className={cx("srow", s.powerRow === i && "f")} style={{ top: i * 104 }}>
                 <div className="slabel">{c.label}</div>
                 <div className="sdesc">{c.desc}</div>
@@ -733,7 +781,7 @@ function PowerDialog({ s }: { s: State }) {
             ))}
           </div>
         )}
-        <div className="sinfo">{busy ? "" : list.length ? "" : "The server offers no power actions."}</div>
+        <div className="sinfo">{busy ? "" : list.length ? "" : t("The server offers no power actions.")}</div>
       </div>
     </div>
   );
@@ -749,7 +797,7 @@ function Home({ s }: { s: State }) {
       {focusItem && <Backdrop id={artOwner(focusItem)} />}
       <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
       <div className="tabs">
-        {tabs.map((t, i) => <div key={t} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
+        {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t(name)}</div>)}
       </div>
       <div className={cx("power-btn", s.zone === "tabs" && s.tab === powerTab && "focus")} aria-label="Power">
         <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
@@ -765,14 +813,14 @@ function Home({ s }: { s: State }) {
           </div>
         </div>
       ) : (
-        <div className="empty-tab">{s.tabLoad ? "Loading…" : s.tabNote || "Nothing here yet."}</div>
+        <div className="empty-tab">{s.tabLoad ? t("Loading…") : t(s.tabNote || "Nothing here yet.")}</div>
       )}
       <div className="rows" style={{ transform: `translate3d(0, ${-s.row * rowPitch}px, 0)` }}>
         {rows.map((r, ri) => {
           const pitch = r.style === "poster" ? 240 : 414;
           return (
             <div className={cx("row", s.zone === "rows" && ri < s.row && "gone")} key={`${r.id}-${r.title}`} style={{ top: 600 + ri * rowPitch }}>
-              <div className="row-title">{r.title}</div>
+              <div className="row-title">{t(r.title)}</div>
               <div className="track" style={{ transform: `translate3d(${-s.cols[ri] * pitch}px, 0, 0)` }}>
                 {r.items.map((it, i) => (
                   <Card key={it.id} item={it} style={r.style} left={i * pitch} focus={s.zone === "rows" && s.row === ri && s.cols[ri] === i} />
@@ -796,7 +844,7 @@ function Detail({ s }: { s: State }) {
   const started = (first?.progress ?? 0) > 0;
   const firstEpisode = s.detail?.episodes[resumeEpisode(s)];
   const resuming = !isSeries && (item.resumeMs ?? 0) >= 10000;
-  const label = isSeries ? `${started ? "Resume" : "Play"} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : resuming ? `Resume ${fmtClock(item.resumeMs ?? 0)}` : "Play";
+  const label = isSeries ? `${t(started ? "Resume" : "Play")} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : resuming ? `${t("Resume")} ${fmtClock(item.resumeMs ?? 0)}` : t("Play");
   return (
     <div className="page detail">
       <Backdrop id={item.id} />
@@ -805,7 +853,7 @@ function Detail({ s }: { s: State }) {
       <div className="page-in" key={item.id}>
         <Logo item={item} cls="logo" />
         <div className="meta">
-          <span>{isSeries ? `${cards.length} episodes  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
+          <span>{isSeries ? `${t("{n} episodes", { n: cards.length })}  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
           {item.officialRating && <span className="badge">{item.officialRating}</span>}
         </div>
         <div className="meta marks">
@@ -816,7 +864,7 @@ function Detail({ s }: { s: State }) {
         <div className="plot">{item.plot}</div>
         <div className="pills" style={{ left: 110, top: 516 }}>
           <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 0 && "f")}><span className="tri" />{label}</div>
-          {restartTarget(s) && <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 1 && "f")}><span className="tri" />Play from the beginning</div>}
+          {restartTarget(s) && <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 1 && "f")}><span className="tri" />{t("Play from the beginning")}</div>}
         </div>
         {isSeries && (
           <>
@@ -849,7 +897,7 @@ function Player({ s }: { s: State }) {
   const live = s.live;
   const total = live?.durationMs ? live.durationMs / 1000 : 3720;
   const stateLabel = live
-    ? { idle: "", loading: "Loading…", playing: "Playing", paused: "Paused", ended: "Ended", error: live.message ?? "Error" }[live.state]
+    ? t({ idle: "", loading: "Loading…", playing: "Playing", paused: "Paused", ended: "Ended", error: live.message ?? "Error" }[live.state])
     : s.playing ? "Playing" : "Paused";
   const endsAt = new Date(Date.now() + (1 - s.pos) * total * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
   const iconOf: Record<string, string> = { stop: "stop", chapters: "chapters", back10: "back10", play: s.playing ? "pause" : "play", fwd30: "fwd30", subtitles: "subtitles", audio: "audio", settings: "settings", moon: "moon", info: "info" };
@@ -887,7 +935,7 @@ function Player({ s }: { s: State }) {
           <Logo item={item} cls="title-logo" />
           <div className="subtitle">{item.kind === "series" ? (episodeCards(s)[s.ep]?.title.replace(/^\d+\.\s+/, "") ?? "") : metaLine(item)}</div>
           <div className="clock">{clockText()}</div>
-          <div className="endtime">Ends at {endsAt}</div>
+          <div className="endtime">{t("Ends at")} {endsAt}</div>
         </div>
         <div className="bottom">
           {transport.map((b, i) => {
@@ -950,6 +998,20 @@ export function App() {
   const delayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(s);
   stateRef.current = s;
+
+  // the screens are drawn in the language, zone and formats of the settings (the zone of the box until they are chosen)
+  const chosen = s.settings ?? defaultSettings;
+  setLocale({ language: chosen.language, timezone: chosen.timezone || s.locale?.systemTimezone || "", timeFormat: chosen.timeFormat, dateFormat: chosen.dateFormat });
+
+  // the settings and the zones are read when the page opens, so that the first screen is already in the right language
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([settingsApi.get(), settingsApi.locale()]).then(([settings, locale]) => {
+      if (cancelled) return;
+      dispatch({ type: "set", patch: { locale, ...(settings && !stateRef.current.settings ? { settings } : {}) } });
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const fit = () => setScale(Math.min(innerWidth / 1920, innerHeight / 1080));
@@ -1037,7 +1099,7 @@ export function App() {
       dispatch({ type: "set", patch: {
         rows: loaded, row: 0, cols: loaded.map(() => 0), tabLoad: null,
         zone: loaded.length && stillOnTabs ? "rows" : stateRef.current.zone,
-        tabNote: loaded.length ? "" : tab === "search" ? `No titles match “${q}”.` : tab === "favourites" ? "No favourites yet." : "Nothing here yet.",
+        tabNote: loaded.length ? "" : tab === "search" ? t("No titles match “{q}”.", { q }) : tab === "favourites" ? "No favourites yet." : "Nothing here yet.",
       } });
     });
     return () => { cancelled = true; };

@@ -1,5 +1,6 @@
 /** The text entry as drawn: a field and one row of characters that scrolls under a fixed focus point. The logic is in keyboard-logic.ts. */
 import { focusedItem, itemsOf, setNames, ACTIONS, type KbState } from "./keyboard-logic";
+import { t } from "./locale";
 
 export { keyboardKey, newKeyboard, type KbState } from "./keyboard-logic";
 
@@ -26,7 +27,7 @@ export function Keyboard({ kb }: { kb: KbState }) {
       <div className="entry-sets">
         {setNames.map((name, i) => <span key={name} className={i === kb.set ? "on" : ""}>{name}</span>)}
       </div>
-      <div className="entry-hint">{focusedItem(kb) === "Done" ? "Select to confirm" : "◀ ▶ choose    ▲ ▼ letters, capitals, digits, symbols    Select adds    Back deletes"}</div>
+      <div className="entry-hint">{focusedItem(kb) === "Done" ? t("Select to confirm") : "◀ ▶ choose    ▲ ▼ letters, capitals, digits, symbols    Select adds    Back deletes"}</div>
     </div>
   );
 }

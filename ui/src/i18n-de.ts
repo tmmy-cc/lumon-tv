@@ -1,0 +1,72 @@
+/** The German texts, by their English wording. A text that is missing here is shown in English. */
+export const de: Record<string, string> = {
+  // tabs and rows
+  "Home": "Start", "Movies": "Filme", "TV shows": "Serien", "TV Shows": "Serien", "Favourites": "Favoriten", "Search": "Suche", "Settings": "Einstellungen",
+  "Continue Watching": "Weiterschauen", "Recently Added Movies": "Zuletzt hinzugefügte Filme", "Recently Added TV Shows": "Zuletzt hinzugefügte Serien",
+  "Favourite Movies": "Lieblingsfilme", "Favourite TV Shows": "Lieblingsserien", "Other": "Sonstige",
+  "Loading…": "Lädt…", "Nothing here yet.": "Hier ist noch nichts.", "No favourites yet.": "Noch keine Favoriten.",
+  // details and player
+  "Play": "Abspielen", "Resume": "Fortsetzen", "Play from the beginning": "Von vorn abspielen", "Playing": "Läuft", "Paused": "Pausiert", "Ended": "Beendet", "Error": "Fehler",
+  "Ends at": "Endet um", "episodes": "Folgen",
+  // item menu
+  "Mark as watched": "Als gesehen markieren", "Mark as not seen": "Als nicht gesehen markieren", "Cancel": "Abbrechen", "Close this menu.": "Dieses Menü schließen.",
+  "Forgets where you stopped.": "Vergisst, wo du aufgehört hast.", "Shows the title as unwatched again.": "Zeigt den Titel wieder als ungesehen.",
+  "Shows the title as watched and drops its resume point.": "Zeigt den Titel als gesehen und löscht die Fortsetzungsposition.",
+  // power
+  "Power": "Ein/Aus", "Power off": "Ausschalten", "Restart": "Neu starten", "Exit to Kodi": "Zu Kodi wechseln", "Switch the box off.": "Die Box ausschalten.", "Restart the box.": "Die Box neu starten.",
+  "Leave Lumon TV and start Kodi.": "Lumon TV verlassen und Kodi starten.", "Close this dialog.": "Diesen Dialog schließen.", "Shutting down…": "Fährt herunter…", "Restarting…": "Startet neu…", "Starting Kodi…": "Kodi startet…",
+  "The server offers no power actions.": "Der Server bietet keine Energie-Aktionen an.",
+  // player menus
+  "Audio": "Ton", "Subtitles": "Untertitel", "Chapters": "Kapitel", "Information": "Informationen", "Sleep timer": "Einschlaf-Timer", "Player settings": "Player-Einstellungen",
+  "Off": "Aus", "Default": "Standard", "Forced": "Erzwungen", "SDH": "SDH", "Unknown": "Unbekannt", "Audio delay": "Tonverzögerung", "Subtitle size": "Untertitelgröße",
+  "Picture subtitles are not supported yet": "Bilduntertitel werden noch nicht unterstützt", "The audio format has no delay setting": "Für dieses Tonformat gibt es keine Verzögerung",
+  "This file has no chapters.": "Diese Datei hat keine Kapitel.", "Nothing to show.": "Nichts anzuzeigen.", "minutes": "Minuten",
+  "Resolution": "Auflösung", "Colour space": "Farbraum", "HDR format": "HDR-Format", "HDMI signal": "HDMI-Signal", "Length": "Länge", "Mastering display": "Mastering-Display",
+  "Light levels": "Lichtwerte", "Display mode": "Anzeigemodus", "Audio tracks": "Tonspuren", "Subtitle tracks": "Untertitelspuren",
+  "Small": "Klein", "Medium": "Mittel", "Large": "Groß",
+  // languages
+  "English": "Englisch", "German": "Deutsch", "French": "Französisch", "Spanish": "Spanisch", "Italian": "Italienisch", "Japanese": "Japanisch", "Korean": "Koreanisch", "Chinese": "Chinesisch",
+  "Portuguese": "Portugiesisch", "Russian": "Russisch", "Dutch": "Niederländisch", "Swedish": "Schwedisch", "Danish": "Dänisch", "Norwegian": "Norwegisch", "Finnish": "Finnisch", "Polish": "Polnisch", "Turkish": "Türkisch",
+  // settings
+  "Video": "Video", "Playback": "Wiedergabe", "Ratings": "Bewertungen", "Jellyfin": "Jellyfin", "About": "Info", "Region": "Region",
+  "Dolby Vision, HDR10+ and how profile 7 files play.": "Dolby Vision, HDR10+ und wie Profil-7-Dateien abgespielt werden.",
+  "Passthrough of Dolby and DTS formats, downmix and night mode.": "Durchleitung von Dolby- und DTS-Formaten, Downmix und Nachtmodus.",
+  "IMDb, Rotten Tomatoes and Metacritic scores of your titles.": "IMDb-, Rotten-Tomatoes- und Metacritic-Wertungen deiner Titel.",
+  "Sign in to play your library.": "Melde dich an, um deine Bibliothek abzuspielen.",
+  "Lumon TV, its version and your library.": "Lumon TV, die Version und deine Bibliothek.",
+  "Language, time zone, time and date formats.": "Sprache, Zeitzone, Zeit- und Datumsformat.",
+  "Convert profile 7 to 8.1": "Profil 7 in 8.1 umwandeln", "HDR10+": "HDR10+", "Dolby Vision": "Dolby Vision",
+  "Output Dolby Vision when the file has it. Off plays the HDR10 layer.": "Dolby Vision ausgeben, wenn die Datei es hat. Aus spielt die HDR10-Ebene.",
+  "The display does not support Dolby Vision.": "Das Display unterstützt kein Dolby Vision.", "Output HDR10+ dynamic metadata.": "HDR10+-Metadaten ausgeben.", "The display does not support HDR10+.": "Das Display unterstützt kein HDR10+.",
+  "Dolby TrueHD / Atmos": "Dolby TrueHD / Atmos", "Dolby Digital Plus": "Dolby Digital Plus", "Dolby Digital": "Dolby Digital", "DTS-HD / DTS:X": "DTS-HD / DTS:X", "DTS": "DTS",
+  "Dolby Digital delay": "Dolby-Digital-Verzögerung", "Dolby Digital Plus delay": "Dolby-Digital-Plus-Verzögerung", "DTS delay": "DTS-Verzögerung", "Dolby TrueHD delay": "Dolby-TrueHD-Verzögerung",
+  "Move left or right until the sound and the picture agree: a minus shows the picture earlier.": "Mit links und rechts verschieben, bis Ton und Bild übereinstimmen: ein Minus zeigt das Bild früher.",
+  "Downmix to stereo": "Downmix auf Stereo", "Mix decoded multichannel audio down to two channels.": "Dekodierten Mehrkanalton auf zwei Kanäle mischen.",
+  "Night mode": "Nachtmodus", "Compress the dynamic range of decoded audio, for quiet listening.": "Den Dynamikumfang dekodierten Tons für leises Hören verringern.",
+  "Watched when this much is left": "Gesehen, wenn so viel übrig ist",
+  "A movie or an episode that stops with this share of its length or less left is marked as watched. 0 marks it only at the very end.": "Ein Film oder eine Folge, die mit diesem Anteil der Länge oder weniger Rest endet, gilt als gesehen. 0 markiert erst ganz am Ende.",
+  "OMDb key": "OMDb-Schlüssel", "A free key from omdbapi.com adds the IMDb, Rotten Tomatoes and Metacritic scores.": "Ein kostenloser Schlüssel von omdbapi.com ergänzt die Wertungen von IMDb, Rotten Tomatoes und Metacritic.",
+  "Save key": "Schlüssel speichern", "Forget key": "Schlüssel vergessen", "Checks the key and starts fetching the scores of your library.": "Prüft den Schlüssel und lädt die Wertungen deiner Bibliothek.",
+  "Stops fetching scores. The ones fetched stay.": "Beendet das Laden der Wertungen. Bereits geladene bleiben.", "No key saved.": "Kein Schlüssel gespeichert.",
+  "Without a key the server's own scores are shown.": "Ohne Schlüssel werden die Wertungen des Servers gezeigt.", "Key saved. The scores are being fetched.": "Schlüssel gespeichert. Die Wertungen werden geladen.", "Key forgotten.": "Schlüssel vergessen.",
+  "Server address": "Serveradresse", "User name": "Benutzername", "Password": "Passwort", "Access token": "Zugriffstoken", "Sign in": "Anmelden", "Sign in with the token": "Mit dem Token anmelden", "Sign out": "Abmelden",
+  "For example https://jellyfin.example.com or 192.168.1.5:8096": "Zum Beispiel https://jellyfin.example.com oder 192.168.1.5:8096", "The Jellyfin user to sign in as.": "Der Jellyfin-Benutzer, als der du dich anmeldest.",
+  "Sent to the server once to create an access token; it is not kept.": "Wird einmal an den Server gesendet, um einen Zugriffstoken zu erstellen; es wird nicht gespeichert.",
+  "Creates an access token and keeps it in the settings file.": "Erstellt einen Zugriffstoken und speichert ihn in der Einstellungsdatei.", "Checks the token and keeps it in the settings file.": "Prüft den Token und speichert ihn in der Einstellungsdatei.",
+  "Not signed in": "Nicht angemeldet", "Not signed in.": "Nicht angemeldet.", "Signed out.": "Abgemeldet.", "Signing in…": "Anmeldung läuft…",
+  "Version": "Version", "Library": "Bibliothek", "Player": "Player", "Hardware decoding on the Amlogic SoC, passthrough of Dolby and DTS sound": "Hardware-Dekodierung auf dem Amlogic-SoC, Durchleitung von Dolby- und DTS-Ton",
+  "{n} titles": "{n} Titel",
+  // region
+  "Language": "Sprache", "Time zone": "Zeitzone", "Time format": "Zeitformat", "Date format": "Datumsformat", "12 hours": "12 Stunden", "24 hours": "24 Stunden",
+  "The language of the screens.": "Die Sprache der Bildschirme.", "The zone the clock and the end time are shown in.": "Die Zone, in der Uhr und Endzeit angezeigt werden.",
+  "Same as the box ({zone})": "Wie die Box ({zone})", "Follows the time zone set on the box.": "Folgt der Zeitzone der Box.",
+  "Month/Day/Year": "Monat/Tag/Jahr", "Day.Month.Year": "Tag.Monat.Jahr", "Year-Month-Day": "Jahr-Monat-Tag",
+  "Left and right choose.": "Links und rechts wählen.", "Enter opens the list.": "Enter öffnet die Liste.", "Left and right jump ten zones.": "Links und rechts springen zehn Zonen.",
+  "of": "von", "for": "für", "left and right change it": "links und rechts ändern",
+  // keyboard
+  "Done": "Fertig", "Select to confirm": "Auswählen zum Bestätigen",
+  // sentences with parts
+  "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
+  "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
+  "{n} episodes": "{n} Folgen",
+};

@@ -1,3 +1,4 @@
+import { formatRuntime, type DateFormat, type Language, type TimeFormat } from "./locale";
 import raw from "../fixtures/library.json";
 
 export type Ratings = { imdb?: number; rottenTomatoes?: number; metacritic?: number };
@@ -181,8 +182,7 @@ export const fmtClock = (ms: number) => {
   return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`;
 };
 
-export const fmtRuntime = (min: number | null) =>
-  min == null ? "" : min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`;
+export const fmtRuntime = formatRuntime;
 
 export const metaLine = (item: Item) =>
   [item.year, item.genres.slice(0, 2).join(" / "), fmtRuntime(item.runtimeMin)].filter(Boolean).join("  ·  ");
@@ -272,7 +272,15 @@ export type SettingsData = {
   subtitleSize: "small" | "medium" | "large";
   /** An item with this percentage of its runtime or less left counts as watched. */
   watchedThresholdPct: number;
+  /** The zone times are shown in (empty: the box's own), the language, and the formats of times and dates. */
+  timezone: string;
+  language: Language;
+  timeFormat: TimeFormat;
+  dateFormat: DateFormat;
 };
+
+/** What the page needs besides the settings: the zone in effect, the box's own zone and the zones to choose from. */
+export type LocaleInfo = { timezone: string; systemTimezone: string; timezones: string[] };
 export type AudioCaps = { pcmChannels: number; ac3: boolean; eac3: boolean; dts: boolean; dtsHd: boolean; truehd: boolean };
 export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean; audio: AudioCaps };
 export type AccountData = { signedIn: boolean; url: string | null; user: string | null };
@@ -281,7 +289,7 @@ export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
   delayAc3Ms: 250, delayEac3Ms: 250, delayDtsMs: -50, delayTruehdMs: 100,
-  downmixStereo: false, nightMode: false, subtitleSize: "medium", watchedThresholdPct: 10,
+  downmixStereo: false, nightMode: false, subtitleSize: "medium", watchedThresholdPct: 10, timezone: "", language: "en", timeFormat: "12h", dateFormat: "mdy",
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
 export const defaultDisplay: DisplayData = {
@@ -318,6 +326,7 @@ const postJson = async <T,>(path: string, body?: unknown): Promise<Outcome<T>> =
 export const settingsApi = {
   get: () => getJson<SettingsData>("api/settings"),
   display: () => getJson<DisplayData>("api/display"),
+  locale: () => getJson<LocaleInfo>("api/locale"),
   set: async (patch: Partial<SettingsData>): Promise<SettingsData | null> => {
     const result = await postJson<SettingsData>("api/settings", patch);
     return result.ok ? result.data : null;
