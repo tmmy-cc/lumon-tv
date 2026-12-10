@@ -76,6 +76,8 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
     let client = app.client.read().unwrap().clone();
     let (item, episodes) = tokio::task::spawn_blocking(move || -> Result<(Item, Vec<Item>), StatusCode> {
         let item = match (known, &client) {
+            // a movie or an episode is read again: what was watched changes outside of this program too
+            (Some(item), Some(client)) if item.kind != "series" => client.item(&id).unwrap_or(item),
             (Some(item), _) => item,
             (None, Some(client)) => client.item(&id).map_err(|_| StatusCode::NOT_FOUND)?,
             (None, None) => return Err(StatusCode::NOT_FOUND),
@@ -420,7 +422,7 @@ mod tests {
     async fn the_details_carry_the_scores_of_the_cache_and_the_episodes_of_a_series() {
         let episodes = br#"{"Items":[{"Id":"E2","Type":"Episode","Name":"Two","ParentIndexNumber":1,"IndexNumber":2},
             {"Id":"E1","Type":"Episode","Name":"One","ParentIndexNumber":1,"IndexNumber":1}],"TotalRecordCount":2}"#;
-        let (url, _) = serve(1, vec![("/Shows/s1/Episodes", "200 OK", "application/json", episodes.to_vec())]);
+        let (url, _) = serve(2, vec![("/Shows/s1/Episodes", "200 OK", "application/json", episodes.to_vec())]);
         let mut series = movie("s1", Some("tt0903747"), "t1");
         series.kind = "series".into();
         let mut state = fixture_app(None);

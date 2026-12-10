@@ -24,6 +24,7 @@ mod catalog;
 mod display;
 mod input;
 mod player;
+mod progress;
 mod power;
 mod rows;
 mod settings;
@@ -78,6 +79,8 @@ pub struct App {
     pub default_mode: String,
     /// The item played last, for the page shown after the mode is restored.
     pub last_played: Arc<Mutex<String>>,
+    /// The item whose playback is being recorded (see `progress`); empty when nothing plays.
+    pub playing: Arc<Mutex<Option<String>>>,
     /// The Dolby Vision state the display owner was last asked for: empty, "rpu" or "layered".
     pub dv_state: Arc<Mutex<String>>,
     /// The user's settings and the file they are kept in (LUMEN_SETTINGS).
@@ -119,6 +122,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/subtitle", post(player::subtitle))
         .route("/api/sleep", post(player::sleep))
         .route("/api/stop", post(player::stop))
+        .route("/api/watched", post(progress::watched))
         .route("/api/player", get(player::status))
         .route("/api/note", post(player::note))
         .route("/api/settings", get(settings::get).post(settings::post))
@@ -338,6 +342,7 @@ async fn main() {
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
+        playing: Arc::new(Mutex::new(None)),
         dv_state: Arc::new(Mutex::new(String::new())),
         settings: Arc::new(RwLock::new(stored.settings.clone())),
         settings_path: env("LUMEN_SETTINGS").map(PathBuf::from),
@@ -345,6 +350,7 @@ async fn main() {
         input: tokio::sync::broadcast::channel(64).0,
     };
     catalog::start_ratings_loop(app.clone());
+    progress::start_loop(app.clone());
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()), env("LUMEN_KEYBOARDS").as_deref() != Some("0"));
     // the API has no sign-in: it listens on the loopback address unless the operator says otherwise
     let loopback = bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(false);
@@ -389,6 +395,7 @@ pub(crate) mod tests {
             mode_request: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
+            playing: Arc::new(Mutex::new(None)),
             dv_state: Arc::new(Mutex::new(String::new())),
             settings: Arc::new(RwLock::new(settings::Settings::default())),
             settings_path: None,

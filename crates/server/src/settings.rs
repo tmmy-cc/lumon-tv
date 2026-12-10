@@ -29,6 +29,8 @@ pub struct Settings {
     pub delay_truehd_ms: i32,
     /// How big subtitles are shown: `small`, `medium` or `large`.
     pub subtitle_size: String,
+    /// An item with this percentage of its runtime or less left counts as watched when playback stops.
+    pub watched_threshold_pct: u32,
     /// Mix multichannel audio that is decoded to stereo.
     pub downmix_stereo: bool,
     /// Compress the dynamic range of decoded audio, for quiet listening.
@@ -51,6 +53,7 @@ impl Default for Settings {
             delay_dts_ms: -50,
             delay_truehd_ms: 100,
             subtitle_size: "medium".to_string(),
+            watched_threshold_pct: 10,
             downmix_stereo: false,
             night_mode: false,
         }
@@ -183,6 +186,9 @@ pub async fn post(State(app): State<App>, Json(update): Json<Value>) -> Result<J
         let mut merged = old.merged(&update);
         if !["small", "medium", "large"].contains(&merged.subtitle_size.as_str()) {
             merged.subtitle_size = old.subtitle_size.clone();
+        }
+        if merged.watched_threshold_pct > 50 {
+            merged.watched_threshold_pct = old.watched_threshold_pct;
         }
         *settings = merged.clone();
         (old, merged)

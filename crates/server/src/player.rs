@@ -11,6 +11,9 @@ pub struct PlayRequest {
     /// The title the screen is on when it is not the item itself: the series of an episode.
     #[serde(default, rename = "detailId")]
     pub detail_id: Option<String>,
+    /// Start at the beginning although the item has a resume point.
+    #[serde(default, rename = "fromStart")]
+    pub from_start: bool,
 }
 
 /// Which formats go to the receiver as they are (the setting and the receiver agree) and the receiver delays.
@@ -126,13 +129,29 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let (options, hdr10_plus) = {
         let settings = app.settings.read().unwrap();
         let audio = audio_options(&settings);
-        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
+        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81, start_us: 0 }, settings.hdr10_plus)
     };
     let play_id = request.id.clone();
+    let client = if app.force_play_file { None } else { app.client.read().unwrap().clone() };
+    let from_start = request.from_start;
+    let state = app.clone();
     let id = request.detail_id.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| request.id.clone());
     *app.last_played.lock().unwrap() = id.clone();
     // stopping a running session joins its threads, which can take a moment
     let status = tokio::task::spawn_blocking(move || {
+        // where the item that is replaced stood is recorded while its session still runs
+        crate::progress::save_current(&state, true);
+        // the resume point of the new item: 'from the beginning' clears it first, so that the second start after a
+        // mode switch does not take it up again
+        let mut options = options;
+        if let Some(client) = &client {
+            if from_start {
+                let _ = client.set_position(&play_id, None);
+            } else if let Ok(item) = client.item(&play_id) {
+                options.start_us = crate::progress::start_ms(item.resume_ms) * 1000;
+            }
+            *state.playing.lock().unwrap() = Some(play_id.clone());
+        }
         let mut slot = player.lock().unwrap();
         if let Some(mut old) = slot.take() {
             old.stop();
@@ -169,7 +188,10 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
     let (mode_request, default_mode, dv_state) = (app.mode_request.clone(), app.default_mode.clone(), app.dv_state.clone());
     let id = app.last_played.lock().unwrap().clone();
     let hdr10_plus = app.settings.read().unwrap().hdr10_plus;
+    let state = app.clone();
     tokio::task::spawn_blocking(move || {
+        // where playback stopped is recorded while the session still runs
+        crate::progress::save_current(&state, true);
         // the player ends first: closing the decoder switches the video off, which lets the Dolby Vision
         // engine power down before the display owner is asked to leave the mode
         // the lock is not held while the session ends: status polls would wait for it
