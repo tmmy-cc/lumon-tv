@@ -200,7 +200,9 @@ export type PlayerStatus = {
   height?: number;
   fps?: number;
   transfer?: string;
-  hdr10?: { maxCll: number | null; maxFall: number | null } | null;
+  hdr10?: { maxCll: number | null; maxFall: number | null; maxLuminance?: number | null; minLuminance?: number | null } | null;
+  /** The display mode the file asks for, such as `2160p24hz`. */
+  wantedMode?: string | null;
   framesShown?: number;
   hdmiHdr?: string | null;
   /** The audio track that plays, such as `EAC3 5.1`. */

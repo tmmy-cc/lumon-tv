@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Item, PlayerStatus } from "./data.ts";
-import { delayKeyOf, menuRows, menuStep, startIndex, type MenuContext } from "./player-menus.ts";
+import { delayKeyOf, infoStep, INFO_LINES, menuRows, menuStep, startIndex, type MenuContext } from "./player-menus.ts";
 
 const live = (extra: Partial<PlayerStatus> = {}): PlayerStatus => ({
   state: "playing", positionMs: 65_000, durationMs: 7_000_000, width: 3840, height: 2160, fps: 23.976, transfer: "pq", audio: "TRUEHD 7.1", audioTrack: 2,
@@ -80,11 +80,18 @@ test("the sleep timer lists the times, shows the one that runs and Off cancels",
 test("the information menu names the resolution, the colour space with its bit depth, the HDR format, the sound and the subtitles", () => {
   const withMedia: Item = { ...item(), media: { video: { codec: "HEVC", width: 3840, height: 2160, range: "Dolby Vision", dvProfile: 7 }, audio: [], subtitles: [] } };
   const rows = menuRows("info", ctx(live({ dolbyVision: "layered", bitDepth: 10, chroma: "4:2:0", primaries: "Bt2020", hdmiHdr: "DolbyVision-Std" }), { item: withMedia }));
-  assert.deepEqual(rows.map((r) => r.label), ["Resolution", "Colour space", "HDR format", "Audio", "Subtitles", "HDMI signal", "Length"]);
+  const labels = rows.map((r) => r.label);
+  assert.deepEqual([labels.slice(0, 5), labels.at(-1)], [["Resolution", "Colour space", "HDR format", "Audio", "Subtitles"], "Length"]);
+  assert.ok(labels.includes("HDMI signal") && labels.includes("Audio tracks") && labels.includes("Subtitle tracks"));
+  const detail = (label: string) => rows.find((r) => r.label === label)?.detail;
   assert.equal(rows[0].detail, "3840×2160 · 23.976 fps · HEVC");
   assert.equal(rows[1].detail, "BT.2020 · 10-bit · 4:2:0");
   assert.equal(rows[2].detail, "Dolby Vision · profile 7, both layers");
-  assert.deepEqual([rows[3].detail, rows[4].detail, rows[5].detail, rows[6].detail], ["TRUEHD 7.1", "Off", "DolbyVision-Std", "1:05 of 1:56:40"]);
+  assert.deepEqual([detail("Audio"), detail("Subtitles"), detail("HDMI signal"), detail("Length")], ["TRUEHD 7.1", "Off", "DolbyVision-Std", "1:05 of 1:56:40"]);
+  const lit = menuRows("info", ctx(live({ hdr10: { maxCll: 1000, maxFall: 400, maxLuminance: 1000, minLuminance: 0.005 }, wantedMode: "2160p24hz" }), { item: withMedia }));
+  assert.equal(lit.find((r) => r.label === "Light levels")?.detail, "MaxCLL 1000 nits · MaxFALL 400 nits");
+  assert.equal(lit.find((r) => r.label === "Mastering display")?.detail, "1000 nits peak · 0.005 nits black");
+  assert.equal(lit.find((r) => r.label === "Display mode")?.detail, "2160p24hz");
   const hdr10 = menuRows("info", ctx(live({ bitDepth: 10, primaries: "Bt2020" }), { item: { ...item(), media: { video: { codec: "HEVC", width: 3840, height: 2160, range: "HDR10+" }, audio: [], subtitles: [] } } }));
   assert.equal(hdr10[2].detail, "HDR10+ · PQ with dynamic metadata");
 });
@@ -108,4 +115,15 @@ test("the delay key follows the format of the track", () => {
   assert.equal(delayKeyOf("AC3 5.1"), "delayAc3Ms");
   assert.equal(delayKeyOf("FLAC 2.0"), null);
   assert.equal(delayKeyOf(null), null);
+});
+
+test("the information window scrolls by lines and stops at its ends", () => {
+  const lines = INFO_LINES + 5;
+  assert.deepEqual(infoStep(lines, 0, "ArrowDown"), { idx: 2, close: false, cmd: null });
+  assert.equal(infoStep(lines, 4, "ArrowDown").idx, 5, "the last line is at the bottom after five lines");
+  assert.equal(infoStep(lines, 5, "ArrowDown").idx, 5);
+  assert.equal(infoStep(lines, 1, "ArrowUp").idx, 0);
+  assert.equal(infoStep(3, 0, "ArrowDown").idx, 0, "a short text does not scroll");
+  assert.equal(infoStep(lines, 3, "Escape").close, true);
+  assert.equal(menuStep("info", [], 0, "ArrowDown").idx, 0);
 });

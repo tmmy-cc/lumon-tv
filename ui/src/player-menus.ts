@@ -46,7 +46,7 @@ export const menuTitle = (kind: MenuKind): string =>
   ({ audio: "Audio", subs: "Subtitles", chapters: "Chapters", info: "Information", sleep: "Sleep timer", settings: "Player settings" })[kind];
 
 const languageName = (code: string | null | undefined) => {
-  const names: Record<string, string> = { eng: "English", ger: "German", deu: "German", fre: "French", fra: "French", spa: "Spanish", ita: "Italian", jpn: "Japanese", kor: "Korean", chi: "Chinese", zho: "Chinese", por: "Portuguese", rus: "Russian", dut: "Dutch", nld: "Dutch", swe: "Swedish", dan: "Danish", nor: "Norwegian", fin: "Finnish", pol: "Polish", tur: "Turkish" };
+  const names: Record<string, string> = { und: "Unknown", eng: "English", ger: "German", deu: "German", fre: "French", fra: "French", spa: "Spanish", ita: "Italian", jpn: "Japanese", kor: "Korean", chi: "Chinese", zho: "Chinese", por: "Portuguese", rus: "Russian", dut: "Dutch", nld: "Dutch", swe: "Swedish", dan: "Danish", nor: "Norwegian", fin: "Finnish", pol: "Polish", tur: "Turkish" };
   return code ? (names[code.toLowerCase()] ?? code.toUpperCase()) : "Unknown";
 };
 
@@ -125,7 +125,16 @@ export function menuRows(kind: MenuKind, c: MenuContext): MenuRow[] {
     rows.push(info("Audio", live?.audio ?? "none"));
     const sub = live?.subtitleTracks?.find((t) => t.id === live.subtitleTrack);
     rows.push(info("Subtitles", sub ? `${languageName(sub.language)}${sub.name ? ` · ${sub.name}` : ""}` : "Off"));
+    const h = live?.hdr10;
+    if (h && (h.maxLuminance || h.maxCll)) {
+      const nits = (v: number | null | undefined) => (v == null ? "" : `${Math.round(v)} nits`);
+      if (h.maxLuminance) rows.push(info("Mastering display", `${nits(h.maxLuminance)} peak · ${(h.minLuminance ?? 0).toFixed(4).replace(/0+$/, "").replace(/\.$/, "")} nits black`));
+      if (h.maxCll || h.maxFall) rows.push(info("Light levels", [h.maxCll ? `MaxCLL ${nits(h.maxCll)}` : "", h.maxFall ? `MaxFALL ${nits(h.maxFall)}` : ""].filter(Boolean).join(" · ")));
+    }
+    if (live?.wantedMode) rows.push(info("Display mode", live.wantedMode));
     if (live?.hdmiHdr) rows.push(info("HDMI signal", live.hdmiHdr));
+    if (live?.audioTracks?.length) rows.push(info("Audio tracks", String(live.audioTracks.length)));
+    if (live?.subtitleTracks) rows.push(info("Subtitle tracks", String(live.subtitleTracks.length)));
     if (live?.durationMs) rows.push(info("Length", `${clock(live.positionMs ?? 0)} of ${clock(live.durationMs)}`));
     return rows;
   }
@@ -159,8 +168,25 @@ export function startIndex(rows: MenuRow[]): number {
 
 export type MenuStep = { idx: number; close: boolean; cmd: PlayerCmd | null };
 
+/** The information window is text, not a list of choices: this many lines show at once and a key press scrolls this many. */
+export const INFO_LINES = 6;
+export const INFO_SCROLL = 2;
+
+/** The first line that shows, at most the one that puts the last line at the bottom. */
+export const infoScrollMax = (lines: number) => Math.max(0, lines - INFO_LINES);
+
+/** One key in the information window: up and down scroll, anything that leaves closes it. */
+export function infoStep(lines: number, top: number, key: string): MenuStep {
+  const max = infoScrollMax(lines);
+  if (key === "Escape" || key === "Backspace" || key === "Enter") return { idx: top, close: true, cmd: null };
+  if (key === "ArrowUp") return { idx: Math.max(0, Math.min(max, top - INFO_SCROLL)), close: false, cmd: null };
+  if (key === "ArrowDown") return { idx: Math.min(max, top + INFO_SCROLL), close: false, cmd: null };
+  return { idx: top, close: false, cmd: null };
+}
+
 /** One key in an open menu: up and down move, Enter chooses (a menu with a choice closes), left and right adjust. */
 export function menuStep(kind: MenuKind, rows: MenuRow[], idx: number, key: string): MenuStep {
+  if (kind === "info") return infoStep(rows.length, idx, key);
   const last = Math.max(0, rows.length - 1);
   const row = rows[idx];
   if (key === "Escape" || key === "Backspace") return { idx, close: true, cmd: null };

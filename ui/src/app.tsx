@@ -8,7 +8,7 @@ import {
 } from "./data";
 import { detailMarks } from "./marks";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
-import { menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
+import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
@@ -567,7 +567,7 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
   const mask = `url(/glass/${icon}.png)`;
   return (
     <div className={cx("gb", focused && "f", on && "on")} style={{ left, top, width: size, height: size }}>
-      <div className="glass" style={{ backgroundImage: `url(/glass/glass_${size}.png)`, backgroundSize: `${size}px ${size}px` }} />
+      <div className="glass" />
       <div className="white" />
       <div className="icon" style={{ left: off, top: off, width: iconSize, height: iconSize, WebkitMaskImage: mask, maskImage: mask }} />
     </div>
@@ -577,6 +577,35 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 /* ---------------------------------------------------------------- pages */
 
 const clockText = () => new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+
+/** The information about the playback as lines of text in a window with a scroll bar; down scrolls it smoothly. */
+function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?: string }[]; top: number }) {
+  const line = 46;
+  const shown = Math.min(INFO_LINES, Math.max(1, rows.length));
+  const track = shown * line - 12;
+  const max = infoScrollMax(rows.length);
+  const thumb = max === 0 ? track : Math.max(40, Math.round((track * INFO_LINES) / rows.length));
+  return (
+    <div className="menu info" key="info" style={{ height: 84 + shown * line + 20 }}>
+      <div className="head">{menuTitle("info")}</div>
+      <div className="menu-view" style={{ top: 84, height: shown * line }}>
+        <div className="menu-list" style={{ transform: `translate3d(0, ${-top * line}px, 0)` }}>
+          {rows.map((r, i) => (
+            <div key={r.id} className="info-line" style={{ top: i * line }}>
+              <span className="k">{r.label}</span>
+              <span className="v">{r.detail}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+      {max > 0 && (
+        <div className="scrollbar" style={{ top: 90, height: track }}>
+          <div className="thumb" style={{ height: thumb, transform: `translate3d(0, ${Math.round(((track - thumb) * top) / max)}px, 0)` }} />
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
 function SettingsDialog({ s }: { s: State }) {
@@ -834,7 +863,8 @@ function Player({ s }: { s: State }) {
           <div className="times" style={{ left: 110 }}>{hms(s.pos * total)}</div>
           <div className="times" style={{ right: 110 }}>-{hms((1 - s.pos) * total)}</div>
         </div>
-        {s.menu && (
+        {s.menu === "info" && <InfoWindow rows={menuList} top={s.menuIdx} />}
+        {s.menu && s.menu !== "info" && (
           <div className="menu" key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
             <div className="head">{menuTitle(s.menu)}</div>
             {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}

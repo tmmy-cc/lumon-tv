@@ -305,3 +305,17 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .hero .meta.marks { top: 426px; height: 44px; gap: 18px; }
 .hero .meta.marks .brand-img { height: 46px; }
 .hero .meta.marks .brand-img[alt="Dolby Vision"], .hero .meta.marks .brand-img[alt="Dolby Atmos"] { height: 34px; }
+
+/* The glass of the buttons: the pill's translucent tint and bright rim for the round player buttons, and the denser
+   window glass for the small badges that sit on pictures (the watched check and the count of unwatched episodes). */
+.gb .glass { background: rgba(255,255,255,0.13); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.22), inset 0 1.5px 0 rgba(255,255,255,0.3); }
+.count, .seen { background: linear-gradient(180deg, rgba(255,255,255,0.20), rgba(255,255,255,0.09)), rgba(24, 28, 38, 0.80); color: var(--text); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.24), inset 0 1.5px 0 rgba(255,255,255,0.38); }
+
+/* the information window: plain lines of text and a scroll bar */
+.menu.info .info-line { position: absolute; left: 40px; right: 52px; height: 46px; display: flex; gap: 24px; font: 500 25px/46px Inter; white-space: nowrap; }
+.menu.info .info-line .k { width: 190px; flex: none; color: rgba(245,245,247,0.72); }
+.menu.info .info-line .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.menu.info .scrollbar { position: absolute; right: 22px; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.12); }
+.menu.info .scrollbar .thumb { position: absolute; left: 0; top: 0; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.8); transition: transform 220ms var(--ease); will-change: transform; }
+.menu.info { width: 800px; }
+.menu.info .info-line .k { width: 230px; }
