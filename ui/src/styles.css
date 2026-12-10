@@ -282,3 +282,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 
 /* a watched title carries a check in the corner of its card */
 .seen { position: absolute; right: 10px; top: 10px; width: 40px; height: 40px; border-radius: 20px; background: rgba(255,255,255,0.9); color: #000; font: 700 24px/40px Inter; text-align: center; }
+
+/* the buttons of the details page stand side by side */
+.pills { position: absolute; display: flex; gap: 28px; }
+.pills .pill { position: relative; }

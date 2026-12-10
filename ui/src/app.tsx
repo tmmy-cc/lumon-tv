@@ -54,6 +54,8 @@ export type State = {
   cols: number[];
   detailId: string;
   detailZone: "button" | "episodes";
+  /** The button of the details page that has the focus: 0 plays (resumes), 1 plays from the beginning. */
+  detailBtn: 0 | 1;
   ep: number;
   osd: boolean;
   pzone: "transport" | "scrub";
@@ -92,7 +94,7 @@ export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtit
 export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
   zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
-  detailId: "", detailZone: "button", ep: 0,
+  detailId: "", detailZone: "button", detailBtn: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, save: null,
@@ -188,7 +190,7 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, s.rows.length - 1) };
   if (k === "c") { const item = s.rows[s.row].items[s.cols[s.row]]; return openItemMenu(s, item, item.id, item.id); }
-  if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0, detail: null };
+  if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", detailBtn: 0, ep: 0, detail: null };
   return s;
 }
 
@@ -331,6 +333,18 @@ export function episodeCards(s: State): EpisodeCard[] {
   return fixtureEpisodes.map((e) => ({ key: String(e.n), id: s.detailId, title: `${e.n}.  ${e.title}`, subtitle: `${e.runtime}  ·  ${e.date}`, progress: e.progress }));
 }
 
+/** What the second button of the details page plays from the beginning: the title, or the episode that is resumed,
+ * when it was started. `null` when there is nothing to start over. */
+export function restartTarget(s: State): string | null {
+  const item = s.detail?.item ?? itemById(s.detailId);
+  if (!item) return null;
+  if (item.kind === "series") {
+    const card = episodeCards(s)[resumeEpisode(s)];
+    return card && ((card.resumeMs ?? 0) >= 10000 || (card.progress ?? 0) > 0) ? card.id : null;
+  }
+  return (item.resumeMs ?? 0) >= 10000 ? item.id : null;
+}
+
 /** The episode the main button plays: the first one that was started, else the first. */
 export function resumeEpisode(s: State): number {
   const cards = episodeCards(s);
@@ -352,12 +366,15 @@ function detailKey(s: State, k: string): State {
     return s;
   }
   if (k === "c" && !isSeries) return openItemMenu(s, s.detail?.item ?? item, s.detailId, s.detailId);
+  if (k === "ArrowRight" && s.detailBtn === 0 && restartTarget(s)) return { ...s, detailBtn: 1 };
+  if (k === "ArrowLeft" && s.detailBtn === 1) return { ...s, detailBtn: 0 };
+  if (k === "Enter" && s.detailBtn === 1) { const id = restartTarget(s); return id ? { ...startPlayer(s, id), fromStart: true } : s; }
   if (k === "ArrowDown" && isSeries) return { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
   if (k === "Enter") return startPlayer(s, isSeries ? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
   return s;
 }
 
-const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", playId, osd: true, pzone: "transport", pidx: 3, menu: null, playerCmd: null, playItem: null, playing: true, pos: 0.0006, seek: null });
+const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", detailBtn: 0, playId, osd: true, pzone: "transport", pidx: 3, menu: null, playerCmd: null, playItem: null, playing: true, pos: 0.0006, seek: null });
 
 /** Jumps by a number of seconds: the bar moves at once and the server is asked to follow. */
 const jump = (s: State, seconds: number): State => {
@@ -714,8 +731,9 @@ function Detail({ s }: { s: State }) {
           <Marks item={item} />
         </div>
         <div className="plot">{item.plot}</div>
-        <div className={cx("pill", s.detailZone === "button" && "f")} style={{ left: 110, top: 516 }}>
-          <span className="tri" />{label}
+        <div className="pills" style={{ left: 110, top: 516 }}>
+          <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 0 && "f")}><span className="tri" />{label}</div>
+          {restartTarget(s) && <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 1 && "f")}><span className="tri" />Play from the beginning</div>}
         </div>
         {isSeries && (
           <>
