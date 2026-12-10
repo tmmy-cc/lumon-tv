@@ -35,10 +35,18 @@ pub struct HttpRange {
     chunk_start: u64,
 }
 
+/// A readable reason that never holds the address: it carries the access token of the Jellyfin server.
+fn describe(error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Status(code, _) => format!("the server answered {code}"),
+        ureq::Error::Transport(t) => format!("cannot reach the server: {}", t.kind()),
+    }
+}
+
 impl HttpRange {
     pub fn open(url: &str) -> Result<HttpRange> {
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build();
-        let response = agent.get(url).set("Range", "bytes=0-0").call().map_err(|e| format!("{e}"))?;
+        let response = agent.get(url).set("Range", "bytes=0-0").call().map_err(|e| describe(&e))?;
         if response.status() != 206 {
             return Err(format!("the server does not support range requests (status {})", response.status()));
         }
@@ -65,7 +73,7 @@ impl HttpRange {
             .get(&self.url)
             .set("Range", &format!("bytes={start}-{end}"))
             .call()
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
+            .map_err(|e| std::io::Error::other(describe(&e)))?;
         let mut body = Vec::with_capacity((end - start + 1) as usize);
         response.into_reader().take(end - start + 1).read_to_end(&mut body)?;
         self.chunk = body;
@@ -205,5 +213,28 @@ mod tests {
         let from_http = count(Source::Http(serve(data)).open().unwrap());
         assert_eq!(from_file, from_http);
         assert_eq!(from_file.0, 48);
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn an_http_error_does_not_show_the_address_with_its_token() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/Videos/x/stream?static=true&api_key=SECRETTOKEN", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = std::io::Read::read(&mut stream, &mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        let error = HttpRange::open(&url).err().unwrap();
+        server.join().unwrap();
+        assert!(error.contains("404") && !error.contains("SECRETTOKEN") && !error.contains("127.0.0.1"), "{error}");
+        let refused = HttpRange::open("http://127.0.0.1:9/x?api_key=SECRETTOKEN").err().unwrap();
+        assert!(!refused.contains("SECRETTOKEN"), "{refused}");
     }
 }

@@ -318,7 +318,7 @@ impl Player {
             if !status.audio_tracks.iter().any(|t| t.id == track && t.playable) {
                 return false;
             }
-            if status.audio_track == Some(track) {
+            if status.audio_track == Some(track) && self.shared.audio_request.lock().unwrap().is_none() {
                 return true;
             }
             status.position_us
@@ -579,7 +579,8 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                     }
                 }
                 // another audio track was asked for: the old sound stops and the card is opened for the new format
-                if let Some(wanted) = shared.audio_request.lock().unwrap().take() {
+                let requested = shared.audio_request.lock().unwrap().take();
+                if let Some(wanted) = requested {
                     if let Some(track) = info.audio.iter().find(|t| t.track == wanted) {
                         if let Some(kind) = audio_kind(track, audio_options) {
                             drop(audio_out.take());
@@ -598,7 +599,10 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                 demuxer.select_subtitle(shared.subtitles.lock().unwrap().track);
                 demuxer.seek(target_us)?;
                 // a position at the very end of the file has nothing left to show: the playback is over
-                let Some(first) = demuxer.next_access_unit()? else { break Ok(()) };
+                let Some(first) = demuxer.next_access_unit()? else {
+                    set_state(shared, State::Ended);
+                    break Ok(());
+                };
                 if dv == DvMode::Layered {
                     // the enhancement layer is decoded in a pass of its own that a codec_reset leaves in a stale
                     // state (decode errors, black pictures); the decoder and the video queue are opened again
@@ -788,7 +792,11 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
             continue;
         }
         if let Some(since) = paused_since.take() {
-            paused_total += since.elapsed();
+            // a pause before the first picture of a segment (a seek or a track change while paused) is no part of the
+            // clock: it has not started yet
+            if clock_start.is_some() {
+                paused_total += since.elapsed();
+            }
             set_state(shared, State::Playing);
             if let (Some(audio), Some(_)) = (audio, clock_start) {
                 // the sound restarts from the picture on screen and the pictures wait for it
