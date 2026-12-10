@@ -85,6 +85,7 @@ struct Burst {
 /// The audio thread. Dropping it stops the sound.
 pub struct AudioOut {
     tx: Sender<Message>,
+    delay_ms: i64,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -96,12 +97,23 @@ impl AudioOut {
     pub fn start(kind: AudioKind, open: SinkFactory) -> AudioOut {
         let (tx, rx) = channel();
         let thread = std::thread::spawn(move || run(kind, open, rx));
-        AudioOut { tx, thread: Some(thread) }
+        AudioOut { tx, delay_ms: 0, thread: Some(thread) }
     }
 
     /// The real thing: Dolby Digital (Plus) to the HDMI device of the box.
     pub fn start_alsa(kind: AudioKind) -> AudioOut {
         AudioOut::start(kind, Box::new(|kind| Ok(Box::new(Alsa::open(kind)?) as Box<dyn Sink>)))
+    }
+
+    /// How much later than the card's latency the receiver plays this format, in milliseconds (negative: earlier).
+    /// Receivers take different times to decode a format, so the picture is shifted by this much.
+    pub fn with_receiver_delay(mut self, ms: i64) -> AudioOut {
+        self.delay_ms = ms;
+        self
+    }
+
+    pub fn receiver_delay_ms(&self) -> i64 {
+        self.delay_ms
     }
 
     pub fn push(&self, packet: AudioPacket) {

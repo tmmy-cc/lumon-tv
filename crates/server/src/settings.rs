@@ -21,6 +21,11 @@ pub struct Settings {
     pub passthrough_dts: bool,
     pub passthrough_dts_hd: bool,
     pub passthrough_truehd: bool,
+    /// How much later (earlier when negative) the receiver plays the sound of each passed-through format, in
+    /// milliseconds; the picture is shifted to match.
+    pub delay_ac3_ms: i32,
+    pub delay_eac3_ms: i32,
+    pub delay_dts_ms: i32,
     /// Mix multichannel audio that is decoded to stereo.
     pub downmix_stereo: bool,
     /// Compress the dynamic range of decoded audio, for quiet listening.
@@ -38,6 +43,9 @@ impl Default for Settings {
             passthrough_dts: true,
             passthrough_dts_hd: true,
             passthrough_truehd: true,
+            delay_ac3_ms: 0,
+            delay_eac3_ms: 0,
+            delay_dts_ms: -300,
             downmix_stereo: false,
             night_mode: false,
         }
@@ -186,6 +194,8 @@ mod tests {
         assert!(!base.merged(&json!({ "dolbyVision": false })).dolby_vision);
         assert!(base.merged(&json!({ "nightMode": true })).night_mode);
         assert!(!base.merged(&json!({ "passthroughTruehd": false })).passthrough_truehd);
+        assert_eq!(base.merged(&json!({ "delayDtsMs": -150 })).delay_dts_ms, -150);
+        assert_eq!(base.merged(&json!({ "delayDtsMs": "x" })).delay_dts_ms, -300, "a text is not a delay");
         assert!(base.merged(&json!({ "dolbyVision": false, "hdr10Plus": false })).convert_dv_to_81 == false, "other keys stay");
         assert!(!base.merged(&json!({ "unknown": true })).convert_dv_to_81);
         assert!(!base.merged(&json!("nonsense")).convert_dv_to_81);

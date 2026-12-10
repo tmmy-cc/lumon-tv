@@ -88,7 +88,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         let settings = app.settings.read().unwrap();
         // a format goes to the receiver as it is when the user allows it and the receiver accepts it
         let receiver = crate::display::read().audio;
-        let audio = aml::AudioOptions { ac3: settings.passthrough_ac3 && receiver.ac3, eac3: settings.passthrough_eac3 && receiver.eac3, dts: settings.passthrough_dts && receiver.dts };
+        let audio = aml::AudioOptions { ac3: settings.passthrough_ac3 && receiver.ac3, eac3: settings.passthrough_eac3 && receiver.eac3, dts: settings.passthrough_dts && receiver.dts, delay_ac3_ms: settings.delay_ac3_ms, delay_eac3_ms: settings.delay_eac3_ms, delay_dts_ms: settings.delay_dts_ms };
         (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
     };
     let id = request.id.clone();

@@ -70,6 +70,21 @@ pub struct AudioOptions {
     pub ac3: bool,
     pub eac3: bool,
     pub dts: bool,
+    /// Per format: how much later (earlier when negative) the receiver plays the sound, in milliseconds.
+    pub delay_ac3_ms: i32,
+    pub delay_eac3_ms: i32,
+    pub delay_dts_ms: i32,
+}
+
+impl AudioOptions {
+    fn delay_ms(&self, kind: AudioKind) -> i64 {
+        let ms = match kind {
+            AudioKind::Ac3 { .. } => self.delay_ac3_ms,
+            AudioKind::Eac3 { .. } => self.delay_eac3_ms,
+            AudioKind::Dts { .. } => self.delay_dts_ms,
+        };
+        ms.clamp(-1000, 1000) as i64
+    }
 }
 
 /// The audio track to play and how: the default track of the file among the formats that may be passed through,
@@ -117,6 +132,14 @@ pub struct PlayOptions {
 /// An environment variable that is set to something; an empty value counts as unset.
 fn env_flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| !v.is_empty())
+}
+
+/// The moment the pictures start: when the sound is heard, `latency` from now plus the receiver's own delay in
+/// milliseconds (negative when the receiver is quicker than the card's latency suggests).
+fn clock_origin(latency: Duration, receiver_delay_ms: i64) -> Instant {
+    let now = Instant::now();
+    let wait = latency + Duration::from_millis(receiver_delay_ms.max(0) as u64);
+    (now + wait).checked_sub(Duration::from_millis((-receiver_delay_ms).max(0) as u64)).unwrap_or(now)
 }
 
 /// Asks the owner of the display for a mode and a Dolby Vision state (`DvMode::name`).
@@ -382,7 +405,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
     let mut output = Some(VideoOutput::open()?);
     let mut decoder = Some(HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?);
-    let audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind));
+    let audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(options.audio.delay_ms(*kind)));
     // one segment per start position: a seek ends the segment and the next one starts at the target
     let mut target_us = 0u64;
     let mut segment = Some((demuxer, first));
@@ -579,7 +602,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
             if let (Some(audio), Some(_)) = (audio, clock_start) {
                 // the sound restarts from the picture on screen and the pictures wait for it
                 audio.flush(base_us + last_shown_pts);
-                paused_total += audio.begin();
+                paused_total += clock_origin(audio.begin(), audio.receiver_delay_ms()).saturating_duration_since(Instant::now());
             }
         }
 
@@ -614,7 +637,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
         // the sound starts with the first picture; the picture waits as long as the sound takes to come out
         let (start, first_pts) = *clock_start.get_or_insert_with(|| {
             let latency = audio.map(|a| a.begin()).unwrap_or_default();
-            (Instant::now() + latency, frame.pts_us)
+            (clock_origin(latency, audio.map_or(0, |a| a.receiver_delay_ms())), frame.pts_us)
         });
         let due = start + paused_total + Duration::from_micros(frame.pts_us.saturating_sub(first_pts));
         if let Some(wait) = due.checked_duration_since(Instant::now()) {
@@ -649,7 +672,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_label, choose_audio, display_size, pick_mode, AudioOptions};
+    use super::{audio_label, choose_audio, clock_origin, display_size, pick_mode, AudioOptions};
     use crate::{AudioInfo, AudioKind};
 
     #[test]
@@ -682,14 +705,14 @@ mod tests {
         AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, default }
     }
 
-    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false };
+    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0 };
 
     #[test]
     fn the_default_track_is_played_when_it_can_be_passed_through_else_the_first_that_can() {
         let tracks = [track(2, "A_DTS", 6, true), track(3, "A_AC3", 6, false), track(4, "A_EAC3", 8, true)];
         let (picked, kind) = choose_audio(&tracks, BOTH).unwrap();
         assert_eq!((picked.track, kind), (4, AudioKind::Eac3 { sample_rate: 48000 }), "the default of the playable ones");
-        let (picked, kind) = choose_audio(&tracks, AudioOptions { ac3: true, eac3: false, dts: false }).unwrap();
+        let (picked, kind) = choose_audio(&tracks, AudioOptions { ac3: true, eac3: false, dts: false, ..AudioOptions::default() }).unwrap();
         assert_eq!((picked.track, kind), (3, AudioKind::Ac3 { sample_rate: 48000 }));
         assert!(choose_audio(&tracks, AudioOptions::default()).is_none(), "nothing may be passed through");
         assert!(choose_audio(&[track(1, "A_DTS", 6, true), track(2, "A_FLAC", 2, false)], BOTH).is_none(), "no decoder for these yet");
@@ -699,7 +722,7 @@ mod tests {
     #[test]
     fn a_dts_track_plays_when_dts_may_be_passed_through() {
         let tracks = [track(1, "A_DTS", 6, true), track(2, "A_AC3", 6, false)];
-        let all = AudioOptions { ac3: true, eac3: true, dts: true };
+        let all = AudioOptions { ac3: true, eac3: true, dts: true, ..AudioOptions::default() };
         assert_eq!(choose_audio(&tracks, all).unwrap().1, AudioKind::Dts { sample_rate: 48000 });
         assert_eq!(choose_audio(&tracks, BOTH).unwrap().0.track, 2, "without DTS the Dolby Digital track is taken");
         assert_eq!(audio_label(&tracks[0]), "DTS 5.1");
@@ -717,5 +740,18 @@ mod tests {
         assert_eq!(audio_label(&track(1, "A_AC3", 8, false)), "AC3 7.1");
         assert_eq!(audio_label(&track(1, "A_AC3", 2, false)), "AC3 2.0");
         assert_eq!(audio_label(&track(1, "A_TRUEHD", 8, false)), "TRUEHD 7.1");
+    }
+
+    #[test]
+    fn the_pictures_start_when_the_sound_is_heard() {
+        use std::time::{Duration, Instant};
+        let ahead = |latency_ms: u64, delay: i64| {
+            let now = Instant::now();
+            let origin = clock_origin(Duration::from_millis(latency_ms), delay);
+            (origin.checked_duration_since(now).map(|d| d.as_millis() as i64)).unwrap_or_else(|| -(now.duration_since(origin).as_millis() as i64))
+        };
+        assert!((100..=105).contains(&ahead(100, 0)));
+        assert!((150..=155).contains(&ahead(100, 50)), "a slow receiver: the picture waits longer");
+        assert!((-205..=-195).contains(&ahead(100, -300)), "a quick receiver: the picture is due 200 ms ago");
     }
 }
