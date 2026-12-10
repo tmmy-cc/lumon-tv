@@ -17,6 +17,12 @@ been measured.
   `video_path` `FRAME_BASE_PATH_AMLVIDEO_AMVIDEO`; then `codec_init`, `codec_pause`,
   `codec_set_cntl_mode(0)`, a 1000 ms delay limit, the 30 s sync threshold,
   `/sys/class/tsync/enable` 0 and `/sys/class/video/freerun_mode` 1.
+- H.264 and MPEG-1/2 use the same sequence with the vendor format Kodi picks for them:
+  `VFORMAT_H264` with `VIDEO_DEC_FORMAT_H264` (4), above 1920x1088 `VFORMAT_H264_4K2K` with
+  entry 14, and `VFORMAT_MPEG12` with entry 0 and no external timestamps. For H.264
+  `/sys/module/amvdec_h264/parameters/dec_control` is set to 4 (no fast POC), as Kodi does.
+  The demuxer writes H.264 as Annex-B with the `avcC` parameter sets in front of each keyframe
+  and passes MPEG-1/2 on as stored.
 - Access units are written with `codec_checkin_pts_us64` and `codec_write`. The stream is
   split at access unit delimiters (`hevc_metadata=aud=insert`).
 

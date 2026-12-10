@@ -21,7 +21,9 @@ Open:
   `dec_mode` stream path for FEL, and the DRM/sysfs policy properties Kodi sets.
 - HDR10 static metadata (the `config` string of `codec_para_t`) and HDR10+ through
   `codec_checkin_hdr10p_data`; without them the TV is not told the picture is HDR.
-- The other codecs (H.264, AV1, VP9).
+- The video formats Kodi plays on this SoC. HEVC, H.264 and MPEG-1/2 in Matroska are done; open are
+  VP9, AV1, VC-1, MPEG-4 part 2 (Xvid, DivX), plus the containers around them (MP4, AVI, MPEG-TS,
+  Blu-ray folders and ISO), 3D (H.264 MVC) and interlaced material.
 - A look at the picture on the TV: the measurements so far are layer counters.
 
 ## 3. Display mode
