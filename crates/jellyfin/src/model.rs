@@ -107,6 +107,14 @@ pub struct Item {
     pub saved: Option<String>,
 }
 
+impl Item {
+    /// Sets the save time, which only the server's answer fills in; for tests of other crates.
+    #[doc(hidden)]
+    pub fn saved_for_tests(&mut self, saved: &str) {
+        self.saved = Some(saved.to_string());
+    }
+}
+
 impl From<ApiItem> for Item {
     fn from(api: ApiItem) -> Item {
         let user = api.user_data.unwrap_or_default();

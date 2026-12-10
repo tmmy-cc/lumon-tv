@@ -70,6 +70,17 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// A key or token: serialised as the text it is, but never printed by `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<hidden>")
+    }
+}
+
 /// What the settings file holds: the settings and the Jellyfin account.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Stored {
@@ -77,6 +88,9 @@ pub struct Stored {
     pub settings: Settings,
     #[serde(default)]
     pub jellyfin: Option<Credentials>,
+    /// The OMDb key the IMDb, Rotten Tomatoes and Metacritic scores are fetched with.
+    #[serde(default)]
+    pub omdb_key: Option<Secret>,
 }
 
 impl Stored {
@@ -162,6 +176,7 @@ mod tests {
         let stored = Stored {
             settings: Settings { convert_dv_to_81: true, dolby_vision: false, ..Settings::default() },
             jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into() }),
+            omdb_key: Some(Secret("omdb".into())),
         };
         stored.save(&path).unwrap();
         assert_eq!(Stored::load(&path), stored);

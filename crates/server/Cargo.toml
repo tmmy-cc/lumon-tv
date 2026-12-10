@@ -8,8 +8,9 @@ description = "Serves the Lumen UI and its data; keeps the library in sync with 
 [dependencies]
 jellyfin = { path = "../jellyfin" }
 aml = { path = "../aml" }
+ratings = { path = "../ratings" }
 axum = "0.7"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "sync", "time", "process"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.6", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }

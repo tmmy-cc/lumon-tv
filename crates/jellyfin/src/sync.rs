@@ -30,6 +30,11 @@ impl Library {
         self.items.get(id)
     }
 
+    /// Every item of the library, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = &Item> {
+        self.items.values()
+    }
+
     pub fn from_items(items: Vec<Item>) -> Library {
         Library { items: items.into_iter().map(|i| (i.id.clone(), i)).collect(), last_sync: None }
     }

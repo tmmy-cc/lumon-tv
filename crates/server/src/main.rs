@@ -11,12 +11,18 @@
 //!   LUMEN_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
 //!   LUMEN_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
 //!   LUMEN_SETTINGS      JSON file the user's settings are kept in
+//!   LUMEN_ART       directory the artwork fetched from Jellyfin is kept in (without it the art of the UI is served)
+//!   LUMEN_RATINGS   file the IMDb, Rotten Tomatoes and Metacritic scores are kept in
+//!   OMDB_KEY        OMDb key for those scores (the settings file takes precedence)
+//!   LUMEN_POWER_OFF, LUMEN_POWER_REBOOT, LUMEN_POWER_KODI   commands of the shutdown dialog
 //!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 
 mod account;
+mod catalog;
 mod display;
 mod input;
 mod player;
+mod power;
 mod rows;
 mod settings;
 
@@ -38,7 +44,7 @@ impl App {
     /// Writes the settings and the Jellyfin account to the settings file, if there is one.
     pub fn persist(&self) -> std::io::Result<()> {
         match &self.settings_path {
-            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone() }.save(path),
+            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone(), omdb_key: self.omdb_key.read().unwrap().clone() }.save(path),
             None => Ok(()),
         }
     }
@@ -73,12 +79,31 @@ pub struct App {
     pub note: Arc<Mutex<String>>,
     /// Keys from game controllers, streamed to the page by /api/input.
     pub input: tokio::sync::broadcast::Sender<String>,
+    /// The OMDb key for the IMDb, Rotten Tomatoes and Metacritic scores, and the scores fetched with it.
+    pub omdb_key: Arc<RwLock<Option<settings::Secret>>>,
+    pub ratings: Arc<RwLock<ratings::Cache>>,
+    pub ratings_path: Option<PathBuf>,
+    /// Wakes the ratings loop after a sync or a new key.
+    pub ratings_wake: Arc<tokio::sync::Notify>,
+    /// Another address for OMDb than the public one (LUMEN_OMDB_BASE), for tests.
+    pub omdb_base: Option<String>,
+    /// Where the artwork fetched from Jellyfin is kept (LUMEN_ART), and the built UI whose bundled art stands in for it.
+    pub art_dir: Option<PathBuf>,
+    pub web: PathBuf,
+    /// What the shutdown dialog runs.
+    pub power: power::Commands,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/rows", get(api_rows))
+        .route("/api/item/:id", get(catalog::item))
+        .route("/art/:id/:file", get(catalog::art))
+        .route("/api/ratings", get(catalog::ratings_status))
+        .route("/api/ratings/key", post(catalog::ratings_key))
+        .route("/api/ratings/forget", post(catalog::ratings_forget))
+        .route("/api/power", get(power::get).post(power::post))
         .route("/api/play", post(player::play))
         .route("/api/pause", post(player::pause))
         .route("/api/seek", post(player::seek))
@@ -112,7 +137,7 @@ async fn api_rows(State(app): State<App>) -> Result<Json<rows::Rows>, StatusCode
             .map_err(|_| StatusCode::BAD_GATEWAY)?,
         None => rows::fixture_resume(&app.library.read().unwrap()),
     };
-    Ok(Json(rows::home_rows(&app.library.read().unwrap(), resume)))
+    Ok(Json(rows::home_rows(&app.library.read().unwrap(), resume, &app.ratings.read().unwrap())))
 }
 
 async fn telemetry(State(app): State<App>, body: String) -> StatusCode {
@@ -173,9 +198,11 @@ async fn main() {
     let library = Arc::new(RwLock::new(library));
 
     let client = Arc::new(RwLock::new(client));
+    let ratings_wake = Arc::new(tokio::sync::Notify::new());
     let resync = Arc::new(tokio::sync::Notify::new());
     {
         let (client, library, cache, resync) = (client.clone(), library.clone(), cache.clone(), resync.clone());
+        let ratings_wake = ratings_wake.clone();
         tokio::spawn(async move {
             loop {
                 let current = client.read().unwrap().clone();
@@ -191,7 +218,10 @@ async fn main() {
                     })
                     .await;
                     match result {
-                        Ok(Ok(delta)) => eprintln!("sync: {} changed, {} removed", delta.upserted, delta.removed.len()),
+                        Ok(Ok(delta)) => {
+                            eprintln!("sync: {} changed, {} removed", delta.upserted, delta.removed.len());
+                            ratings_wake.notify_one();
+                        }
                         Ok(Err(error)) => eprintln!("sync failed: {error}"),
                         Err(error) => eprintln!("sync task failed: {error}"),
                     }
@@ -205,7 +235,18 @@ async fn main() {
         });
     }
 
+    let ratings_path = env("LUMEN_RATINGS").map(PathBuf::from);
+    let ratings = Arc::new(RwLock::new(ratings_path.as_deref().map(ratings::Cache::load).unwrap_or_default()));
+    let omdb_key = Arc::new(RwLock::new(stored.omdb_key.clone().or_else(|| env("OMDB_KEY").map(settings::Secret))));
     let app = App {
+        omdb_key,
+        ratings,
+        ratings_path,
+        ratings_wake,
+        omdb_base: env("LUMEN_OMDB_BASE"),
+        art_dir: env("LUMEN_ART").map(PathBuf::from),
+        web: web.clone(),
+        power: power::Commands::from_env(),
         library,
         client,
         credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
@@ -222,6 +263,7 @@ async fn main() {
         note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
     };
+    catalog::start_ratings_loop(app.clone());
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()));
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
     eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
@@ -262,6 +304,14 @@ pub(crate) mod tests {
             settings_path: None,
             note: Arc::new(Mutex::new(String::new())),
             input: tokio::sync::broadcast::channel(64).0,
+            omdb_key: Arc::new(RwLock::new(None)),
+            ratings: Arc::new(RwLock::new(ratings::Cache::default())),
+            ratings_path: None,
+            ratings_wake: Arc::new(tokio::sync::Notify::new()),
+            omdb_base: None,
+            art_dir: None,
+            web: std::env::temp_dir(),
+            power: power::Commands::default(),
         }
     }
 

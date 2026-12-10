@@ -1,3 +1,4 @@
+use crate::catalog::View;
 use jellyfin::{Item, Library};
 use serde::Serialize;
 
@@ -6,7 +7,7 @@ pub struct Row {
     pub id: &'static str,
     pub title: &'static str,
     pub style: &'static str,
-    pub items: Vec<Item>,
+    pub items: Vec<View>,
 }
 
 #[derive(Debug, Serialize)]
@@ -15,13 +16,14 @@ pub struct Rows {
 }
 
 /// The home screen rows. `resume` holds the items with a resume point ("Continue Watching").
-pub fn home_rows(library: &Library, resume: Vec<Item>) -> Rows {
+pub fn home_rows(library: &Library, resume: Vec<Item>, ratings: &ratings::Cache) -> Rows {
+    let view = |items: Vec<Item>| -> Vec<View> { items.into_iter().map(|item| View::of(item, ratings)).collect() };
     let mut rows = Vec::new();
     if !resume.is_empty() {
-        rows.push(Row { id: "continue", title: "Continue Watching", style: "landscape", items: resume });
+        rows.push(Row { id: "continue", title: "Continue Watching", style: "landscape", items: view(resume) });
     }
-    rows.push(Row { id: "movies", title: "Recently Added Movies", style: "landscape", items: library.recent("movie", 12) });
-    rows.push(Row { id: "shows", title: "TV Shows", style: "poster", items: library.recent("series", 12) });
+    rows.push(Row { id: "movies", title: "Recently Added Movies", style: "landscape", items: view(library.recent("movie", 12)) });
+    rows.push(Row { id: "shows", title: "TV Shows", style: "poster", items: view(library.recent("series", 12)) });
     rows.retain(|row| !row.items.is_empty());
     Rows { rows }
 }
@@ -55,7 +57,7 @@ mod tests {
     #[test]
     fn empty_rows_are_left_out() {
         let library = Library::from_items(vec![item("m1", "movie")]);
-        let rows = home_rows(&library, vec![]);
+        let rows = home_rows(&library, vec![], &ratings::Cache::default());
         let ids: Vec<&str> = rows.rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, ["movies"]);
     }
@@ -65,7 +67,7 @@ mod tests {
         let library = Library::from_items(vec![item("m1", "movie"), item("s1", "series")]);
         let resume = fixture_resume(&library);
         assert_eq!(resume[0].progress, Some(0.06));
-        let rows = home_rows(&library, resume);
+        let rows = home_rows(&library, resume, &ratings::Cache::default());
         let ids: Vec<&str> = rows.rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, ["continue", "movies", "shows"]);
         assert_eq!(rows.rows[2].style, "poster");
