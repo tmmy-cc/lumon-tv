@@ -25,9 +25,15 @@ const KEY_LEFT: u16 = 105;
 const KEY_RIGHT: u16 = 106;
 const KEY_DOWN: u16 = 108;
 const KEY_BACK: u16 = 158;
+/// The menu and context menu keys of a remote: they open the context menu of an item.
+const KEY_MENU: u16 = 139;
+const KEY_CONTEXT_MENU: u16 = 438;
 const KEY_OK: u16 = 0x160;
 const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
+/// The top and left face buttons open the context menu of an item (the key `c`, as in Kodi).
+const BTN_NORTH: u16 = 0x133;
+const BTN_WEST: u16 = 0x134;
 const BTN_SELECT: u16 = 0x13a;
 const BTN_START: u16 = 0x13b;
 const BTN_DPAD_UP: u16 = 0x220;
@@ -155,6 +161,8 @@ impl Mapper {
         }
         let key = if code == self.layout.confirm() || code == BTN_START {
             "Enter"
+        } else if code == BTN_NORTH || code == BTN_WEST {
+            "c"
         } else if code == self.layout.back() || code == BTN_SELECT {
             "Escape"
         } else {
@@ -181,6 +189,7 @@ impl Mapper {
             KEY_ENTER | KEY_OK => Some("Enter"),
             KEY_ESC | KEY_BACK => Some("Escape"),
             KEY_BACKSPACE => Some("Backspace"),
+            KEY_MENU | KEY_CONTEXT_MENU => Some("c"),
             KEY_SPACE => Some(" "),
             _ => None,
         };
@@ -397,6 +406,8 @@ mod tests {
     fn start_and_select_are_enter_and_escape() {
         let mut m = Mapper::new(Layout::Nintendo);
         assert_eq!(m.map(ev(EV_KEY, BTN_START, 1)), vec![Action::Press("Enter")]);
+        assert_eq!(m.map(ev(EV_KEY, BTN_NORTH, 1)), vec![Action::Press("c")]);
+        assert_eq!(m.map(ev(EV_KEY, BTN_WEST, 1)), vec![Action::Press("c")]);
         assert_eq!(m.map(ev(EV_KEY, BTN_SELECT, 1)), vec![Action::Press("Escape")]);
     }
 
