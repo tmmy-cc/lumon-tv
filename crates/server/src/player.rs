@@ -94,9 +94,9 @@ fn url_encode(text: &str) -> String {
 }
 
 /// The UI page that restores a screen: the player screen of an item, or its detail screen.
-pub fn page_for(route: &str, id: &str) -> String {
+pub fn page_for(route: &str, id: &str, play_id: &str) -> String {
     let state = if route == "player" {
-        json!({ "route": "player", "detailId": id, "pos": 0.0006 })
+        json!({ "route": "player", "detailId": id, "playId": play_id, "pos": 0.0006 })
     } else {
         json!({ "route": "detail", "detailId": id })
     };
@@ -126,6 +126,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         let audio = audio_options(&settings);
         (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
     };
+    let play_id = request.id.clone();
     let id = request.detail_id.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| request.id.clone());
     *app.last_played.lock().unwrap() = id.clone();
     // stopping a running session joins its threads, which can take a moment
@@ -135,7 +136,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
             old.stop();
         }
         let on_mode = mode_request.map(|path| {
-            let page = page_for("player", &id);
+            let page = page_for("player", &id, &play_id);
             let state = dv_state.clone();
             let current_dv = dv_state.lock().unwrap().clone();
             let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
@@ -176,7 +177,7 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
             let current = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
             let mut dv = dv_state.lock().unwrap();
             if (!current.trim().is_empty() && current.trim() != default_mode) || !dv.is_empty() {
-                write_mode_request(&path, &default_mode, &page_for("detail", &id), "", hdr10_plus);
+                write_mode_request(&path, &default_mode, &page_for("detail", &id, ""), "", hdr10_plus);
                 dv.clear();
             }
         }
@@ -243,6 +244,8 @@ pub async fn subtitle(State(app): State<App>, Json(request): Json<SubtitleReques
     Ok(Json(status_json(&slot)))
 }
 
+static SLEEP_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Deserialize)]
 pub struct SleepRequest {
     /// Minutes until the playback stops; 0 cancels the timer.
@@ -251,15 +254,13 @@ pub struct SleepRequest {
 
 /// Stops the playback after some minutes, as the sleep timer of the player menu does.
 pub async fn sleep(State(app): State<App>, Json(request): Json<SleepRequest>) -> Json<Value> {
-    let generation = {
-        let mut slot = app.sleep_at.lock().unwrap();
-        let generation = slot.map(|(g, _)| g + 1).unwrap_or(1);
-        *slot = (request.minutes > 0).then(|| (generation, std::time::Instant::now() + std::time::Duration::from_secs(request.minutes * 60)));
-        generation
-    };
-    if request.minutes > 0 {
+    // a day is the longest timer; the counter never goes back, so a timer that was replaced knows it
+    let minutes = request.minutes.min(24 * 60);
+    let generation = SLEEP_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    *app.sleep_at.lock().unwrap() = (minutes > 0).then(|| (generation, std::time::Instant::now() + std::time::Duration::from_secs(minutes * 60)));
+    if minutes > 0 {
         let app = app.clone();
-        let wait = std::time::Duration::from_secs(request.minutes * 60);
+        let wait = std::time::Duration::from_secs(minutes * 60);
         tokio::spawn(async move {
             tokio::time::sleep(wait).await;
             // a later request replaced this timer
@@ -270,7 +271,7 @@ pub async fn sleep(State(app): State<App>, Json(request): Json<SleepRequest>) ->
             }
         });
     }
-    Json(json!({ "sleepMinutes": request.minutes }))
+    Json(json!({ "sleepMinutes": minutes }))
 }
 
 pub async fn status(State(app): State<App>) -> Json<Value> {
@@ -330,6 +331,9 @@ mod tests {
         let remaining = crate::tests::get_json(router.clone(), "/api/player").await["sleepInMs"].as_u64().unwrap();
         assert!((1_790_000..=1_800_000).contains(&remaining), "{remaining}");
         crate::tests::post_json(router.clone(), "/api/sleep", r#"{"minutes":0}"#).await;
+        let (_, huge) = crate::tests::post_json(router.clone(), "/api/sleep", r#"{"minutes":18446744073709551615}"#).await;
+        assert_eq!(huge["sleepMinutes"], 1440, "the timer is capped at a day and does not overflow");
+        crate::tests::post_json(router.clone(), "/api/sleep", r#"{"minutes":0}"#).await;
         assert!(crate::tests::get_json(router, "/api/player").await.get("sleepInMs").is_none());
     }
 
@@ -348,11 +352,11 @@ mod tests {
 
     #[test]
     fn pages_carry_the_screen_state_percent_encoded() {
-        let page = page_for("player", "abc");
+        let page = page_for("player", "abc", "ep1");
         assert!(page.starts_with("index.html?video=1&state=%7B"), "{page}");
-        assert!(page.contains("%22route%22%3A%22player%22"), "{page}");
+        assert!(page.contains("%22route%22%3A%22player%22") && page.contains("%22playId%22%3A%22ep1%22"), "{page}");
         assert!(!page.contains(' ') && !page.contains('"'));
-        assert!(page_for("detail", "abc").contains("%22route%22%3A%22detail%22"));
+        assert!(page_for("detail", "abc", "").contains("%22route%22%3A%22detail%22"));
     }
 
     #[test]

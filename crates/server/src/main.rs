@@ -204,7 +204,10 @@ struct KeyBody {
 /// Presses a key of the UI as a remote would (`ArrowDown`, `Enter`, `a`); for scripted tests of the screens. The server
 /// listens on the loopback address only.
 async fn press_key(State(app): State<App>, Json(body): Json<KeyBody>) -> StatusCode {
-    if body.key.chars().count() > 12 {
+    // a name of a key (`ArrowDown`) or one printable character; a line break would break the event stream
+    let named = body.key.len() <= 12 && body.key.chars().all(|c| c.is_ascii_alphanumeric());
+    let single = body.key.chars().count() == 1 && body.key.chars().all(|c| !c.is_control());
+    if !named && !single {
         return StatusCode::BAD_REQUEST;
     }
     let _ = app.input.send(body.key);
@@ -482,8 +485,10 @@ pub(crate) mod tests {
         let (status, _) = post_json(router.clone(), "/api/key", r#"{"key":"ArrowDown"}"#).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert_eq!(keys.try_recv().unwrap(), "ArrowDown");
-        let (status, _) = post_json(router, "/api/key", r#"{"key":"averyveryverylongkeyname"}"#).await;
+        let (status, _) = post_json(router.clone(), "/api/key", r#"{"key":"averyveryverylongkeyname"}"#).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = post_json(router, "/api/key", "{\"key\":\"\\r\"}").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "a carriage return would break the stream");
     }
 
     #[tokio::test]
