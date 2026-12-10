@@ -42,7 +42,7 @@ impl Library {
     /// Items of one kind (`"movie"` or `"series"`), most recently added first, at most `limit`.
     pub fn recent(&self, kind: &str, limit: usize) -> Vec<Item> {
         let mut items: Vec<&Item> = self.items.values().filter(|i| i.kind == kind).collect();
-        items.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.title.cmp(&b.title)));
+        items.sort_by(|a, b| b.added.cmp(&a.added).then_with(|| b.saved.cmp(&a.saved)).then_with(|| a.title.cmp(&b.title)));
         items.into_iter().take(limit).cloned().collect()
     }
 
@@ -170,6 +170,31 @@ mod tests {
         }
         let ids: Vec<String> = library.recent("movie", 2).into_iter().map(|i| i.id).collect();
         assert_eq!(ids, ["b", "c"]);
+    }
+
+    #[test]
+    fn recently_added_goes_by_the_date_of_adding_not_of_the_last_change() {
+        let mut library = Library::default();
+        for (id, saved, added) in [("old", "2026-12-09", "2026-01-01"), ("new", "2026-12-01", "2026-12-08")] {
+            let json = format!(r#"{{"Id":"{id}","Type":"Movie","Name":"{id}","DateLastSaved":"{saved}","DateCreated":"{added}"}}"#);
+            let item: Item = serde_json::from_str::<crate::model::ApiItem>(&json).unwrap().into();
+            library.items.insert(item.id.clone(), item);
+        }
+        let ids: Vec<String> = library.recent("movie", 2).into_iter().map(|i| i.id).collect();
+        assert_eq!(ids, ["new", "old"]);
+    }
+
+    #[test]
+    fn the_change_time_survives_a_save_and_load_so_that_the_art_cache_stays_valid() {
+        let dir = std::env::temp_dir().join(format!("lumen-lib-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("library.json");
+        let mut library = Library::default();
+        let item: Item = serde_json::from_str::<crate::model::ApiItem>(&api_item("a", "Alpha", "2026-12-01")).unwrap().into();
+        library.items.insert(item.id.clone(), item);
+        library.save(&path).unwrap();
+        assert_eq!(Library::load(&path).get("a").unwrap().saved.as_deref(), Some("2026-12-01"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

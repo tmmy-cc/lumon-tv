@@ -16,6 +16,7 @@ pub struct ApiItem {
     pub media_streams: Option<Vec<MediaStream>>,
     pub user_data: Option<UserData>,
     pub date_last_saved: Option<String>,
+    pub date_created: Option<String>,
     pub official_rating: Option<String>,
     pub critic_rating: Option<f32>,
     pub taglines: Option<Vec<String>>,
@@ -102,9 +103,12 @@ pub struct Item {
     pub progress: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unwatched: Option<u32>,
-    /// ISO timestamp of the last change on the server; drives the incremental sync.
-    #[serde(skip)]
+    /// ISO timestamp of the last change on the server; drives the incremental sync and the artwork cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved: Option<String>,
+    /// ISO timestamp of when the title was added to the library: the order of "Recently Added".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<String>,
 }
 
 impl Item {
@@ -141,6 +145,7 @@ impl From<ApiItem> for Item {
             progress,
             unwatched: user.unplayed_item_count.filter(|n| *n > 0),
             saved: api.date_last_saved,
+            added: api.date_created,
         }
     }
 }
