@@ -154,28 +154,61 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .note .swatches { display: flex; justify-content: center; margin-top: 20px; }
 .note .swatches i { width: 150px; height: 90px; }
 
-/* ---------- settings ---------- */
-.settings .stitle { position: absolute; left: 110px; top: 150px; font: 700 64px/76px Inter; }
-.settings .stitle .sub { font-weight: 500; color: var(--text-dim); }
-.settings .slist { position: absolute; left: 110px; top: 270px; width: 1700px; }
-.settings .srow { position: absolute; left: 0; width: 1700px; height: 92px; border-radius: 46px; transition: background-color 160ms, color 160ms; }
-.settings .srow.f { background: #fff; color: var(--focus-text); }
-.settings .srow.off { opacity: 0.45; }
-.settings .slabel { position: absolute; left: 48px; top: 8px; font: 600 34px/42px Inter; }
-.settings .sdesc { position: absolute; left: 48px; top: 50px; width: 1300px; font: 400 23px/30px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.settings .srow.f .sdesc { color: rgba(11, 12, 16, 0.7); }
-.settings .toggle { position: absolute; right: 48px; top: 16px; width: 112px; height: 60px; border-radius: 30px; background: rgba(255,255,255,0.22); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.3); transition: background-color 200ms; }
-.settings .toggle i { position: absolute; left: 6px; top: 6px; width: 48px; height: 48px; border-radius: 50%; background: #fff; transition: transform 200ms var(--ease); will-change: transform; }
-.settings .toggle.on { background: #30d158; box-shadow: none; }
-.settings .toggle.on i { transform: translate3d(52px, 0, 0); }
-.settings .srow.f .toggle { box-shadow: inset 0 0 0 2px rgba(11,12,16,0.25); }
-.settings .srow.f .toggle:not(.on) { background: rgba(11,12,16,0.18); }
-.settings .srow.f .toggle:not(.on) i { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
-.settings .sinfo { position: absolute; left: 48px; font: 500 26px/34px Inter; color: var(--text-mute); }
-.settings .svalue { position: absolute; right: 60px; top: 24px; max-width: 520px; font: 500 30px/44px Inter; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.settings .srow.f .svalue { color: rgba(11, 12, 16, 0.75); }
-.settings .schev { position: absolute; right: 60px; top: 10px; font: 400 56px/70px Inter; color: var(--text-dim); }
-.settings .srow.f .schev { color: rgba(11, 12, 16, 0.6); }
+/* ---------- dialogs: settings and power, over the home screen ---------- */
+.dialog-layer { position: absolute; inset: 0; z-index: 10; }
+.dialog-scrim { position: absolute; inset: 0; background: rgba(6, 7, 10, 0.72); }
+.dialog { position: absolute; border-radius: 48px; background: rgb(28, 30, 38); box-shadow: 0 30px 90px rgba(0,0,0,0.55), inset 0 0 0 2px rgba(255,255,255,0.10); }
+.dialog.settings { left: 190px; top: 70px; width: 1540px; height: 940px; }
+.dialog.power { left: 560px; top: 250px; width: 800px; height: 600px; }
+.dialog .stitle { position: absolute; left: 60px; top: 40px; font: 700 54px/66px Inter; }
+.dialog .stitle .sub { font-weight: 500; color: var(--text-dim); }
+.dialog .sview { position: absolute; left: 40px; top: 140px; width: 1460px; overflow: hidden; }
+.dialog .slist, .dialog .plist { position: absolute; left: 0; top: 0; width: 1460px; transition: transform 200ms var(--ease); will-change: transform; }
+.dialog.power .plist { left: 40px; top: 140px; width: 720px; }
+.dialog .srow { position: absolute; left: 0; width: 100%; height: 92px; border-radius: 46px; transition: background-color 160ms, color 160ms; }
+.dialog .srow.f { background: #fff; color: var(--focus-text); }
+.dialog .srow.off { opacity: 0.45; }
+.dialog .slabel { position: absolute; left: 48px; top: 8px; font: 600 34px/42px Inter; }
+.dialog .sdesc { position: absolute; left: 48px; top: 50px; right: 260px; font: 400 23px/30px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dialog.power .sdesc { right: 48px; }
+.dialog .srow.f .sdesc { color: rgba(11, 12, 16, 0.7); }
+.dialog .toggle { position: absolute; right: 48px; top: 16px; width: 112px; height: 60px; border-radius: 30px; background: rgba(255,255,255,0.22); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.3); transition: background-color 200ms; }
+.dialog .toggle i { position: absolute; left: 6px; top: 6px; width: 48px; height: 48px; border-radius: 50%; background: #fff; transition: transform 200ms var(--ease); will-change: transform; }
+.dialog .toggle.on { background: #30d158; box-shadow: none; }
+.dialog .toggle.on i { transform: translate3d(52px, 0, 0); }
+.dialog .srow.f .toggle { box-shadow: inset 0 0 0 2px rgba(11,12,16,0.25); }
+.dialog .srow.f .toggle:not(.on) { background: rgba(11,12,16,0.18); }
+.dialog .srow.f .toggle:not(.on) i { background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.35); }
+.dialog .sinfo { position: absolute; left: 60px; right: 60px; bottom: 36px; font: 500 26px/34px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dialog .svalue { position: absolute; right: 60px; top: 24px; max-width: 520px; font: 500 30px/44px Inter; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dialog .srow.f .svalue { color: rgba(11, 12, 16, 0.75); }
+.dialog .schev { position: absolute; right: 60px; top: 10px; font: 400 56px/70px Inter; color: var(--text-dim); }
+.dialog .srow.f .schev { color: rgba(11, 12, 16, 0.6); }
+.dialog .more { position: absolute; right: 70px; font: 400 40px/40px Inter; color: var(--text-mute); }
+.dialog .more.up { top: 96px; }
+.dialog .more.down { bottom: 86px; }
+.dialog .pbusy { position: absolute; left: 0; right: 0; top: 240px; text-align: center; font: 600 48px/60px Inter; }
+
+/* the power button at the right of the header */
+.power-btn { position: absolute; right: 260px; top: 42px; width: 60px; height: 60px; border-radius: 30px; color: var(--text-dim); display: flex; align-items: center; justify-content: center; transition: background-color 200ms, color 200ms; }
+.power-btn.focus { background: #fff; color: var(--focus-text); }
+
+/* the scores and the marks of the details page */
+.detail .meta.marks { top: 372px; height: 44px; gap: 18px; }
+.detail .plot { top: 436px; height: 66px; -webkit-line-clamp: 2; }
+.detail .rating { color: var(--text-dim); }
+.detail .rating b { color: #ff9f0a; font-weight: 400; margin-right: 8px; }
+.chip { display: inline-flex; align-items: center; height: 40px; gap: 8px; font: 700 26px/40px Inter; color: var(--text); }
+.chip.imdb i { font-style: normal; font: 800 22px/28px Inter; background: #f5c518; color: #000; border-radius: 6px; padding: 0 8px; letter-spacing: -0.02em; }
+.chip.mc b { min-width: 44px; height: 40px; box-sizing: border-box; padding: 0 6px; border-radius: 8px; text-align: center; font: 800 24px/40px Inter; color: #fff; }
+.chip.mc b.good { background: #66cc33; }
+.chip.mc b.mixed { background: #ffcc33; color: #000; }
+.chip.mc b.bad { background: #ff0000; }
+.logo-dolby { display: inline-flex; align-items: center; gap: 10px; height: 40px; color: #fff; }
+.logo-dolby .dd { display: block; }
+.logo-dolby .words { display: flex; flex-direction: column; justify-content: center; line-height: 1; }
+.logo-dolby .words b { font: 800 13px/13px Inter; letter-spacing: 0.22em; }
+.logo-dolby .words i { font: 600 20px/22px Inter; letter-spacing: 0.12em; font-style: normal; }
 
 /* ---------- text entry (Apple TV style): a row of characters under a fixed focus point ---------- */
 .entry { position: absolute; inset: 0; background: rgb(6, 7, 10); z-index: 20; }

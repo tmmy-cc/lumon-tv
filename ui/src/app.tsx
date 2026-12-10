@@ -2,20 +2,36 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
-  accountApi, api, art, audioTracks, cardSubtitle, defaultDisplay, defaultSettings, episodes, library, metaLine, rows, settingsApi, subtitleTracks, tabs,
-  type AccountData, type DisplayData, type Item, type PlayerStatus, type Row, type SettingsData,
+  accountApi, api, art, audioMenu, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
+  ratingsApi, rows, settingsApi, subtitleMenu, tabs,
+  type AccountData, type Detail, type DisplayData, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
+import { detailMarks } from "./marks";
+import { choicesFor, powerChoices, powerStep } from "./power-logic";
+import { DolbyAtmosLogo, DolbyVisionLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 
 /* ---------------------------------------------------------------- state */
 
-type Route = "home" | "detail" | "player" | "settings";
-type SettingsPage = "menu" | "video" | "audio" | "jellyfin";
-type FormField = "url" | "user" | "password" | "token";
-type Act = "login" | "token" | "logout";
+type Route = "home" | "detail" | "player";
+/** A dialog over the home screen. */
+type Dialog = null | "settings" | "power";
+type SettingsPage = "menu" | "video" | "audio" | "ratings" | "jellyfin";
+type FormField = "url" | "user" | "password" | "token" | "omdbKey";
+type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | "audio" | "subs";
 
 export type State = {
   route: Route;
+  dialog: Dialog;
+  /** Power dialog: the focused row, the actions the server offers (null until it answered) and the one that was chosen. */
+  powerRow: number;
+  powerActions: string[] | null;
+  powerChosen: string;
+  /** The title on the detail screen with its tracks and episodes, once the server has sent them. */
+  detail: Detail | null;
+  /** What plays: the title itself or one of its episodes. */
+  playId: string;
+  ratings: RatingsStatus | null;
   zone: "tabs" | "rows";
   tab: number;
   row: number;
@@ -54,10 +70,11 @@ export type State = {
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
 
 export const initialState = (): State => ({
-  route: "home", zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
+  route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", detail: null, playId: "", ratings: null,
+  zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null, seek: null,
-  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "" }, kb: null, account: null, notice: "", act: null,
+  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, save: null,
 });
 
@@ -70,18 +87,30 @@ export function reducer(s: State, a: Action): State {
   // with a live session the position comes from the server
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
+  if (s.dialog === "power") return powerKey(s, k);
+  if (s.dialog === "settings") return settingsKey(s, k);
   if (s.route === "home") return homeKey(s, k);
-  if (s.route === "settings") return settingsKey(s, k);
   if (s.route === "detail") return detailKey(s, k);
   return playerKey(s, k);
 }
 
+/** The power button sits after the tabs, at the right of the header. */
+export const powerTab = tabs.length;
+
+export const powerRows = (s: State) => choicesFor(s.powerActions);
+
+function powerKey(s: State, k: string): State {
+  const step = powerStep(s.powerRow, s.powerChosen, s.powerActions, k);
+  return step.close ? { ...s, dialog: null } : { ...s, powerRow: step.row, powerChosen: step.chosen };
+}
+
 function homeKey(s: State, k: string): State {
   if (s.zone === "tabs") {
-    if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, tabs.length - 1) };
-    if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, tabs.length - 1) };
+    if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, powerTab) };
+    if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, powerTab) };
     if (k === "ArrowDown") return { ...s, zone: "rows" };
-    if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, route: "settings", settingsPage: "menu", setRow: 0, notice: "" };
+    if (k === "Enter" && s.tab === powerTab) return { ...s, dialog: "power", powerRow: 0, powerChosen: "" };
+    if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, dialog: "settings", settingsPage: "menu", setRow: 0, notice: "" };
     return s;
   }
   const len = rows[s.row].items.length;
@@ -90,7 +119,7 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowRight") { cols[s.row] = clamp(cols[s.row] + 1, 0, len - 1); return { ...s, cols }; }
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, rows.length - 1) };
-  if (k === "Enter") return { ...s, route: "detail", detailId: rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0 };
+  if (k === "Enter") return { ...s, route: "detail", detailId: rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0, detail: null };
   return s;
 }
 
@@ -133,6 +162,14 @@ export function settingRows(s: State): SettingRow[] {
       toggle("nightMode", "Night mode", "Compress the dynamic range of decoded audio, for quiet listening."),
     ];
   }
+  if (s.settingsPage === "ratings") {
+    const status = s.ratings;
+    return [
+      { kind: "text", id: "omdbKey", label: "OMDb key", desc: "A free key from omdbapi.com adds the IMDb, Rotten Tomatoes and Metacritic scores.", value: s.form.omdbKey, secret: true },
+      { kind: "action", id: "saveKey", label: "Save key", desc: "Checks the key and starts fetching the scores of your library.", enabled: Boolean(s.form.omdbKey) },
+      { kind: "action", id: "forgetKey", label: "Forget key", desc: status?.configured ? "Stops fetching scores. The ones fetched stay." : "No key saved.", enabled: Boolean(status?.configured) },
+    ];
+  }
   if (s.settingsPage === "jellyfin") {
     const signedIn = s.account?.signedIn ?? false;
     const f = s.form;
@@ -150,11 +187,12 @@ export function settingRows(s: State): SettingRow[] {
   return [
     { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+ and how profile 7 files play." },
     { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
+    { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
     { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? `Signed in as ${s.account.user ?? "?"}.` : "Sign in to play your library." },
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", jellyfin: "Jellyfin" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", ratings: "Ratings", jellyfin: "Jellyfin" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -168,6 +206,11 @@ export function capabilityLine(s: State): string {
     const formats = [a.truehd && "TrueHD/Atmos", a.eac3 && "Dolby Digital Plus", a.ac3 && "Dolby Digital", a.dtsHd && "DTS-HD", a.dts && "DTS"].filter(Boolean);
     return `The receiver takes PCM up to ${a.pcmChannels || 2} channels${formats.length ? ` and ${formats.join(", ")}` : ""}.`;
   }
+  if (s.settingsPage === "ratings") {
+    if (s.notice) return s.notice;
+    const r = s.ratings;
+    return r?.configured ? `Scores for ${r.fetched} of ${r.titles} titles so far.` : "Without a key the server's own scores are shown.";
+  }
   return s.notice;
 }
 
@@ -179,7 +222,7 @@ function settingsKey(s: State, k: string): State {
     return { ...s, kb: result.kb };
   }
   if (k === "Escape" || k === "Backspace") {
-    return s.settingsPage === "menu" ? { ...s, route: "home", zone: "tabs" } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
+    return s.settingsPage === "menu" ? { ...s, dialog: null, zone: "tabs" } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
   }
   const list = settingRows(s);
   if (k === "ArrowUp") return { ...s, setRow: clamp(s.setRow - 1, 0, list.length - 1) };
@@ -208,23 +251,44 @@ function settingsKey(s: State, k: string): State {
   return s;
 }
 
+/** What the episode row shows: the episodes of the server, the bundled ones without a server. */
+export type EpisodeCard = { key: string; id: string; title: string; subtitle: string; progress?: number };
+
+const premiereText = (iso: string | undefined) => (iso ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}` : "");
+
+export function episodeCards(s: State): EpisodeCard[] {
+  const live = s.detail?.episodes ?? [];
+  if (live.length) {
+    return live.map((e) => ({ key: e.id, id: e.id, title: `${e.episode ?? ""}.  ${e.title}`, subtitle: `${fmtRuntime(e.runtimeMin)}  ·  ${premiereText(e.premiere)}`, progress: e.progress }));
+  }
+  return fixtureEpisodes.map((e) => ({ key: String(e.n), id: s.detailId, title: `${e.n}.  ${e.title}`, subtitle: `${e.runtime}  ·  ${e.date}`, progress: e.progress }));
+}
+
+/** The episode the main button plays: the first one that was started, else the first. */
+export function resumeEpisode(s: State): number {
+  const cards = episodeCards(s);
+  const started = cards.findIndex((c) => (c.progress ?? 0) > 0);
+  return started >= 0 ? started : 0;
+}
+
 function detailKey(s: State, k: string): State {
-  const item = library.find((i) => i.id === s.detailId)!;
-  const isSeries = item.kind === "series";
+  const item = itemById(s.detailId);
+  const isSeries = item?.kind === "series";
+  const cards = episodeCards(s);
   if (k === "Escape" || k === "Backspace") return { ...s, route: "home" };
   if (s.detailZone === "episodes") {
-    if (k === "ArrowLeft") return { ...s, ep: clamp(s.ep - 1, 0, episodes.length - 1) };
-    if (k === "ArrowRight") return { ...s, ep: clamp(s.ep + 1, 0, episodes.length - 1) };
+    if (k === "ArrowLeft") return { ...s, ep: clamp(s.ep - 1, 0, cards.length - 1) };
+    if (k === "ArrowRight") return { ...s, ep: clamp(s.ep + 1, 0, cards.length - 1) };
     if (k === "ArrowUp") return { ...s, detailZone: "button" };
-    if (k === "Enter") return startPlayer(s);
+    if (k === "Enter") return startPlayer(s, cards[s.ep]?.id ?? s.detailId);
     return s;
   }
-  if (k === "ArrowDown" && isSeries) return { ...s, detailZone: "episodes" };
-  if (k === "Enter") return startPlayer(s);
+  if (k === "ArrowDown" && isSeries) return { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
+  if (k === "Enter") return startPlayer(s, isSeries ? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
   return s;
 }
 
-const startPlayer = (s: State): State => ({ ...s, route: "player", osd: true, pzone: "transport", pidx: 3, menu: null, playing: true, pos: 0.0006, seek: null });
+const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", playId, osd: true, pzone: "transport", pidx: 3, menu: null, playing: true, pos: 0.0006, seek: null });
 
 /** Jumps by a number of seconds: the bar moves at once and the server is asked to follow. */
 const jump = (s: State, seconds: number): State => {
@@ -235,7 +299,8 @@ const jump = (s: State, seconds: number): State => {
 
 function playerKey(s: State, k: string): State {
   if (s.menu) {
-    const n = (s.menu === "audio" ? audioTracks : subtitleTracks).length + (s.menu === "subs" ? 1 : 0);
+    const item = itemById(s.detailId);
+    const n = (s.menu === "audio" ? audioMenu(item) : subtitleMenu(item)).length + (s.menu === "subs" ? 1 : 0);
     if (k === "ArrowUp") return { ...s, menuIdx: clamp(s.menuIdx - 1, 0, n - 1) };
     if (k === "ArrowDown") return { ...s, menuIdx: clamp(s.menuIdx + 1, 0, n - 1) };
     if (k === "Enter" || k === "Escape" || k === "Backspace") return { ...s, menu: null };
@@ -294,6 +359,28 @@ function Badges({ item }: { item: Item }) {
   return <>{item.badges.map((b) => <span className="badge" key={b}>{b}</span>)}</>;
 }
 
+function Marks({ item }: { item: Item }) {
+  return (
+    <>
+      {detailMarks(item).map((b) =>
+        b === "DOLBY VISION" ? <DolbyVisionLogo key={b} /> : b === "ATMOS" ? <DolbyAtmosLogo key={b} /> : <span className="badge" key={b}>{b}</span>)}
+    </>
+  );
+}
+
+/** The scores of the other services: IMDb, Rotten Tomatoes and Metacritic. */
+function ScoreChips({ item }: { item: Item }) {
+  const r = item.ratings;
+  if (!r) return null;
+  return (
+    <>
+      {r.imdb != null && <ImdbMark score={r.imdb} />}
+      {r.rottenTomatoes != null && <TomatoMark score={r.rottenTomatoes} />}
+      {r.metacritic != null && <MetacriticMark score={r.metacritic} />}
+    </>
+  );
+}
+
 function Meta({ item }: { item: Item }) {
   return (
     <>
@@ -350,35 +437,69 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 
 const clockText = () => new Date(2026, 11, 9, 15, 49).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
-function Settings({ s }: { s: State }) {
+/** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
+function SettingsDialog({ s }: { s: State }) {
   const list = settingRows(s);
   const title = pageTitles[s.settingsPage];
   const pitch = 104;
+  const visible = 6;
+  const first = clamp(s.setRow - (visible - 2), 0, Math.max(0, list.length - visible));
   return (
-    <div className="page settings">
-      <div className="scrim-top" /><div className="scrim-bottom" />
-      <div className="tabs">
-        {tabs.map((t) => <div key={t} className={cx("tab", t === "Settings" && "cur")}>{t}</div>)}
-      </div>
-      <div className="clock">{clockText()}</div>
-      <div className="stitle">Settings{title && <span className="sub"> › {title}</span>}</div>
-      <div className="slist">
-        {list.map((r, i) => {
-          const locked = r.kind === "toggle" && !r.enabled || r.kind === "action" && !r.enabled;
-          return (
-            <div key={`${s.settingsPage}-${i}`} className={cx("srow", s.setRow === i && "f", locked && "off")} style={{ top: i * pitch }}>
-              <div className="slabel">{r.label}</div>
-              <div className="sdesc">{r.desc}</div>
-              {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
-              {r.kind === "number" && <div className="svalue">‹ {r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
-              {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
-              {r.kind === "link" && <div className="schev">›</div>}
-            </div>
-          );
-        })}
-        <div className="sinfo" style={{ top: list.length * pitch + 12 }}>{capabilityLine(s)}</div>
+    <div className="dialog-layer">
+      <div className="dialog-scrim" />
+      <div className="dialog settings">
+        <div className="stitle">Settings{title && <span className="sub"> › {title}</span>}</div>
+        <div className="sview" style={{ height: visible * pitch }}>
+          <div className="slist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)` }}>
+            {list.map((r, i) => {
+              const locked = r.kind === "toggle" && !r.enabled || r.kind === "action" && !r.enabled;
+              return (
+                <div key={`${s.settingsPage}-${i}`} className={cx("srow", s.setRow === i && "f", locked && "off")} style={{ top: i * pitch }}>
+                  <div className="slabel">{r.label}</div>
+                  <div className="sdesc">{r.desc}</div>
+                  {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
+                  {r.kind === "number" && <div className="svalue">‹ {r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
+                  {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
+                  {r.kind === "link" && <div className="schev">›</div>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <div className="sinfo">{capabilityLine(s)}</div>
+        {first > 0 && <div className="more up">⌃</div>}
+        {first + visible < list.length && <div className="more down">⌄</div>}
       </div>
       {s.kb && <Keyboard kb={s.kb} />}
+    </div>
+  );
+}
+
+/** Power off, restart or leave for Kodi. */
+function PowerDialog({ s }: { s: State }) {
+  const list = powerRows(s);
+  const cancel = list.length;
+  const busy = s.powerChosen ? powerChoices.find((c) => c.id === s.powerChosen) : undefined;
+  const messages: Record<string, string> = { poweroff: "Shutting down…", reboot: "Restarting…", kodi: "Starting Kodi…" };
+  return (
+    <div className="dialog-layer">
+      <div className="dialog-scrim" />
+      <div className="dialog power">
+        <div className="stitle">Power</div>
+        {busy ? (
+          <div className="pbusy">{messages[busy.id]}</div>
+        ) : (
+          <div className="plist">
+            {[...list.map((c) => ({ id: c.id as string, label: c.label, desc: c.desc })), { id: "cancel", label: "Cancel", desc: "Close this dialog." }].map((c, i) => (
+              <div key={c.id} className={cx("srow", s.powerRow === i && "f")} style={{ top: i * 104 }}>
+                <div className="slabel">{c.label}</div>
+                <div className="sdesc">{c.desc}</div>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="sinfo">{busy ? "" : list.length ? "" : "The server offers no power actions."}</div>
+      </div>
     </div>
   );
 }
@@ -393,6 +514,9 @@ function Home({ s }: { s: State }) {
       <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
       <div className="tabs">
         {tabs.map((t, i) => <div key={t} className={cx("tab", i === 0 && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
+      </div>
+      <div className={cx("power-btn", s.zone === "tabs" && s.tab === powerTab && "focus")} aria-label="Power">
+        <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
       </div>
       <div className="clock">{clockText()}</div>
       <div className={cx("hero", s.row > 0 && s.zone === "rows" && "hidden")}>
@@ -422,8 +546,15 @@ function Home({ s }: { s: State }) {
 }
 
 function Detail({ s }: { s: State }) {
-  const item = library.find((i) => i.id === s.detailId)!;
+  const base = itemById(s.detailId);
+  if (!base) return <div className="page detail" />;
+  const item = s.detail?.item ?? base;
   const isSeries = item.kind === "series";
+  const cards = episodeCards(s);
+  const first = cards[resumeEpisode(s)];
+  const started = (first?.progress ?? 0) > 0;
+  const firstEpisode = s.detail?.episodes[resumeEpisode(s)];
+  const label = isSeries ? `${started ? "Resume" : "Play"} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : "Play";
   return (
     <div className="page detail">
       <Backdrop id={item.id} />
@@ -432,24 +563,28 @@ function Detail({ s }: { s: State }) {
       <div className="page-in" key={item.id}>
         <Logo item={item} cls="logo" />
         <div className="meta">
-          <span>{isSeries ? `S1 E1  ·  ${episodes[0].title}  ·  ${episodes[0].runtime}` : metaLine(item)}</span>
-          {item.rating != null && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
-          <Badges item={item} />
+          <span>{isSeries ? `${cards.length} episodes  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
+          {item.officialRating && <span className="badge">{item.officialRating}</span>}
+        </div>
+        <div className="meta marks">
+          {item.rating != null && !item.ratings?.imdb && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
+          <ScoreChips item={item} />
+          <Marks item={item} />
         </div>
         <div className="plot">{item.plot}</div>
         <div className={cx("pill", s.detailZone === "button" && "f")} style={{ left: 110, top: 516, width: isSeries ? 316 : 250 }}>
-          <span className="tri" />{isSeries ? "Resume S1 E1" : "Play"}
+          <span className="tri" />{label}
         </div>
         {isSeries && (
           <>
-            <div className="caption">{episodes[s.ep].title}</div>
+            <div className="caption">{cards[s.ep]?.title.replace(/^\d+\.\s+/, "")}</div>
             <div className="rows" style={{ top: 0 }}>
               <div className="row" style={{ top: 584 }}>
                 <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 74 }}>
-                  {episodes.map((e, i) => (
-                    <Card key={e.n} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}
-                      item={{ ...item, id: item.id, title: `${e.n}.  ${e.title}`, progress: e.progress, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
-                        kind: "episode", subtitle: `${e.runtime}  ·  ${e.date}` } as Item & { subtitle: string }} />
+                  {cards.map((e, i) => (
+                    <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}
+                      item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
+                        kind: "episode", subtitle: e.subtitle } as Item & { subtitle: string }} />
                   ))}
                 </div>
               </div>
@@ -468,7 +603,7 @@ const hms = (sec: number) => {
 };
 
 function Player({ s }: { s: State }) {
-  const item = library.find((i) => i.id === s.detailId)!;
+  const item = itemById(s.detailId) ?? { id: s.detailId, kind: "movie", title: "", year: null, rating: null, runtimeMin: null, genres: [], plot: "", badges: [] } as Item;
   const live = s.live;
   const total = live?.durationMs ? live.durationMs / 1000 : 3720;
   const stateLabel = live
@@ -485,7 +620,7 @@ function Player({ s }: { s: State }) {
     subtitles: { size: 72, left: 1308, top: 768 }, audio: { size: 72, left: 1394, top: 768 }, settings: { size: 72, left: 1480, top: 768 },
     moon: { size: 72, left: 1566, top: 768 }, info: { size: 72, left: 1652, top: 768 },
   };
-  const menuItems = s.menu === "audio" ? audioTracks : subtitleTracks;
+  const menuItems = s.menu === "audio" ? audioMenu(item) : subtitleMenu(item);
   const rowsN = menuItems.length + (s.menu === "subs" ? 1 : 0);
   return (
     <div className="page player">
@@ -503,7 +638,7 @@ function Player({ s }: { s: State }) {
         <div className="scrim-bottom" style={{ top: 640, height: 440 }} />
         <div className="top">
           <Logo item={item} cls="title-logo" />
-          <div className="subtitle">{item.kind === "series" ? `S1 E1  ·  ${episodes[0].title}` : metaLine(item)}</div>
+          <div className="subtitle">{item.kind === "series" ? (episodeCards(s)[s.ep]?.title.replace(/^\d+\.\s+/, "") ?? "") : metaLine(item)}</div>
           <div className="clock">{clockText()}</div>
           <div className="endtime">Ends at {endsAt}</div>
         </div>
@@ -584,7 +719,7 @@ export function App() {
   useEffect(() => {
     if (s.route !== "player") return;
     let cancelled = false;
-    void api.play(s.detailId).then((status) => {
+    void api.play(s.playId || s.detailId).then((status) => {
       if (!cancelled && status) dispatch({ type: "set", patch: { live: status } });
     });
     const poll = setInterval(async () => {
@@ -600,18 +735,43 @@ export function App() {
       void api.stop();
       dispatch({ type: "set", patch: { live: null } });
     };
-  }, [s.route, s.detailId]);
+  }, [s.route, s.detailId, s.playId]);
 
-  // the settings screen reads the settings, the capabilities of the display and the receiver and the account when it opens
+  // the settings dialog reads the settings, the capabilities of the display and the receiver, the account and the scores when it opens
   useEffect(() => {
-    if (s.route !== "settings") return;
+    if (s.dialog !== "settings") return;
     let cancelled = false;
-    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status()]).then(([settings, display, account]) => {
-      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account } });
+    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status()]).then(([settings, display, account, ratings]) => {
+      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings } });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.route]);
+  }, [s.dialog]);
+
+  // the power dialog asks the server which actions it offers
+  useEffect(() => {
+    if (s.dialog !== "power") return;
+    let cancelled = false;
+    void powerApi.actions().then((actions) => { if (!cancelled) dispatch({ type: "set", patch: { powerActions: actions } }); });
+    return () => { cancelled = true; };
+  }, [s.dialog]);
+
+  // an action chosen in the power dialog is sent once; the dialog stays up with its message while the box goes down
+  useEffect(() => {
+    if (!s.powerChosen) return;
+    void powerApi.run(s.powerChosen).then((result) => {
+      if (!result.ok) dispatch({ type: "set", patch: { powerChosen: "", dialog: null } });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.powerChosen]);
+
+  // the details screen asks the server for the tracks, the scores and the episodes of its title
+  useEffect(() => {
+    if (s.route !== "detail" || !s.detailId) return;
+    let cancelled = false;
+    void loadDetail(s.detailId).then((detail) => { if (!cancelled && detail) dispatch({ type: "set", patch: { detail } }); });
+    return () => { cancelled = true; };
+  }, [s.route === "detail", s.detailId]);
 
   // a sign-in or sign-out is sent to the server once; the password and the token are cleared as soon as they are sent
   useEffect(() => {
@@ -621,11 +781,19 @@ export function App() {
     const request =
       act === "login" ? accountApi.login(address, s.form.user, s.form.password)
       : act === "token" ? accountApi.token(address, s.form.token)
+      : act === "saveKey" ? ratingsApi.setKey(s.form.omdbKey)
+      : act === "forgetKey" ? ratingsApi.forget()
       : accountApi.logout();
-    dispatch({ type: "set", patch: { act: null, form: { ...s.form, password: "", token: "" } } });
+    dispatch({ type: "set", patch: { act: null, form: { ...s.form, password: "", token: "", omdbKey: "" } } });
     void request.then((result) => {
-      if (result.ok) dispatch({ type: "set", patch: { account: result.data, notice: act === "logout" ? "Signed out." : `Signed in as ${result.data.user ?? "?"}.` } });
-      else dispatch({ type: "set", patch: { notice: result.error } });
+      if (act === "saveKey" || act === "forgetKey") {
+        if (result.ok) dispatch({ type: "set", patch: { ratings: result.data as RatingsStatus, notice: act === "saveKey" ? "Key saved. The scores are being fetched." : "Key forgotten." } });
+        else dispatch({ type: "set", patch: { notice: result.error } });
+        return;
+      }
+      const account = result as { ok: true; data: AccountData } | { ok: false; error: string };
+      if (account.ok) dispatch({ type: "set", patch: { account: account.data, notice: act === "logout" ? "Signed out." : `Signed in as ${account.data.user ?? "?"}.` } });
+      else dispatch({ type: "set", patch: { notice: account.error } });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.act]);
@@ -674,7 +842,8 @@ export function App() {
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
       {s.route === "home" && <Home s={s} />}
-      {s.route === "settings" && <Settings s={s} />}
+      {s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
+      {s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
       {s.route === "detail" && <Detail s={s} />}
       {s.route === "player" && <Player s={s} />}
     </div>

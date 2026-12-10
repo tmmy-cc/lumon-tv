@@ -1,5 +1,14 @@
 import raw from "../fixtures/library.json";
 
+export type Ratings = { imdb?: number; rottenTomatoes?: number; metacritic?: number };
+export type AudioTrackInfo = { language: string; format: string; channels: number; atmos: boolean; dtsx: boolean; default: boolean };
+export type SubtitleInfo = { language: string; forced: boolean; default: boolean; sdh: boolean };
+export type MediaInfo = {
+  video?: { codec: string; width: number; height: number; range: string; dvProfile?: number };
+  audio: AudioTrackInfo[];
+  subtitles: SubtitleInfo[];
+};
+
 export type Item = {
   id: string;
   kind: "movie" | "series" | "episode";
@@ -13,6 +22,16 @@ export type Item = {
   progress?: number;
   unwatched?: number;
   subtitle?: string;
+  /** The scores of IMDb, Rotten Tomatoes and Metacritic; the server fills in what it has. */
+  ratings?: Ratings;
+  media?: MediaInfo;
+  officialRating?: string;
+  tagline?: string;
+  /** Episodes: the series, season and episode, and the premiere date (`2026-11-24`). */
+  seriesId?: string;
+  season?: number;
+  episode?: number;
+  premiere?: string;
 };
 
 export type Row = {
@@ -25,6 +44,10 @@ export type Row = {
 export type Episode = { n: number; title: string; runtime: string; date: string; progress?: number };
 
 export const library = raw as Item[];
+
+/** Every item the server has sent, by id; the bundled fixture stands in without a server. */
+const known = new Map<string, Item>();
+export const itemById = (id: string): Item | undefined => known.get(id) ?? library.find((i) => i.id === id);
 
 export const art = (id: string, file: "poster.jpg" | "card.jpg" | "backdrop.jpg" | "logo.png") =>
   `${import.meta.env.BASE_URL}art/${id}/${file}`;
@@ -80,9 +103,26 @@ export async function loadRows(): Promise<void> {
     const response = await fetch(`${import.meta.env.BASE_URL}api/rows`);
     if (!response.ok) return;
     const body = (await response.json()) as { rows: Row[] };
-    if (body.rows.length) rows = body.rows;
+    if (body.rows.length) {
+      rows = body.rows;
+      for (const row of body.rows) for (const item of row.items) known.set(item.id, item);
+    }
   } catch {
     /* standalone: keep the fixture */
+  }
+}
+
+/** A title with its tracks and, for a series, its episodes (`/api/item/:id`); null without a server. */
+export type Detail = { item: Item; episodes: Item[] };
+export async function loadDetail(id: string): Promise<Detail | null> {
+  try {
+    const response = await fetch(`${import.meta.env.BASE_URL}api/item/${encodeURIComponent(id)}`);
+    if (!response.ok) return null;
+    const detail = (await response.json()) as Detail;
+    known.set(detail.item.id, detail.item);
+    return detail;
+  } catch {
+    return null;
   }
 }
 
@@ -106,6 +146,19 @@ export const subtitleTracks = [
   { lang: "German", detail: "Forced", current: false },
   { lang: "English", detail: "SDH", current: false },
 ];
+
+const channelLayout = (n: number) => (n === 2 ? "2.0" : n === 6 ? "5.1" : n === 8 ? "7.1" : n === 1 ? "1.0" : n ? `${n}ch` : "");
+
+/** `Dolby Digital+ Atmos 5.1` */
+export const audioDetail = (a: AudioTrackInfo) => [a.format, a.atmos ? "Atmos" : a.dtsx ? "DTS:X" : "", channelLayout(a.channels)].filter(Boolean).join(" ");
+
+/** The tracks of the player menus: those of the file, the fixture without a server. */
+export const audioMenu = (item: Item | undefined) =>
+  item?.media?.audio.length ? item.media.audio.map((a) => ({ lang: a.language, detail: audioDetail(a), current: a.default })) : audioTracks;
+export const subtitleMenu = (item: Item | undefined) =>
+  item?.media?.subtitles.length
+    ? item.media.subtitles.map((t) => ({ lang: t.language, detail: [t.forced && "Forced", t.sdh && "SDH"].filter(Boolean).join(" "), current: false }))
+    : item?.media ? [] : subtitleTracks;
 
 export const fmtRuntime = (min: number | null) =>
   min == null ? "" : min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`;
@@ -152,6 +205,21 @@ export const api = {
   pause: (paused: boolean) => post("api/pause", { paused }),
   seek: (positionMs: number) => post("api/seek", { positionMs }),
   player: () => call("api/player"),
+};
+
+/** The state of the scores fetched from OMDb (`/api/ratings`). */
+export type RatingsStatus = { configured: boolean; titles: number; fetched: number };
+
+export const ratingsApi = {
+  status: () => getJson<RatingsStatus>("api/ratings"),
+  setKey: (key: string) => postJson<RatingsStatus>("api/ratings/key", { key }),
+  forget: () => postJson<RatingsStatus>("api/ratings/forget"),
+};
+
+/** The shutdown dialog (`/api/power`). */
+export const powerApi = {
+  actions: async () => (await getJson<{ actions: string[] }>("api/power"))?.actions ?? null,
+  run: (action: string) => postJson<{ ok: boolean }>("api/power", { action }),
 };
 
 /** The user's settings (`/api/settings`) and what the display and the receiver support (`/api/display`). */
