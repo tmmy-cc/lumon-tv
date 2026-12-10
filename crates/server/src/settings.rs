@@ -21,8 +21,8 @@ pub struct Settings {
     pub passthrough_dts: bool,
     pub passthrough_dts_hd: bool,
     pub passthrough_truehd: bool,
-    /// How much later (earlier when negative) the receiver plays the sound of each passed-through format, in
-    /// milliseconds; the picture is shifted to match.
+    /// How much later (earlier when negative) than it leaves the box the sound of each passed-through format is heard,
+    /// against the delay of the display, in milliseconds; the picture is shifted to match.
     pub delay_ac3_ms: i32,
     pub delay_eac3_ms: i32,
     pub delay_dts_ms: i32,
@@ -46,10 +46,10 @@ impl Default for Settings {
             passthrough_dts: true,
             passthrough_dts_hd: true,
             passthrough_truehd: true,
-            delay_ac3_ms: 0,
-            delay_eac3_ms: 0,
-            delay_dts_ms: -300,
-            delay_truehd_ms: -150,
+            delay_ac3_ms: 250,
+            delay_eac3_ms: 250,
+            delay_dts_ms: -50,
+            delay_truehd_ms: 100,
             subtitle_size: "medium".to_string(),
             downmix_stereo: false,
             night_mode: false,
@@ -96,10 +96,31 @@ pub struct Stored {
     pub omdb_key: Option<Secret>,
 }
 
+/// Marks a file whose receiver delays count from the sound card's position.
+const DELAYS_MARK: &str = "delaysFromSoundCard";
+/// Files without the mark hold delays that count from a picture 250 ms later: the pre-roll of the sound (192 ms) and
+/// the way of a frame through the video layer at 24 Hz (62 ms on average).
+const OLD_DELAY_ORIGIN_MS: i64 = 250;
+
+/// Converts the delays of a file without the mark, so that the picture stays where the user put it.
+fn convert_delays(file: &mut Value) {
+    let Some(file) = file.as_object_mut().filter(|f| !f.contains_key(DELAYS_MARK)) else { return };
+    for key in ["delayAc3Ms", "delayEac3Ms", "delayDtsMs", "delayTruehdMs"] {
+        if let Some(ms) = file.get(key).and_then(Value::as_i64) {
+            file.insert(key.to_string(), ms.saturating_add(OLD_DELAY_ORIGIN_MS).clamp(-1000, 1000).into());
+        }
+    }
+}
+
 impl Stored {
     /// The file's content; the defaults and no account when it is missing or unreadable.
     pub fn load(path: &Path) -> Stored {
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        let read = || {
+            let mut file: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+            convert_delays(&mut file);
+            serde_json::from_value(file).ok()
+        };
+        read().unwrap_or_default()
     }
 
     /// Writes the file whole (a half-written settings file must not exist) and readable by its owner only,
@@ -108,6 +129,8 @@ impl Stored {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let mut file = serde_json::to_value(self)?;
+        file[DELAYS_MARK] = true.into();
         let tmp = path.with_extension("tmp");
         // the file holds tokens: it is created readable by its owner only, not changed to it afterwards
         let mut options = std::fs::OpenOptions::new();
@@ -117,7 +140,7 @@ impl Stored {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        std::io::Write::write_all(&mut options.open(&tmp)?, &serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        std::io::Write::write_all(&mut options.open(&tmp)?, &serde_json::to_vec_pretty(&file)?)?;
         std::fs::rename(tmp, path)
     }
 }
@@ -221,6 +244,20 @@ mod tests {
     }
 
     #[test]
+    fn the_delays_of_an_older_file_are_converted_once() {
+        let dir = std::env::temp_dir().join(format!("lumen-settings-delays-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"delayAc3Ms": 0, "delayEac3Ms": 100, "delayDtsMs": -300}"#).unwrap();
+        let delays = |s: &Stored| (s.settings.delay_ac3_ms, s.settings.delay_eac3_ms, s.settings.delay_dts_ms, s.settings.delay_truehd_ms);
+        let stored = Stored::load(&path);
+        assert_eq!(delays(&stored), (250, 350, -50, 100), "a delay that is not in the file has the default");
+        stored.save(&path).unwrap();
+        assert_eq!(delays(&Stored::load(&path)), (250, 350, -50, 100));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_missing_or_broken_file_gives_the_defaults() {
         let dir = std::env::temp_dir().join(format!("lumen-settings-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -244,7 +281,7 @@ mod tests {
         assert!(!base.merged(&json!({ "passthroughTruehd": false })).passthrough_truehd);
         assert_eq!(base.merged(&json!({ "delayDtsMs": -150 })).delay_dts_ms, -150);
         assert_eq!(base.merged(&json!({ "subtitleSize": "large" })).subtitle_size, "large");
-        assert_eq!(base.merged(&json!({ "delayDtsMs": "x" })).delay_dts_ms, -300, "a text is not a delay");
+        assert_eq!(base.merged(&json!({ "delayDtsMs": "x" })).delay_dts_ms, -50, "a text is not a delay");
         assert!(base.merged(&json!({ "dolbyVision": false, "hdr10Plus": false })).convert_dv_to_81 == false, "other keys stay");
         assert!(!base.merged(&json!({ "unknown": true })).convert_dv_to_81);
         assert!(!base.merged(&json!("nonsense")).convert_dv_to_81);
