@@ -307,20 +307,17 @@ pub fn badges(streams: &[MediaStream]) -> Vec<String> {
             out.push("HDR10+".to_string());
         }
     }
-    let best_audio = streams
-        .iter()
-        .filter(|s| s.kind == "Audio")
-        .max_by_key(|s| s.channels.unwrap_or(0));
-    if let Some(audio) = best_audio {
-        let title = audio.display_title.as_deref().unwrap_or("").to_lowercase();
-        if title.contains("atmos") {
-            out.push("ATMOS".to_string());
-        } else {
-            match audio.channels.unwrap_or(0) {
-                8 => out.push("7.1".to_string()),
-                6 => out.push("5.1".to_string()),
-                _ => {}
-            }
+    let audio: Vec<&MediaStream> = streams.iter().filter(|s| s.kind == "Audio").collect();
+    let atmos = |s: &&MediaStream| {
+        s.audio_spatial_format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("DolbyAtmos")) || s.display_title.as_deref().unwrap_or("").to_lowercase().contains("atmos")
+    };
+    if audio.iter().any(|s| atmos(&s)) {
+        out.push("ATMOS".to_string());
+    } else if let Some(best) = audio.iter().max_by_key(|s| s.channels.unwrap_or(0)) {
+        match best.channels.unwrap_or(0) {
+            8 => out.push("7.1".to_string()),
+            6 => out.push("5.1".to_string()),
+            _ => {}
         }
     }
     out
@@ -342,6 +339,13 @@ mod tests {
     fn dolby_vision_4k_with_atmos() {
         let streams = [video(3840, "DOVIWithHDR10"), audio(6, "English - Dolby Digital+ Atmos - 5.1"), audio(2, "German - AAC - Stereo")];
         assert_eq!(badges(&streams), ["4K", "DOLBY VISION", "ATMOS"]);
+    }
+
+    #[test]
+    fn atmos_is_found_by_the_spatial_format_of_a_track_even_when_the_title_does_not_say_so() {
+        let mut track = audio(6, "English - Dolby Digital+ - 5.1");
+        track.audio_spatial_format = Some("DolbyAtmos".into());
+        assert_eq!(badges(&[video(1920, "SDR"), audio(8, "TrueHD 7.1"), track]), ["HD", "ATMOS"]);
     }
 
     #[test]
