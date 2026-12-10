@@ -1,6 +1,6 @@
 # Lumon TV
 
-The repository, the crates (`lumen-server`, `lumen-shell`) and the service (`lumen.service`) keep the name lumen-player.
+The repository, the crates (`lumen-server`, `lumon-shell-ultralight`) and the service (`lumen.service`) keep the name lumen-player.
 
 A Rust server and a React UI that replace Kodi's interface on the CoreELEC box
 (`coreelec.local`, Amlogic S905-class SoC with a Mali-G310 GPU). The UI
