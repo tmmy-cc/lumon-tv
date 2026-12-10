@@ -18,7 +18,7 @@ use std::io::Read;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
-const FIELDS: &str = "Overview,Genres,MediaStreams,DateLastSaved,ProviderIds,CriticRating,OfficialRating,Taglines,PremiereDate";
+const FIELDS: &str = "Overview,Genres,MediaStreams,DateLastSaved,DateCreated,ProviderIds,CriticRating,OfficialRating,Taglines,PremiereDate";
 const PAGE: usize = 200;
 
 #[derive(Deserialize)]
@@ -41,6 +41,15 @@ pub struct Session {
 struct ApiUser {
     id: String,
     name: String,
+    #[serde(default)]
+    policy: Option<ApiPolicy>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct ApiPolicy {
+    #[serde(default)]
+    is_administrator: bool,
 }
 
 #[derive(Deserialize)]
@@ -87,11 +96,27 @@ pub fn authenticate(address: &str, username: &str, password: &str) -> Result<Ses
     Ok(Session { token: result.access_token, user_id: result.user.id, user_name: result.user.name })
 }
 
-/// Checks an access token (an API key made in the Jellyfin dashboard, or one from an earlier sign-in) and finds its user.
-pub fn identify(address: &str, token: &str) -> Result<Session> {
+/// Checks an access token and finds its user. A token from an earlier sign-in belongs to a user. An API key made in the
+/// dashboard belongs to none: the user is then the one called `username`, else the first administrator.
+pub fn identify(address: &str, token: &str, username: Option<&str>) -> Result<Session> {
     let base = normalize_url(address);
-    let response = agent().get(&format!("{base}/Users/Me")).set("X-Emby-Token", token).call().map_err(describe)?;
-    let user: ApiUser = response.into_json()?;
+    match agent().get(&format!("{base}/Users/Me")).set("X-Emby-Token", token).call() {
+        Ok(response) => {
+            let user: ApiUser = response.into_json()?;
+            return Ok(Session { token: token.to_string(), user_id: user.id, user_name: user.name });
+        }
+        Err(error @ ureq::Error::Transport(_)) => return Err(describe(error)),
+        Err(_) => {}
+    }
+    let users: Vec<ApiUser> = agent().get(&format!("{base}/Users")).set("X-Emby-Token", token).call().map_err(describe)?.into_json()?;
+    let wanted = username.map(str::trim).filter(|n| !n.is_empty());
+    let user = match wanted {
+        Some(name) => users.into_iter().find(|u| u.name.eq_ignore_ascii_case(name)).ok_or("the server has no user of that name")?,
+        None => {
+            let admin = users.iter().position(|u| u.policy.as_ref().is_some_and(|p| p.is_administrator)).unwrap_or(0);
+            users.into_iter().nth(admin).ok_or("the server has no users")?
+        }
+    };
     Ok(Session { token: token.to_string(), user_id: user.id, user_name: user.name })
 }
 
@@ -302,15 +327,49 @@ mod tests {
     #[test]
     fn a_token_is_checked_by_asking_who_it_belongs_to() {
         let (url, request) = answer_once("200 OK", r#"{"Id":"u9","Name":"kodi"}"#);
-        let session = identify(&url, "apikey").unwrap();
+        let session = identify(&url, "apikey", None).unwrap();
         assert_eq!((session.user_id.as_str(), session.user_name.as_str(), session.token.as_str()), ("u9", "kodi", "apikey"));
         let request = request.join().unwrap();
         assert!(request.starts_with("GET /Users/Me") && request.to_lowercase().contains("x-emby-token: apikey"), "{request}");
     }
 
+    /// A server that answers the requests of a test one after the other.
+    fn answer_each(answers: Vec<(&'static str, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut lines = Vec::new();
+            for (status, body) in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                lines.push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string());
+                let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+            lines
+        });
+        (url, handle)
+    }
+
+    const USERS: &str = r#"[{"Id":"u1","Name":"clara","Policy":{"IsAdministrator":false}},{"Id":"u2","Name":"Thommy","Policy":{"IsAdministrator":true}}]"#;
+
+    #[test]
+    fn an_api_key_has_no_user_so_the_named_one_or_the_first_administrator_is_taken() {
+        let (url, lines) = answer_each(vec![("400 Bad Request", "{}"), ("200 OK", USERS)]);
+        let session = identify(&url, "key", Some("thommy")).unwrap();
+        assert_eq!((session.user_id.as_str(), session.user_name.as_str()), ("u2", "Thommy"));
+        assert!(lines.join().unwrap()[1].starts_with("GET /Users "));
+        let (url, _) = answer_each(vec![("400 Bad Request", "{}"), ("200 OK", USERS)]);
+        assert_eq!(identify(&url, "key", None).unwrap().user_id, "u2", "the administrator");
+        let (url, _) = answer_each(vec![("400 Bad Request", "{}"), ("200 OK", USERS)]);
+        assert!(identify(&url, "key", Some("nobody")).unwrap_err().to_string().contains("no user of that name"));
+        let (url, _) = answer_each(vec![("401 Unauthorized", "{}"), ("401 Unauthorized", "{}")]);
+        assert!(identify(&url, "bad", None).unwrap_err().to_string().contains("refused"));
+    }
+
     #[test]
     fn an_unreachable_server_is_reported_without_the_address_details() {
-        let error = identify("http://127.0.0.1:1", "t").unwrap_err().to_string();
+        let error = identify("http://127.0.0.1:1", "t", None).unwrap_err().to_string();
         assert!(error.contains("cannot reach"), "{error}");
     }
 

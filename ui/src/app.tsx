@@ -179,7 +179,7 @@ export function settingRows(s: State): SettingRow[] {
       { kind: "text", id: "user", label: "User name", desc: "The Jellyfin user to sign in as.", value: f.user, secret: false },
       { kind: "text", id: "password", label: "Password", desc: "Sent to the server once to create an access token; it is not kept.", value: f.password, secret: true },
       { kind: "action", id: "login", label: "Sign in", desc: "Creates an access token and keeps it in the settings file.", enabled: Boolean(address && f.user && f.password) },
-      { kind: "text", id: "token", label: "Access token", desc: "Or paste a token made under Dashboard > API Keys.", value: f.token, secret: true },
+      { kind: "text", id: "token", label: "Access token", desc: "Or paste a token made under Dashboard > API Keys; the user name above says which user it acts as.", value: f.token, secret: true },
       { kind: "action", id: "token", label: "Sign in with the token", desc: "Checks the token and keeps it in the settings file.", enabled: Boolean(address && f.token) },
       { kind: "action", id: "logout", label: "Sign out", desc: signedIn ? `Signed in as ${s.account?.user ?? "?"}. Forgets the token.` : "Not signed in.", enabled: signedIn },
     ];
@@ -780,7 +780,7 @@ export function App() {
     const address = s.form.url || s.account?.url || "";
     const request =
       act === "login" ? accountApi.login(address, s.form.user, s.form.password)
-      : act === "token" ? accountApi.token(address, s.form.token)
+      : act === "token" ? accountApi.token(address, s.form.token, s.form.user)
       : act === "saveKey" ? ratingsApi.setKey(s.form.omdbKey)
       : act === "forgetKey" ? ratingsApi.forget()
       : accountApi.logout();

@@ -20,6 +20,9 @@ pub struct Login {
 pub struct TokenLogin {
     pub url: String,
     pub token: String,
+    /// For an API key, which user it acts as.
+    #[serde(default)]
+    pub username: Option<String>,
 }
 
 fn view(app: &App) -> Value {
@@ -68,7 +71,7 @@ pub async fn login(State(app): State<App>, Json(login): Json<Login>) -> Result<J
 
 pub async fn token(State(app): State<App>, Json(login): Json<TokenLogin>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let url = login.url.clone();
-    let session = tokio::task::spawn_blocking(move || jellyfin::identify(&login.url, &login.token))
+    let session = tokio::task::spawn_blocking(move || jellyfin::identify(&login.url, &login.token, login.username.as_deref()))
         .await
         .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "internal error" }))))?
         .map_err(failure)?;

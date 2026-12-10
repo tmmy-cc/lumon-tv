@@ -283,6 +283,6 @@ export const settingsApi = {
 export const accountApi = {
   status: () => getJson<AccountData>("api/jellyfin"),
   login: (address: string, username: string, password: string) => postJson<AccountData>("api/jellyfin/login", { url: address, username, password }),
-  token: (address: string, token: string) => postJson<AccountData>("api/jellyfin/token", { url: address, token }),
+  token: (address: string, token: string, username: string) => postJson<AccountData>("api/jellyfin/token", { url: address, token, username }),
   logout: () => postJson<AccountData>("api/jellyfin/logout"),
 };
