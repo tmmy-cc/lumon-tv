@@ -26,6 +26,14 @@ pub struct ApiItem {
     pub index_number: Option<u32>,
     pub series_id: Option<String>,
     pub premiere_date: Option<String>,
+    pub chapters: Option<Vec<ApiChapter>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ApiChapter {
+    pub name: Option<String>,
+    pub start_position_ticks: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -99,6 +107,9 @@ pub struct Item {
     pub episode: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub premiere: Option<String>,
+    /// The chapters of the file: start in milliseconds and name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chapters: Vec<Chapter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,12 +153,27 @@ impl From<ApiItem> for Item {
             season: api.parent_index_number,
             episode: api.index_number,
             premiere: api.premiere_date.map(|d| d.chars().take(10).collect()),
+            chapters: api
+                .chapters
+                .unwrap_or_default()
+                .into_iter()
+                .enumerate()
+                .map(|(i, c)| Chapter { start_ms: c.start_position_ticks.unwrap_or(0).max(0) / 10_000, name: c.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Chapter {}", i + 1)) })
+                .collect(),
             progress,
             unwatched: user.unplayed_item_count.filter(|n| *n > 0),
             saved: api.date_last_saved,
             added: api.date_created,
         }
     }
+}
+
+/// A chapter mark of the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chapter {
+    pub start_ms: i64,
+    pub name: String,
 }
 
 /// What a file holds, for the details page.
@@ -401,6 +427,17 @@ mod tests {
         assert_eq!((item.media.audio[1].format.as_str(), item.media.audio[1].atmos), ("DTS-HD MA", false));
         assert_eq!(item.media.subtitles[0], SubtitleTrack { language: "English".into(), forced: false, default: false, sdh: true });
         assert!(item.media.subtitles[1].forced);
+    }
+
+    #[test]
+    fn chapters_come_with_their_start_in_milliseconds_and_a_name() {
+        let json = r#"{"Id":"X","Type":"Movie","Name":"N","Chapters":[{"Name":"Opening","StartPositionTicks":0},{"Name":"","StartPositionTicks":6000000000},{"StartPositionTicks":18000000000}]}"#;
+        let item: Item = serde_json::from_str::<ApiItem>(json).unwrap().into();
+        assert_eq!(item.chapters, vec![
+            Chapter { start_ms: 0, name: "Opening".into() },
+            Chapter { start_ms: 600_000, name: "Chapter 2".into() },
+            Chapter { start_ms: 1_800_000, name: "Chapter 3".into() },
+        ]);
     }
 
     #[test]

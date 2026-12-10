@@ -7,7 +7,7 @@
 mod model;
 mod sync;
 
-pub use model::{badges, AudioTrack, Item, Kind, MediaInfo, MediaStream, SubtitleTrack, VideoTrack};
+pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaStream, SubtitleTrack, VideoTrack};
 pub use sync::{Delta, Library};
 
 use model::ApiItem;
@@ -18,7 +18,7 @@ use std::io::Read;
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
-const FIELDS: &str = "Overview,Genres,MediaStreams,DateLastSaved,DateCreated,ProviderIds,CriticRating,OfficialRating,Taglines,PremiereDate";
+const FIELDS: &str = "Overview,Genres,MediaStreams,DateLastSaved,DateCreated,ProviderIds,CriticRating,OfficialRating,Taglines,PremiereDate,Chapters";
 const PAGE: usize = 200;
 
 #[derive(Deserialize)]
