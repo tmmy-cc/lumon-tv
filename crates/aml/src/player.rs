@@ -5,7 +5,7 @@
 //! holds the pending frame and moves the clock forward by the paused time. The status is
 //! readable at any time from other threads.
 
-use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, SubtitleCue, SubtitleInfo, DvMode, Hdr10, HevcDecoder, HevcDemuxer, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -62,6 +62,38 @@ pub struct Status {
     pub dv_converted: bool,
     /// The audio track that plays, such as `EAC3 5.1`; none when the file has no playable track.
     pub audio: Option<String>,
+    /// The audio and subtitle tracks of the file with the one that plays.
+    pub audio_tracks: Vec<AudioTrackStatus>,
+    pub subtitle_tracks: Vec<SubtitleTrackStatus>,
+    pub audio_track: Option<u64>,
+    pub subtitle_track: Option<u64>,
+    /// The subtitle line on screen now; none between lines and without a subtitle track.
+    pub subtitle_text: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioTrackStatus {
+    pub id: u64,
+    /// `EAC3 5.1`
+    pub label: String,
+    pub language: Option<String>,
+    pub name: Option<String>,
+    pub default: bool,
+    /// The track can be played: its format is passed through and the setting and the receiver allow it.
+    pub playable: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubtitleTrackStatus {
+    pub id: u64,
+    pub codec: String,
+    pub language: Option<String>,
+    pub name: Option<String>,
+    pub default: bool,
+    pub forced: bool,
+    pub hearing_impaired: bool,
+    /// The track holds text; picture subtitles cannot be shown.
+    pub playable: bool,
 }
 
 /// Which compressed audio formats may be sent to the receiver as they are (the setting and the receiver agree).
@@ -90,19 +122,41 @@ impl AudioOptions {
     }
 }
 
-/// The audio track to play and how: the default track of the file among the formats that may be passed through,
-/// else the first of them. `None` when no track can be played (the video plays without sound).
-pub fn choose_audio(tracks: &[AudioInfo], options: AudioOptions) -> Option<(AudioInfo, AudioKind)> {
-    let playable = |t: &AudioInfo| match t.codec.as_str() {
+/// How a track is passed through, `None` when the setting or the receiver does not allow its format (or the file
+/// does not say its sample rate).
+pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
+    if t.sample_rate == 0 {
+        return None;
+    }
+    match t.codec.as_str() {
         "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
         "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
         "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
         "A_TRUEHD" if options.truehd => Some(AudioKind::TrueHd { sample_rate: t.sample_rate }),
         _ => None,
-    };
+    }
+}
+
+/// The audio track to play and how: the default track of the file among the formats that may be passed through,
+/// else the first of them. `None` when no track can be played (the video plays without sound).
+pub fn choose_audio(tracks: &[AudioInfo], options: AudioOptions) -> Option<(AudioInfo, AudioKind)> {
+    let playable = |t: &AudioInfo| audio_kind(t, options);
     let candidates: Vec<&AudioInfo> = tracks.iter().filter(|t| t.sample_rate > 0 && playable(t).is_some()).collect();
     let pick = candidates.iter().find(|t| t.default).or(candidates.first())?;
     playable(pick).map(|kind| ((*pick).clone(), kind))
+}
+
+fn subtitle_status(t: &SubtitleInfo) -> SubtitleTrackStatus {
+    SubtitleTrackStatus {
+        id: t.track,
+        codec: t.codec.clone(),
+        language: t.language.clone(),
+        name: t.name.clone(),
+        default: t.default,
+        forced: t.forced,
+        hearing_impaired: t.hearing_impaired,
+        playable: t.is_text(),
+    }
 }
 
 /// A short name of the track for the screen, such as `EAC3 5.1`.
@@ -163,8 +217,18 @@ struct Shared {
     seek_to: Mutex<Option<u64>>,
     stop_at: Mutex<Option<Instant>>,
     tweaks: Mutex<PlaybackTweaks>,
+    /// An audio track the session is asked to switch to, taken at the next start of a segment.
+    audio_request: Mutex<Option<u64>>,
+    /// The subtitle track that is shown and the lines read for it that are not over yet.
+    subtitles: Mutex<SubtitleState>,
     /// The decoder is closed and opened again at a seek, see `run`.
     reopens_decoder: AtomicBool,
+}
+
+#[derive(Default)]
+struct SubtitleState {
+    track: Option<u64>,
+    cues: Vec<SubtitleCue>,
 }
 
 pub struct Player {
@@ -194,12 +258,19 @@ impl Player {
                 dv: DvMode::Off,
                 dv_converted: false,
                 audio: None,
+                audio_tracks: Vec::new(),
+                subtitle_tracks: Vec::new(),
+                audio_track: None,
+                subtitle_track: None,
+                subtitle_text: None,
             }),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             seek_to: Mutex::new(None),
             stop_at: Mutex::new(None),
             tweaks: Mutex::new(PlaybackTweaks::default()),
+            audio_request: Mutex::new(None),
+            subtitles: Mutex::new(SubtitleState::default()),
             reopens_decoder: AtomicBool::new(false),
         });
         let session = shared.clone();
@@ -214,7 +285,51 @@ impl Player {
     }
 
     pub fn status(&self) -> Status {
-        self.shared.status.lock().unwrap().clone()
+        let mut status = self.shared.status.lock().unwrap().clone();
+        let subtitles = self.shared.subtitles.lock().unwrap();
+        status.subtitle_track = subtitles.track;
+        status.subtitle_text = subtitles
+            .cues
+            .iter()
+            .filter(|cue| cue.start_us <= status.position_us && status.position_us < cue.end_us)
+            .map(|cue| cue.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into();
+        status.subtitle_text = status.subtitle_text.filter(|t| !t.is_empty());
+        status
+    }
+
+    /// Switches to another audio track of the file: the session continues from the current position with the new
+    /// track. Returns false when the track does not exist or cannot be played.
+    pub fn set_audio(&self, track: u64) -> bool {
+        let position = {
+            let status = self.shared.status.lock().unwrap();
+            if !status.audio_tracks.iter().any(|t| t.id == track && t.playable) {
+                return false;
+            }
+            if status.audio_track == Some(track) {
+                return true;
+            }
+            status.position_us
+        };
+        *self.shared.audio_request.lock().unwrap() = Some(track);
+        self.seek(position);
+        true
+    }
+
+    /// Shows the lines of a subtitle track, or none (`None`). Returns false for a track that does not exist or holds
+    /// pictures. The lines appear as the file is read on, so a line already on screen is shown from the next one.
+    pub fn set_subtitle(&self, track: Option<u64>) -> bool {
+        if let Some(id) = track {
+            if !self.shared.status.lock().unwrap().subtitle_tracks.iter().any(|t| t.id == id && t.playable) {
+                return false;
+            }
+        }
+        let mut subtitles = self.shared.subtitles.lock().unwrap();
+        subtitles.track = track;
+        subtitles.cues.clear();
+        true
     }
 
     /// Continues from `position_us`: the session restarts the decoder at the keyframe before it and shows
@@ -357,7 +472,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         handling = if first.dv_el && options.convert_dv_to_81 { DvHandling::ConvertTo81 } else { DvHandling::Keep };
     }
     // the audio track that plays
-    let audio_choice = choose_audio(&info.audio, options.audio);
+    let mut audio_choice = choose_audio(&info.audio, options.audio);
     if handling != DvHandling::Drop || audio_choice.is_some() {
         // the first read dropped the Dolby Vision NAL units and the audio: read again with them
         (demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
@@ -377,6 +492,13 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         status.dv = dv;
         status.dv_converted = handling == DvHandling::ConvertTo81;
         status.audio = audio_choice.as_ref().map(|(track, _)| audio_label(track));
+        status.audio_track = audio_choice.as_ref().map(|(track, _)| track.track);
+        status.audio_tracks = info
+            .audio
+            .iter()
+            .map(|t| AudioTrackStatus { id: t.track, label: audio_label(t), language: t.language.clone(), name: t.name.clone(), default: t.default, playable: audio_kind(t, options.audio).is_some() })
+            .collect();
+        status.subtitle_tracks = info.subtitles.iter().map(subtitle_status).collect();
         status.hdr10 = parse_hdr10_sei(&first.data);
         // not every container flags the transfer function; mastering display SEI exists only in PQ and HLG streams
         if status.transfer == Transfer::Sdr && status.hdr10.as_ref().is_some_and(|h| h.primaries.is_some()) {
@@ -409,7 +531,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
     let mut output = Some(VideoOutput::open()?);
     let mut decoder = Some(HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?);
-    let audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(options.audio.delay_ms(*kind)));
+    let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(options.audio.delay_ms(*kind)));
     // one segment per start position: a seek ends the segment and the next one starts at the target
     let mut target_us = 0u64;
     let mut segment = Some((demuxer, first));
@@ -419,8 +541,24 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
             None => {
                 set_state(shared, State::Loading);
                 let started = Instant::now();
+                // another audio track was asked for: the old sound stops and the card is opened for the new format
+                if let Some(wanted) = shared.audio_request.lock().unwrap().take() {
+                    if let Some(track) = info.audio.iter().find(|t| t.track == wanted) {
+                        if let Some(kind) = audio_kind(track, options.audio) {
+                            drop(audio_out.take());
+                            audio_out = Some(AudioOut::start_alsa(kind).with_receiver_delay(options.audio.delay_ms(kind)));
+                            audio_choice = Some((track.clone(), kind));
+                            let mut status = shared.status.lock().unwrap();
+                            status.audio = Some(audio_label(track));
+                            status.audio_track = Some(wanted);
+                        }
+                    }
+                }
+                // lines read for the old position are of no use at the new one
+                shared.subtitles.lock().unwrap().cues.clear();
                 let (mut demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
                 demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
+                demuxer.select_subtitle(shared.subtitles.lock().unwrap().track);
                 demuxer.seek(target_us)?;
                 let first = demuxer.next_access_unit()?.ok_or("nothing to play at that position")?;
                 if dv == DvMode::Layered {
@@ -497,6 +635,17 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut HevcDecoder
                     for packet in demuxer.take_audio() {
                         audio.push(packet);
                     }
+                }
+                // the subtitle track may have been changed on the screen; its lines are kept until they are over
+                let mut subtitles = shared.subtitles.lock().unwrap();
+                if demuxer.subtitle_track() != subtitles.track {
+                    demuxer.select_subtitle(subtitles.track);
+                }
+                let cues = demuxer.take_subtitles();
+                if !cues.is_empty() {
+                    let position = shared.status.lock().unwrap().position_us;
+                    subtitles.cues.retain(|c| c.end_us + 10_000_000 > position);
+                    subtitles.cues.extend(cues);
                 }
             };
             forward(&mut demuxer);
@@ -706,7 +855,7 @@ mod tests {
     }
 
     fn track(n: u64, codec: &str, channels: u32, default: bool) -> AudioInfo {
-        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, default }
+        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, name: None, default }
     }
 
     const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0, delay_truehd_ms: 0, truehd: false };

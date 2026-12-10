@@ -62,8 +62,94 @@ pub struct AudioInfo {
     pub channels: u32,
     pub sample_rate: u32,
     pub language: Option<String>,
+    /// The title of the track, such as `Director's commentary`.
+    pub name: Option<String>,
     /// The file marks the track as the default one.
     pub default: bool,
+}
+
+/// A subtitle track of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleInfo {
+    pub track: u64,
+    /// The Matroska codec id, for example `S_TEXT/UTF8`, `S_TEXT/ASS` or `S_HDMV/PGS`.
+    pub codec: String,
+    pub language: Option<String>,
+    pub name: Option<String>,
+    pub default: bool,
+    pub forced: bool,
+    pub hearing_impaired: bool,
+}
+
+impl SubtitleInfo {
+    /// Whether the track holds text, which the screen can show; picture subtitles (PGS, VobSub) cannot be shown yet.
+    pub fn is_text(&self) -> bool {
+        matches!(self.codec.as_str(), "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA" | "S_TEXT/WEBVTT")
+    }
+}
+
+/// A line of subtitles with the time it is on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleCue {
+    pub start_us: u64,
+    pub end_us: u64,
+    pub text: String,
+}
+
+/// The text of a subtitle block: ASS lines lose their fields and override tags, SubRip and WebVTT their markup.
+pub fn cue_text(codec: &str, data: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(data);
+    let body: &str = match codec {
+        // ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text
+        "S_TEXT/ASS" | "S_TEXT/SSA" => raw.splitn(9, ',').nth(8)?,
+        _ => &raw,
+    };
+    let mut out = String::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // {n8} and the other override blocks of ASS
+            '{' => {
+                for d in chars.by_ref() {
+                    if d == '}' {
+                        break;
+                    }
+                }
+            }
+            // <i> and the other tags of SubRip and WebVTT
+            '<' => {
+                let mut tag = String::new();
+                let mut closed = false;
+                for d in chars.by_ref() {
+                    if d == '>' {
+                        closed = true;
+                        break;
+                    }
+                    tag.push(d);
+                }
+                // `<i>` is markup; a bracket that opens no tag (`a < b`) is text
+                if !closed || tag.trim_start_matches('/').chars().next().is_none_or(|c| !c.is_ascii_alphabetic()) {
+                    out.push('<');
+                    out.push_str(&tag);
+                    if closed {
+                        out.push('>');
+                    }
+                }
+            }
+            '\\' if matches!(chars.peek(), Some('N') | Some('n')) => {
+                chars.next();
+                out.push('\n');
+            }
+            '\\' if chars.peek() == Some(&'h') => {
+                chars.next();
+                out.push(' ');
+            }
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    let text = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+    (!text.is_empty()).then_some(text)
 }
 
 /// One packet of the selected audio track: a frame of the codec as stored in the file.
@@ -82,6 +168,7 @@ pub struct VideoInfo {
     pub duration_us: u64,
     pub transfer: Transfer,
     pub audio: Vec<AudioInfo>,
+    pub subtitles: Vec<SubtitleInfo>,
 }
 
 #[derive(Debug)]
@@ -106,6 +193,9 @@ pub struct HevcDemuxer<R: Read + Seek> {
     duration_us: u64,
     audio_track: Option<u64>,
     audio_out: VecDeque<AudioPacket>,
+    subtitles: Vec<SubtitleInfo>,
+    subtitle_track: Option<u64>,
+    subtitle_out: VecDeque<SubtitleCue>,
     /// Access units read ahead by `seek`, handed out before the file is read again.
     pending: VecDeque<AccessUnit>,
 }
@@ -149,7 +239,22 @@ impl<R: Read + Seek> HevcDemuxer<R> {
                 channels: t.audio().map(|a| a.channels().get() as u32).unwrap_or(0),
                 sample_rate: t.audio().map(|a| a.sampling_frequency() as u32).unwrap_or(0),
                 language: t.language().map(str::to_string),
+                name: t.name().map(str::to_string),
                 default: t.flag_default(),
+            })
+            .collect();
+        let subtitles: Vec<SubtitleInfo> = mkv
+            .tracks()
+            .iter()
+            .filter(|t| t.track_type() == TrackType::Subtitle)
+            .map(|t| SubtitleInfo {
+                track: t.track_number().get(),
+                codec: t.codec_id().to_string(),
+                language: t.language().map(str::to_string),
+                name: t.name().map(str::to_string),
+                default: t.flag_default(),
+                forced: t.flag_forced(),
+                hearing_impaired: t.flag_hearing_impaired(),
             })
             .collect();
 
@@ -161,9 +266,10 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             duration_us,
             transfer,
             audio,
+            subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, audio_out: VecDeque::new(), pending: VecDeque::new() }, info))
+        Ok((HevcDemuxer { mkv, track: number, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -220,6 +326,23 @@ impl<R: Read + Seek> HevcDemuxer<R> {
         self.audio_out.clear();
     }
 
+    /// Chooses the subtitle track whose lines `take_subtitles` returns, `None` for no subtitles. Only text tracks
+    /// produce lines.
+    pub fn select_subtitle(&mut self, track: Option<u64>) {
+        self.subtitle_track = track;
+        self.subtitle_out.clear();
+    }
+
+    /// The subtitle track whose lines are collected.
+    pub fn subtitle_track(&self) -> Option<u64> {
+        self.subtitle_track
+    }
+
+    /// The lines of the selected subtitle track read so far, in file order.
+    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> {
+        self.subtitle_out.drain(..).collect()
+    }
+
     /// The packets of the selected audio track read so far, in file order. They are collected while the
     /// video is read, so a caller takes them after each access unit.
     pub fn take_audio(&mut self) -> Vec<AudioPacket> {
@@ -243,6 +366,13 @@ impl<R: Read + Seek> HevcDemuxer<R> {
                 if Some(self.frame.track) == self.audio_track {
                     let pts_us = self.frame.timestamp * self.scale_ns / 1000;
                     self.audio_out.push_back(AudioPacket { pts_us, data: self.frame.data.clone() });
+                } else if Some(self.frame.track) == self.subtitle_track {
+                    let codec = self.subtitles.iter().find(|t| t.track == self.frame.track).map(|t| t.codec.as_str()).unwrap_or("");
+                    if let Some(text) = cue_text(codec, &self.frame.data) {
+                        let start_us = self.frame.timestamp * self.scale_ns / 1000;
+                        let end_us = start_us + self.frame.duration.map(|d| d * self.scale_ns / 1000).unwrap_or(4_000_000);
+                        self.subtitle_out.push_back(SubtitleCue { start_us, end_us, text });
+                    }
                 }
                 continue;
             }
@@ -678,6 +808,60 @@ mod tests {
             }
         }
         types
+    }
+
+    const SUBS_FIXTURE: &[u8] = include_bytes!("../tests/hdr10-audio-subs.mkv");
+
+    #[test]
+    fn the_subtitle_tracks_are_listed_with_codec_language_and_flags() {
+        let (_, info) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        assert_eq!(info.subtitles.len(), 2);
+        assert_eq!((info.subtitles[0].codec.as_str(), info.subtitles[0].language.as_deref(), info.subtitles[0].default), ("S_TEXT/UTF8", Some("eng"), false));
+        assert_eq!((info.subtitles[1].codec.as_str(), info.subtitles[1].language.as_deref(), info.subtitles[1].default), ("S_TEXT/ASS", Some("ger"), true));
+        assert!(info.subtitles.iter().all(|t| t.is_text()));
+        assert!(!SubtitleInfo { track: 1, codec: "S_HDMV/PGS".into(), language: None, name: None, default: false, forced: false, hearing_impaired: false }.is_text());
+    }
+
+    fn read_all(demuxer: &mut HevcDemuxer<Cursor<Vec<u8>>>) -> Vec<SubtitleCue> {
+        let mut cues = Vec::new();
+        while demuxer.next_access_unit().unwrap().is_some() {
+            cues.extend(demuxer.take_subtitles());
+        }
+        cues
+    }
+
+    #[test]
+    fn the_lines_of_a_selected_subrip_track_come_with_their_times_and_without_markup() {
+        let (mut demuxer, info) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        demuxer.select_subtitle(Some(info.subtitles[0].track));
+        let cues = read_all(&mut demuxer);
+        assert_eq!(cues.len(), 2, "{cues:?}");
+        assert_eq!((cues[0].start_us, cues[0].end_us, cues[0].text.as_str()), (100_000, 900_000, "Hello there"));
+        assert_eq!((cues[1].start_us, cues[1].text.as_str()), (1_000_000, "Second\nline"));
+    }
+
+    #[test]
+    fn an_ass_line_loses_its_fields_override_tags_and_keeps_its_commas() {
+        let (mut demuxer, info) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        demuxer.select_subtitle(Some(info.subtitles[1].track));
+        let cues = read_all(&mut demuxer);
+        assert_eq!(cues.len(), 1, "{cues:?}");
+        assert_eq!((cues[0].start_us, cues[0].end_us, cues[0].text.as_str()), (200_000, 900_000, "Hallo\nzusammen, mit, Komma"));
+    }
+
+    #[test]
+    fn nothing_is_collected_without_a_selection() {
+        let (mut demuxer, _) = HevcDemuxer::open(Cursor::new(SUBS_FIXTURE.to_vec()), DvHandling::Drop).unwrap();
+        assert!(read_all(&mut demuxer).is_empty());
+    }
+
+    #[test]
+    fn cue_text_handles_the_markup_of_each_codec() {
+        assert_eq!(cue_text("S_TEXT/UTF8", b"<b>Bold</b> and <font color=\"red\">red</font>").as_deref(), Some("Bold and red"));
+        assert_eq!(cue_text("S_TEXT/UTF8", b"a < b").as_deref(), Some("a < b"), "a lone angle bracket is text");
+        assert_eq!(cue_text("S_TEXT/ASS", b"12,0,Default,,0,0,0,,{\\i1}Italic{\\i0}\\Nnext\\hline").as_deref(), Some("Italic\nnext line"));
+        assert_eq!(cue_text("S_TEXT/ASS", b"not an ass line"), None);
+        assert_eq!(cue_text("S_TEXT/UTF8", b"  \r\n "), None);
     }
 }
 
