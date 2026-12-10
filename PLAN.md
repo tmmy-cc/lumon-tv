@@ -24,6 +24,9 @@ Open:
 - The video formats Kodi plays on this SoC. HEVC, H.264 and MPEG-1/2 in Matroska are done; open are
   VP9, AV1, VC-1, MPEG-4 part 2 (Xvid, DivX), plus the containers around them (MP4, AVI, MPEG-TS,
   Blu-ray folders and ISO), 3D (H.264 MVC) and interlaced material.
+- 3D video: side-by-side and top-bottom (the decoder plays the packed frame and the display is told the
+  3D format through the HDMI vendor infoframe), and frame-packed Blu-ray 3D (H.264 MVC, `VFORMAT_H264MVC`
+  with the base and dependent view).
 - A look at the picture on the TV: the measurements so far are layer counters.
 
 ## 3. Display mode
