@@ -32,6 +32,7 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
         "framesShown": s.frames_shown,
         "hdmiHdr": s.hdmi_hdr,
         "dolbyVisionConverted": s.dv_converted,
+        "audio": s.audio,
         "dolbyVision": if s.dv == aml::DvMode::Off { Value::Null } else { Value::String(s.dv.name().to_string()) },
         "wantedMode": s.wanted_mode,
     })
@@ -85,7 +86,10 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let dv_state = app.dv_state.clone();
     let (options, hdr10_plus) = {
         let settings = app.settings.read().unwrap();
-        (aml::PlayOptions { dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
+        // a format goes to the receiver as it is when the user allows it and the receiver accepts it
+        let receiver = crate::display::read().audio;
+        let audio = aml::AudioOptions { ac3: settings.passthrough_ac3 && receiver.ac3, eac3: settings.passthrough_eac3 && receiver.eac3 };
+        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
     };
     let id = request.id.clone();
     *app.last_played.lock().unwrap() = request.id.clone();

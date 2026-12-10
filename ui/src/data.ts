@@ -129,6 +129,8 @@ export type PlayerStatus = {
   hdr10?: { maxCll: number | null; maxFall: number | null } | null;
   framesShown?: number;
   hdmiHdr?: string | null;
+  /** The audio track that plays, such as `EAC3 5.1`. */
+  audio?: string | null;
   /** A line the server asks the screen to show large (on-screen tests). */
   note?: string;
 };

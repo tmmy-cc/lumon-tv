@@ -62,9 +62,14 @@ pub fn parse(hdr_cap: &str, dv_cap: &str, aud_cap: &str) -> Capabilities {
     }
 }
 
-pub async fn get(State(_): State<App>) -> Json<Capabilities> {
+/// What the connected display and receiver support right now (nothing where the files do not exist).
+pub fn read() -> Capabilities {
     let read = |name: &str| std::fs::read_to_string(format!("/sys/class/amhdmitx/amhdmitx0/{name}")).unwrap_or_default();
-    Json(parse(&read("hdr_cap"), &read("dv_cap"), &read("aud_cap")))
+    parse(&read("hdr_cap"), &read("dv_cap"), &read("aud_cap"))
+}
+
+pub async fn get(State(_): State<App>) -> Json<Capabilities> {
+    Json(read())
 }
 
 #[cfg(test)]
