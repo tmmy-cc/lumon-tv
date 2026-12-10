@@ -9,7 +9,7 @@
 //! long before it shows the matching picture. Pausing drops what the card has buffered; the next flush replays the
 //! most recent bursts from the position of the picture, so the sound neither jumps ahead nor skips.
 
-use crate::iec61937::{pack_ac3, Eac3Packer};
+use crate::iec61937::{pack_ac3, pack_dts, Eac3Packer};
 use crate::{AudioPacket, Result};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -23,13 +23,15 @@ pub enum AudioKind {
     Ac3 { sample_rate: u32 },
     /// Dolby Digital Plus (and Atmos): a burst per 1536 samples, sent as stereo at four times the sample rate.
     Eac3 { sample_rate: u32 },
+    /// The core of DTS: a burst per frame of 512, 1024 or 2048 samples, sent as stereo at the sample rate.
+    Dts { sample_rate: u32 },
 }
 
 impl AudioKind {
     /// The rate the sound card is opened with.
     pub fn link_rate(self) -> u32 {
         match self {
-            AudioKind::Ac3 { sample_rate } => sample_rate,
+            AudioKind::Ac3 { sample_rate } | AudioKind::Dts { sample_rate } => sample_rate,
             AudioKind::Eac3 { sample_rate } => sample_rate * 4,
         }
     }
@@ -38,6 +40,16 @@ impl AudioKind {
     fn frame_us(self) -> u64 {
         match self {
             AudioKind::Ac3 { sample_rate } | AudioKind::Eac3 { sample_rate } => 1536 * 1_000_000 / sample_rate as u64,
+            // the shortest frame: an older packet is dropped only when it surely ends before the position
+            AudioKind::Dts { sample_rate } => 512 * 1_000_000 / sample_rate as u64,
+        }
+    }
+
+    /// Bursts queued before the sound starts: about 190 ms.
+    fn preroll(self) -> usize {
+        match self {
+            AudioKind::Ac3 { .. } | AudioKind::Eac3 { .. } => 6,
+            AudioKind::Dts { .. } => 18,
         }
     }
 }
@@ -78,8 +90,6 @@ pub struct AudioOut {
 
 /// Bursts kept for a replay after a pause: about 1.3 seconds.
 const HISTORY: usize = 40;
-/// A playback starts when this much sound is queued, so the card does not run dry at once.
-const PREROLL_BURSTS: usize = 6;
 
 impl AudioOut {
     /// Starts the thread; the sound card is opened by `open` inside it.
@@ -157,6 +167,7 @@ impl State {
         let bytes = match self.kind {
             AudioKind::Ac3 { .. } => pack_ac3(&packet.data)?,
             AudioKind::Eac3 { .. } => self.eac3.push(&packet.data)?,
+            AudioKind::Dts { .. } => pack_dts(&packet.data)?,
         };
         Some(Burst { pts_us: packet.pts_us, bytes })
     }
@@ -204,7 +215,7 @@ impl State {
     fn begin(&mut self) -> Duration {
         // the sound starts with what is queued; the card's buffer fills and the first sound is `delay` away
         let mut written = 0;
-        while written < PREROLL_BURSTS {
+        while written < self.kind.preroll() {
             match self.queue.pop_front() {
                 Some(burst) => {
                     self.play(burst);
@@ -261,7 +272,7 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
                     state.queue.push_back(burst);
                 }
                 // a begin that was waiting for the pre-roll starts now
-                if state.pending_begin.is_some() && state.queue.len() >= PREROLL_BURSTS {
+                if state.pending_begin.is_some() && state.queue.len() >= state.kind.preroll() {
                     let latency = state.begin();
                     if let Some(reply) = state.pending_begin.take() {
                         let _ = reply.send(latency);
@@ -271,7 +282,7 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>) {
             Message::Flush(from_us) => state.flush(from_us),
             Message::Pause => state.pause(),
             Message::Begin(reply) => {
-                if state.queue.len() >= PREROLL_BURSTS || state.sink.is_none() {
+                if state.queue.len() >= state.kind.preroll() || state.sink.is_none() {
                     let latency = state.begin();
                     let _ = reply.send(latency);
                 } else {
@@ -618,6 +629,21 @@ mod tests {
         assert_eq!(log.writes, vec![24576; 8]);
         // six bursts of 6144 frames at 192 kHz are buffered when the sound starts: 192 ms, as for 48 kHz
         assert_eq!(latency, Duration::from_millis(192));
+    }
+
+    #[test]
+    fn dts_frames_are_played_with_a_preroll_of_the_same_length() {
+        let dts = include_bytes!("../tests/tone.dts");
+        let (out, log) = start(AudioKind::Dts { sample_rate: 48000 });
+        out.flush(0);
+        for (i, frame) in dts.chunks(1024).enumerate() {
+            out.push(AudioPacket { pts_us: i as u64 * 10_667, data: frame.to_vec() });
+        }
+        // eighteen bursts of 512 frames at 48 kHz = 192 ms
+        assert_eq!(out.begin(), Duration::from_millis(192));
+        out.finish();
+        let log = log.lock().unwrap();
+        assert_eq!(log.writes, vec![2048; 24]);
     }
 
     #[test]

@@ -14,7 +14,7 @@ fn main() {
     let seconds: u64 = args.get(2).map(|s| s.parse().expect("seconds")).unwrap_or(30);
     let source = if target.starts_with("http://") || target.starts_with("https://") { Source::Http(target.clone()) } else { Source::File(target.into()) };
 
-    let mut player = Player::start(source, None, aml::PlayOptions { dolby_vision: true, convert_dv_to_81: false, audio: aml::AudioOptions { ac3: true, eac3: true } });
+    let mut player = Player::start(source, None, aml::PlayOptions { dolby_vision: true, convert_dv_to_81: false, audio: aml::AudioOptions { ac3: true, eac3: true, dts: true } });
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(seconds) && !player.is_finished() {
         std::thread::sleep(Duration::from_secs(1));

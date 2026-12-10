@@ -5,6 +5,8 @@
 //! written to a sound device opened as `S16_LE`, so the payload bytes are swapped in pairs.
 //!
 //! - Dolby Digital (AC-3): one syncframe of 1536 samples per burst of 6144 bytes, at the sample rate of the stream.
+//! - DTS core: one frame of 512, 1024 or 2048 samples per burst of 2048, 4096 or 8192 bytes, at the sample rate
+//!   of the stream; a DTS-HD extension behind the core is left out.
 //! - Dolby Digital Plus (E-AC-3, also Atmos): the access units of six blocks (1536 samples) per burst of
 //!   24576 bytes, at four times the sample rate.
 
@@ -17,6 +19,9 @@ pub const AC3_BURST: usize = 6144;
 pub const EAC3_BURST: usize = 24576;
 
 const TYPE_AC3: u16 = 1;
+const TYPE_DTS1: u16 = 11;
+const TYPE_DTS2: u16 = 12;
+const TYPE_DTS3: u16 = 13;
 const TYPE_EAC3: u16 = 21;
 
 /// Writes the preamble, the payload (byte-swapped in pairs) and zero padding up to `size` bytes.
@@ -35,6 +40,43 @@ fn burst(size: usize, type_code: u16, length_code: u16, payload: &[u8]) -> Optio
     }
     out.resize(size, 0);
     Some(out)
+}
+
+/// Properties of a DTS core frame (big-endian, 16-bit words): samples per frame and size in bytes.
+pub fn dts_core(frame: &[u8]) -> Option<(u32, usize)> {
+    if frame.len() < 9 || frame[..4] != [0x7F, 0xFE, 0x80, 0x01] {
+        return None;
+    }
+    let blocks = ((u16::from_be_bytes([frame[4], frame[5]]) >> 2) & 0x7F) as u32 + 1;
+    let size = ((u32::from_be_bytes([0, frame[5], frame[6], frame[7]]) >> 4) & 0x3FFF) as usize + 1;
+    Some((blocks * 32, size))
+}
+
+/// The burst of the core of a DTS access unit (a Matroska packet of `A_DTS`). `None` for anything but a core
+/// of 512, 1024 or 2048 samples.
+pub fn pack_dts(frame: &[u8]) -> Option<Vec<u8>> {
+    let (samples, size) = dts_core(frame)?;
+    let type_code = match samples {
+        512 => TYPE_DTS1,
+        1024 => TYPE_DTS2,
+        2048 => TYPE_DTS3,
+        _ => return None,
+    };
+    if size > frame.len() {
+        return None;
+    }
+    let core = &frame[..size];
+    let burst_size = samples as usize * 4;
+    if size == burst_size {
+        // the core fills the burst exactly: no room for a preamble, so it goes without
+        let mut out = Vec::with_capacity(burst_size);
+        for pair in core.chunks(2) {
+            out.push(pair[1]);
+            out.push(pair[0]);
+        }
+        return Some(out);
+    }
+    burst(burst_size, type_code, (size * 8) as u16, core)
 }
 
 /// Whether the data starts with an AC-3 syncframe.
@@ -114,6 +156,31 @@ mod tests {
             pos += size;
         }
         units
+    }
+
+    const DTS: &[u8] = include_bytes!("../tests/tone.dts");
+    const DTS_SPDIF: &[u8] = include_bytes!("../tests/tone.dts.spdif");
+
+    #[test]
+    fn dts_bursts_match_ffmpegs_spdif_muxer_byte_for_byte() {
+        let frames: Vec<&[u8]> = DTS.chunks(1024).collect();
+        assert_eq!(frames.len(), 24);
+        assert_eq!(dts_core(frames[0]), Some((512, 1024)));
+        let mut out = Vec::new();
+        for frame in frames {
+            out.extend(pack_dts(frame).unwrap());
+        }
+        assert_eq!(out.len(), DTS_SPDIF.len());
+        assert!(out == DTS_SPDIF, "the bursts differ from FFmpeg's");
+    }
+
+    #[test]
+    fn a_dts_extension_behind_the_core_is_left_out_and_other_data_is_refused() {
+        let mut with_extension = DTS[..1024].to_vec();
+        with_extension.extend([0x64, 0x58, 0x20, 0x25, 1, 2, 3, 4]);
+        assert_eq!(pack_dts(&with_extension), pack_dts(&DTS[..1024]));
+        assert!(pack_dts(&AC3[..1792]).is_none());
+        assert!(pack_dts(&DTS[..100]).is_none(), "a truncated core");
     }
 
     #[test]

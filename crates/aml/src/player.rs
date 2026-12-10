@@ -69,6 +69,7 @@ pub struct Status {
 pub struct AudioOptions {
     pub ac3: bool,
     pub eac3: bool,
+    pub dts: bool,
 }
 
 /// The audio track to play and how: the default track of the file among the formats that may be passed through,
@@ -77,6 +78,7 @@ pub fn choose_audio(tracks: &[AudioInfo], options: AudioOptions) -> Option<(Audi
     let playable = |t: &AudioInfo| match t.codec.as_str() {
         "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
         "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
+        "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
         _ => None,
     };
     let candidates: Vec<&AudioInfo> = tracks.iter().filter(|t| t.sample_rate > 0 && playable(t).is_some()).collect();
@@ -89,6 +91,7 @@ pub fn audio_label(track: &AudioInfo) -> String {
     let codec = match track.codec.as_str() {
         "A_AC3" => "AC3",
         "A_EAC3" => "EAC3",
+        "A_DTS" => "DTS",
         other => other.trim_start_matches("A_"),
     };
     let layout = match track.channels {
@@ -679,18 +682,27 @@ mod tests {
         AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, default }
     }
 
-    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true };
+    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false };
 
     #[test]
     fn the_default_track_is_played_when_it_can_be_passed_through_else_the_first_that_can() {
         let tracks = [track(2, "A_DTS", 6, true), track(3, "A_AC3", 6, false), track(4, "A_EAC3", 8, true)];
         let (picked, kind) = choose_audio(&tracks, BOTH).unwrap();
         assert_eq!((picked.track, kind), (4, AudioKind::Eac3 { sample_rate: 48000 }), "the default of the playable ones");
-        let (picked, kind) = choose_audio(&tracks, AudioOptions { ac3: true, eac3: false }).unwrap();
+        let (picked, kind) = choose_audio(&tracks, AudioOptions { ac3: true, eac3: false, dts: false }).unwrap();
         assert_eq!((picked.track, kind), (3, AudioKind::Ac3 { sample_rate: 48000 }));
         assert!(choose_audio(&tracks, AudioOptions::default()).is_none(), "nothing may be passed through");
         assert!(choose_audio(&[track(1, "A_DTS", 6, true), track(2, "A_FLAC", 2, false)], BOTH).is_none(), "no decoder for these yet");
         assert!(choose_audio(&[], BOTH).is_none());
+    }
+
+    #[test]
+    fn a_dts_track_plays_when_dts_may_be_passed_through() {
+        let tracks = [track(1, "A_DTS", 6, true), track(2, "A_AC3", 6, false)];
+        let all = AudioOptions { ac3: true, eac3: true, dts: true };
+        assert_eq!(choose_audio(&tracks, all).unwrap().1, AudioKind::Dts { sample_rate: 48000 });
+        assert_eq!(choose_audio(&tracks, BOTH).unwrap().0.track, 2, "without DTS the Dolby Digital track is taken");
+        assert_eq!(audio_label(&tracks[0]), "DTS 5.1");
     }
 
     #[test]

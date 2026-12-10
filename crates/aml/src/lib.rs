@@ -17,7 +17,7 @@ mod video;
 
 pub use audio::{passthrough_device, AudioKind, AudioOut, Sink};
 pub use demux::{parse_hdr10_sei, AccessUnit, AudioInfo, AudioPacket, DvHandling, Hdr10, HevcDemuxer, Transfer, VideoInfo};
-pub use iec61937::{eac3_blocks, is_ac3, pack_ac3, Eac3Packer, AC3_BURST, EAC3_BURST};
+pub use iec61937::{dts_core, eac3_blocks, is_ac3, pack_ac3, pack_dts, Eac3Packer, AC3_BURST, EAC3_BURST};
 pub use player::{audio_label, choose_audio, AudioOptions, ModeControl, ModeRequest, PlayOptions, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
 pub use video::{Frame, VideoOutput};
