@@ -134,6 +134,10 @@ impl AudioOut {
         self
     }
 
+    pub fn set_receiver_delay(&mut self, ms: i64) {
+        self.delay_ms = ms;
+    }
+
     pub fn receiver_delay_ms(&self) -> i64 {
         self.delay_ms
     }

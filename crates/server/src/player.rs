@@ -13,6 +13,21 @@ pub struct PlayRequest {
     pub detail_id: Option<String>,
 }
 
+/// Which formats go to the receiver as they are (the setting and the receiver agree) and the receiver delays.
+pub fn audio_options(settings: &crate::settings::Settings) -> aml::AudioOptions {
+    let receiver = crate::display::read().audio;
+    aml::AudioOptions {
+        ac3: settings.passthrough_ac3 && receiver.ac3,
+        eac3: settings.passthrough_eac3 && receiver.eac3,
+        dts: settings.passthrough_dts && receiver.dts,
+        truehd: settings.passthrough_truehd && receiver.truehd,
+        delay_ac3_ms: settings.delay_ac3_ms,
+        delay_eac3_ms: settings.delay_eac3_ms,
+        delay_dts_ms: settings.delay_dts_ms,
+        delay_truehd_ms: settings.delay_truehd_ms,
+    }
+}
+
 /// The playback status as the UI reads it.
 pub fn status_json(player: &Option<aml::Player>) -> Value {
     let Some(player) = player else { return json!({ "state": "idle" }) };
@@ -105,9 +120,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let dv_state = app.dv_state.clone();
     let (options, hdr10_plus) = {
         let settings = app.settings.read().unwrap();
-        // a format goes to the receiver as it is when the user allows it and the receiver accepts it
-        let receiver = crate::display::read().audio;
-        let audio = aml::AudioOptions { ac3: settings.passthrough_ac3 && receiver.ac3, eac3: settings.passthrough_eac3 && receiver.eac3, dts: settings.passthrough_dts && receiver.dts, truehd: settings.passthrough_truehd && receiver.truehd, delay_ac3_ms: settings.delay_ac3_ms, delay_eac3_ms: settings.delay_eac3_ms, delay_dts_ms: settings.delay_dts_ms, delay_truehd_ms: settings.delay_truehd_ms };
+        let audio = audio_options(&settings);
         (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81 }, settings.hdr10_plus)
     };
     let id = request.detail_id.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| request.id.clone());

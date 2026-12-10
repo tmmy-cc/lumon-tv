@@ -219,6 +219,8 @@ struct Shared {
     tweaks: Mutex<PlaybackTweaks>,
     /// An audio track the session is asked to switch to, taken at the next start of a segment.
     audio_request: Mutex<Option<u64>>,
+    /// New receiver delays, taken at the next start of a segment.
+    audio_delays: Mutex<Option<AudioOptions>>,
     /// The subtitle track that is shown and the lines read for it that are not over yet.
     subtitles: Mutex<SubtitleState>,
     /// The decoder is closed and opened again at a seek, see `run`.
@@ -270,6 +272,7 @@ impl Player {
             stop_at: Mutex::new(None),
             tweaks: Mutex::new(PlaybackTweaks::default()),
             audio_request: Mutex::new(None),
+            audio_delays: Mutex::new(None),
             subtitles: Mutex::new(SubtitleState::default()),
             reopens_decoder: AtomicBool::new(false),
         });
@@ -316,6 +319,14 @@ impl Player {
         *self.shared.audio_request.lock().unwrap() = Some(track);
         self.seek(position);
         true
+    }
+
+    /// Applies new receiver delays: the session continues from the current position, which starts the sound again
+    /// with the delay of its format.
+    pub fn set_audio_delays(&self, options: AudioOptions) {
+        let position = self.shared.status.lock().unwrap().position_us;
+        *self.shared.audio_delays.lock().unwrap() = Some(options);
+        self.seek(position);
     }
 
     /// Shows the lines of a subtitle track, or none (`None`). Returns false for a track that does not exist or holds
@@ -472,7 +483,8 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         handling = if first.dv_el && options.convert_dv_to_81 { DvHandling::ConvertTo81 } else { DvHandling::Keep };
     }
     // the audio track that plays
-    let mut audio_choice = choose_audio(&info.audio, options.audio);
+    let mut audio_options = options.audio;
+    let mut audio_choice = choose_audio(&info.audio, audio_options);
     if handling != DvHandling::Drop || audio_choice.is_some() {
         // the first read dropped the Dolby Vision NAL units and the audio: read again with them
         (demuxer, _) = HevcDemuxer::open(source.open()?, handling)?;
@@ -496,7 +508,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         status.audio_tracks = info
             .audio
             .iter()
-            .map(|t| AudioTrackStatus { id: t.track, label: audio_label(t), language: t.language.clone(), name: t.name.clone(), default: t.default, playable: audio_kind(t, options.audio).is_some() })
+            .map(|t| AudioTrackStatus { id: t.track, label: audio_label(t), language: t.language.clone(), name: t.name.clone(), default: t.default, playable: audio_kind(t, audio_options).is_some() })
             .collect();
         status.subtitle_tracks = info.subtitles.iter().map(subtitle_status).collect();
         status.hdr10 = parse_hdr10_sei(&first.data);
@@ -531,7 +543,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
     let mut output = Some(VideoOutput::open()?);
     let mut decoder = Some(HevcDecoder::open(info.width, info.height, info.fps_num, info.fps_den, dv)?);
-    let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(options.audio.delay_ms(*kind)));
+    let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(audio_options.delay_ms(*kind)));
     // one segment per start position: a seek ends the segment and the next one starts at the target
     let mut target_us = 0u64;
     let mut segment = Some((demuxer, first));
@@ -541,12 +553,18 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
             None => {
                 set_state(shared, State::Loading);
                 let started = Instant::now();
+                if let Some(delays) = shared.audio_delays.lock().unwrap().take() {
+                    audio_options = delays;
+                    if let (Some(audio), Some((_, kind))) = (audio_out.as_mut(), audio_choice.as_ref()) {
+                        audio.set_receiver_delay(audio_options.delay_ms(*kind));
+                    }
+                }
                 // another audio track was asked for: the old sound stops and the card is opened for the new format
                 if let Some(wanted) = shared.audio_request.lock().unwrap().take() {
                     if let Some(track) = info.audio.iter().find(|t| t.track == wanted) {
-                        if let Some(kind) = audio_kind(track, options.audio) {
+                        if let Some(kind) = audio_kind(track, audio_options) {
                             drop(audio_out.take());
-                            audio_out = Some(AudioOut::start_alsa(kind).with_receiver_delay(options.audio.delay_ms(kind)));
+                            audio_out = Some(AudioOut::start_alsa(kind).with_receiver_delay(audio_options.delay_ms(kind)));
                             audio_choice = Some((track.clone(), kind));
                             let mut status = shared.status.lock().unwrap();
                             status.audio = Some(audio_label(track));

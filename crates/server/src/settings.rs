@@ -27,6 +27,8 @@ pub struct Settings {
     pub delay_eac3_ms: i32,
     pub delay_dts_ms: i32,
     pub delay_truehd_ms: i32,
+    /// How big subtitles are shown: `small`, `medium` or `large`.
+    pub subtitle_size: String,
     /// Mix multichannel audio that is decoded to stereo.
     pub downmix_stereo: bool,
     /// Compress the dynamic range of decoded audio, for quiet listening.
@@ -48,6 +50,7 @@ impl Default for Settings {
             delay_eac3_ms: 0,
             delay_dts_ms: -300,
             delay_truehd_ms: -150,
+            subtitle_size: "medium".to_string(),
             downmix_stereo: false,
             night_mode: false,
         }
@@ -147,8 +150,19 @@ pub async fn get(State(app): State<App>) -> Json<Settings> {
 }
 
 pub async fn post(State(app): State<App>, Json(update): Json<Value>) -> Result<Json<Settings>, StatusCode> {
-    let merged = app.settings.read().unwrap().merged(&update);
+    let old = app.settings.read().unwrap().clone();
+    let mut merged = old.merged(&update);
+    if !["small", "medium", "large"].contains(&merged.subtitle_size.as_str()) {
+        merged.subtitle_size = old.subtitle_size.clone();
+    }
     *app.settings.write().unwrap() = merged.clone();
+    // a changed receiver delay applies to the sound that is playing
+    let delays = |s: &Settings| (s.delay_ac3_ms, s.delay_eac3_ms, s.delay_dts_ms, s.delay_truehd_ms);
+    if delays(&old) != delays(&merged) {
+        if let Some(player) = app.player.lock().unwrap().as_ref() {
+            player.set_audio_delays(crate::player::audio_options(&merged));
+        }
+    }
     app.persist().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(merged))
 }
@@ -168,6 +182,15 @@ mod tests {
     fn the_defaults_output_dolby_vision_with_both_layers() {
         let d = Settings::default();
         assert!(d.dolby_vision && d.hdr10_plus && !d.convert_dv_to_81);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_subtitle_size_is_ignored_and_a_known_one_is_kept() {
+        let router = crate::router(crate::tests::fixture_app(None), &std::env::temp_dir());
+        let (_, json) = crate::tests::post_json(router.clone(), "/api/settings", r#"{"subtitleSize":"huge"}"#).await;
+        assert_eq!(json["subtitleSize"], "medium");
+        let (_, json) = crate::tests::post_json(router, "/api/settings", r#"{"subtitleSize":"small"}"#).await;
+        assert_eq!(json["subtitleSize"], "small");
     }
 
     #[test]
@@ -212,6 +235,7 @@ mod tests {
         assert!(base.merged(&json!({ "nightMode": true })).night_mode);
         assert!(!base.merged(&json!({ "passthroughTruehd": false })).passthrough_truehd);
         assert_eq!(base.merged(&json!({ "delayDtsMs": -150 })).delay_dts_ms, -150);
+        assert_eq!(base.merged(&json!({ "subtitleSize": "large" })).subtitle_size, "large");
         assert_eq!(base.merged(&json!({ "delayDtsMs": "x" })).delay_dts_ms, -300, "a text is not a delay");
         assert!(base.merged(&json!({ "dolbyVision": false, "hdr10Plus": false })).convert_dv_to_81 == false, "other keys stay");
         assert!(!base.merged(&json!({ "unknown": true })).convert_dv_to_81);
