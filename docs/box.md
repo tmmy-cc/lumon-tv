@@ -13,6 +13,8 @@ On the CoreELEC box Lumen is the player that starts at boot, and Kodi does not s
   Exit to Kodi allowed it. The unit has no `Conflicts=` with Kodi: a start of Kodi that its condition refuses would still stop it.
 - The power dialog's Exit to Kodi runs `exit-to-kodi.sh`: it allows Kodi once, stops Lumen and starts Kodi in a transient
   unit. Going back is `systemctl stop kodi; systemctl start lumen`, or a reboot.
+- The UI engine is chosen by a drop-in: `tools/box/lumen.service.d-wpe.conf` copied to `/storage/.config/system.d/lumen.service.d/engine.conf` runs the WPE
+  browser (cog) with GPU raster; without the file `lumen-shell` (Ultralight, CPU rendering) shows the UI. `systemctl daemon-reload; systemctl restart lumen` applies it.
 - `tools/box/uninstall.sh [host]` removes the marker and the unit files and starts Kodi.
 - Test sessions (`tools/wpe/session.sh`) stop Lumen, run, and start what the box boots into again (`restore-ui.sh`). They refuse
   to start while a video plays in either player. The programs are copied under another name and moved into place, because the
