@@ -73,3 +73,12 @@ runner should restart it.
 The browser reads input devices through libinput. Arrow keys on a keyboard drive the UI
 in the browser on the Mac; the box's Bluetooth remote and the Switch controller have not
 been tried against it.
+
+## Naming and a system of its own
+
+- Rename the repository and the crates from lumen-player (`lumen-server`, `lumen-shell`, `lumen.service`, the paths under
+  `/storage/wpe`) to Lumon TV once the setup on the box is settled.
+- A minimal NixOS configuration that the Amlogic box boots from a USB stick: kernel and device tree of the box, the Amlogic
+  video and audio drivers, the Mali userspace, libamcodec, `lumon-server` and the UI engine as services, and no Kodi or
+  CoreELEC. The boot animation of the UI is the first thing after the kernel.
+
