@@ -13,5 +13,6 @@ export function detailMarks(item: Item): string[] {
   if (media.audio.some((a) => a.atmos)) out.push("ATMOS");
   else if (media.audio.some((a) => a.dtsx)) out.push("DTS:X");
   else if (best) out.push([best.format, best.channels === 8 ? "7.1" : best.channels === 6 ? "5.1" : best.channels === 2 ? "2.0" : ""].filter(Boolean).join(" "));
+  if (media.audio.some((a) => a.auro3d)) out.push("AURO-3D");
   return out;
 }

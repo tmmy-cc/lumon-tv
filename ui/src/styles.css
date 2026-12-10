@@ -266,3 +266,6 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .logo-dolby:not(.small) .words i { text-align-last: justify; width: 100%; display: block; }
 .brand-img { height: 52px; }
 .detail .meta.marks .brand-img { height: 46px; }
+
+/* the Auro-3D artwork is dark on transparent: it sits on a light plate and is taller than the other wide marks */
+.brand-img.wide[alt="Auro-3D"] { height: 40px; }

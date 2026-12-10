@@ -208,6 +208,9 @@ pub struct AudioTrack {
     pub channels: u32,
     pub atmos: bool,
     pub dtsx: bool,
+    /// The track carries an Auro-3D mix (the title says so; the codec underneath is PCM, DTS-HD MA or TrueHD).
+    #[serde(default)]
+    pub auro3d: bool,
     pub default: bool,
 }
 
@@ -301,6 +304,7 @@ impl MediaInfo {
                     channels: s.channels.unwrap_or(0),
                     atmos: spatial == "dolbyatmos" || text.contains("atmos"),
                     dtsx: spatial == "dtsx" || text.contains("dts:x"),
+                    auro3d: text.contains("auro"),
                     default: s.is_default.unwrap_or(false),
                 }
             })
@@ -407,6 +411,15 @@ mod tests {
     }
 
     #[test]
+    fn an_auro_3d_track_is_marked_by_its_title() {
+        let json = r#"{"Id":"X","Type":"Movie","Name":"N","MediaStreams":[
+            {"Type":"Audio","Codec":"dts","Profile":"DTS-HD MA","Language":"eng","Channels":6,"DisplayTitle":"English - DTS-HD MA - 5.1","Title":"Auro-3D 11.1"},
+            {"Type":"Audio","Codec":"ac3","Language":"eng","Channels":6,"DisplayTitle":"English - Dolby Digital - 5.1"}]}"#;
+        let item: Item = serde_json::from_str::<ApiItem>(json).unwrap().into();
+        assert_eq!((item.media.audio[0].auro3d, item.media.audio[1].auro3d), (true, false));
+    }
+
+    #[test]
     fn the_details_list_the_tracks_with_language_format_and_spatial_audio() {
         let json = r#"{"Id":"X","Type":"Movie","Name":"N","ProviderIds":{"Imdb":"tt1160419","Tmdb":"438631"},"CriticRating":83.0,
           "OfficialRating":"PG-13","Taglines":["Beyond fear"],
@@ -423,7 +436,7 @@ mod tests {
         assert_eq!(item.tagline.as_deref(), Some("Beyond fear"));
         let video = item.media.video.as_ref().unwrap();
         assert_eq!((video.codec.as_str(), video.height, video.range.as_str(), video.dv_profile), ("HEVC", 2160, "Dolby Vision", Some(8)));
-        assert_eq!(item.media.audio[0], AudioTrack { language: "English".into(), format: "Dolby Digital+".into(), channels: 6, atmos: true, dtsx: false, default: true });
+        assert_eq!(item.media.audio[0], AudioTrack { language: "English".into(), format: "Dolby Digital+".into(), channels: 6, atmos: true, dtsx: false, auro3d: false, default: true });
         assert_eq!((item.media.audio[1].format.as_str(), item.media.audio[1].atmos), ("DTS-HD MA", false));
         assert_eq!(item.media.subtitles[0], SubtitleTrack { language: "English".into(), forced: false, default: false, sdh: true });
         assert!(item.media.subtitles[1].forced);

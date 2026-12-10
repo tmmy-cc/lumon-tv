@@ -114,3 +114,12 @@ export function MetacriticMark({ score }: { score: number }) {
     </span>
   );
 }
+
+/** Auro-3D: the official artwork (dark lettering) on a light plate when it is in `public/logos`, the name in a frame otherwise. */
+export function Auro3dLogo() {
+  return (
+    <Official name="auro-3d" label="Auro-3D" className="brand-img wide">
+      <span className="badge">AURO-3D</span>
+    </Official>
+  );
+}

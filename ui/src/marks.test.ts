@@ -4,7 +4,7 @@ import type { Item } from "./data.ts";
 import { detailMarks } from "./marks.ts";
 
 const item = (media: Item["media"], badges: string[] = []): Item => ({ id: "a", kind: "movie", title: "A", year: 2021, rating: null, runtimeMin: 100, genres: [], plot: "", badges, media });
-const audio = (format: string, channels: number, extra: Partial<{ atmos: boolean; dtsx: boolean }> = {}) => ({ language: "English", format, channels, atmos: false, dtsx: false, default: false, ...extra });
+const audio = (format: string, channels: number, extra: Partial<{ atmos: boolean; dtsx: boolean; auro3d: boolean }> = {}) => ({ language: "English", format, channels, atmos: false, dtsx: false, default: false, ...extra });
 const video = (width: number, range: string) => ({ codec: "HEVC", width, height: Math.round((width * 9) / 16), range });
 
 test("Dolby Vision and Atmos get their marks next to the resolution", () => {
@@ -22,4 +22,8 @@ test("DTS:X is marked and a plain SDR file has the resolution and the audio only
 
 test("without media information the badges of the list stand in", () => {
   assert.deepEqual(detailMarks(item(undefined, ["4K", "DOLBY VISION", "ATMOS"])), ["4K", "DOLBY VISION", "ATMOS"]);
+});
+
+test("an Auro-3D track adds its mark after the other sound formats", () => {
+  assert.deepEqual(detailMarks(item({ video: video(1920, "SDR"), audio: [audio("DTS-HD MA", 6, { auro3d: true })], subtitles: [] })).slice(-2), ["DTS-HD MA 5.1", "AURO-3D"]);
 });

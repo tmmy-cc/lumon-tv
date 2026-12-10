@@ -9,7 +9,7 @@ import {
 import { detailMarks } from "./marks";
 import { menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
-import { DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
+import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
 
 /* ---------------------------------------------------------------- state */
@@ -414,6 +414,7 @@ function MarkView({ mark }: { mark: Mark }) {
     case "dolby-digital-plus": return <DolbyDigitalPlusLogo />;
     case "dolby-truehd": return <DolbyTrueHdLogo />;
     case "dts": return <DtsLogo />;
+    case "auro-3d": return <Auro3dLogo />;
     case "hdr10": return <HdrLogo label="HDR10" />;
     case "hdr10-plus": return <HdrLogo label="HDR10+" />;
     case "hlg": return <HdrLogo label="HLG" />;
@@ -424,7 +425,7 @@ function Marks({ item }: { item: Item }) {
   return (
     <>
       {detailMarks(item).map((b) =>
-        b === "DOLBY VISION" ? <DolbyVisionLogo key={b} /> : b === "ATMOS" ? <DolbyAtmosLogo key={b} /> : <span className="badge" key={b}>{b}</span>)}
+        b === "DOLBY VISION" ? <DolbyVisionLogo key={b} /> : b === "ATMOS" ? <DolbyAtmosLogo key={b} /> : b === "AURO-3D" ? <Auro3dLogo key={b} /> : <span className="badge" key={b}>{b}</span>)}
     </>
   );
 }

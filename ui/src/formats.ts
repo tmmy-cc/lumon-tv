@@ -31,7 +31,7 @@ export function colourSpace(live: PlayerStatus | null): string {
 
 export type Mark =
   | { kind: "text"; label: string }
-  | { kind: "dolby-vision" | "hdr10" | "hdr10-plus" | "hlg" | "dolby-digital" | "dolby-digital-plus" | "dolby-truehd" | "dolby-atmos" | "dts" };
+  | { kind: "dolby-vision" | "hdr10" | "hdr10-plus" | "hlg" | "dolby-digital" | "dolby-digital-plus" | "dolby-truehd" | "dolby-atmos" | "dts" | "auro-3d" };
 
 /** Which audio track of the file plays, by position: the session lists the tracks in file order, like the server's media information. */
 function playingTrack(live: PlayerStatus | null, item: Item | undefined) {
@@ -50,6 +50,7 @@ export function playerMarks(live: PlayerStatus | null, item: Item | undefined, f
   else if (hdr === "HLG") marks.push({ kind: "hlg" });
   const [codec = "", layout = ""] = (live.audio ?? "").split(" ");
   const atmos = playingTrack(live, item)?.atmos === true;
+  const auro = playingTrack(live, item)?.auro3d === true;
   const audio: Record<string, Mark["kind"]> = { AC3: "dolby-digital", EAC3: "dolby-digital-plus", TRUEHD: "dolby-truehd", DTS: "dts" };
   const kind = audio[codec.toUpperCase()];
   if (kind) {
@@ -59,5 +60,6 @@ export function playerMarks(live: PlayerStatus | null, item: Item | undefined, f
   } else if (codec) {
     marks.push({ kind: "text", label: live.audio ?? codec });
   }
+  if (auro) marks.push({ kind: "auro-3d" });
   return marks;
 }

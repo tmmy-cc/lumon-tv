@@ -1,7 +1,7 @@
 import raw from "../fixtures/library.json";
 
 export type Ratings = { imdb?: number; rottenTomatoes?: number; metacritic?: number };
-export type AudioTrackInfo = { language: string; format: string; channels: number; atmos: boolean; dtsx: boolean; default: boolean };
+export type AudioTrackInfo = { language: string; format: string; channels: number; atmos: boolean; dtsx: boolean; auro3d?: boolean; default: boolean };
 export type SubtitleInfo = { language: string; forced: boolean; default: boolean; sdh: boolean };
 export type MediaInfo = {
   video?: { codec: string; width: number; height: number; range: string; dvProfile?: number };

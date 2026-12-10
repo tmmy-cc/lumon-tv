@@ -15,7 +15,7 @@ pub struct Library {
 
 /// Raised whenever the fields asked of Jellyfin change (the chapters, the provider ids), so that the items already in
 /// the cache, which only a change on the server would refresh, are fetched again.
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 
 /// What one sync changed.
 #[derive(Debug, PartialEq, Eq)]
