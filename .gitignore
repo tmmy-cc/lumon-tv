@@ -6,3 +6,5 @@ ui/dist/
 ui/public/art/
 /library.json
 result
+/ui/public/logos/dolby-*.svg
+/ui/public/logos/dolby-*.png

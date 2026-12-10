@@ -77,11 +77,16 @@ test("the sleep timer lists the times, shows the one that runs and Off cancels",
   assert.deepEqual(menuStep("sleep", running, 4, "Enter").cmd, { type: "sleep", minutes: 60 });
 });
 
-test("the information menu names the picture, the sound and the subtitles", () => {
-  const rows = menuRows("info", ctx(live({ dolbyVision: "layered" }), { item: { ...item(), media: { video: { codec: "HEVC", width: 3840, height: 2160, range: "Dolby Vision", dvProfile: 7 }, audio: [], subtitles: [] } } }));
-  assert.deepEqual(rows.map((r) => r.label), ["Video", "Audio", "Subtitles", "Length"]);
-  assert.equal(rows[0].detail, "3840×2160 · 23.976 fps · HEVC · Dolby Vision profile 7");
-  assert.deepEqual([rows[1].detail, rows[2].detail, rows[3].detail], ["TRUEHD 7.1", "Off", "1:05 of 1:56:40"]);
+test("the information menu names the resolution, the colour space with its bit depth, the HDR format, the sound and the subtitles", () => {
+  const withMedia: Item = { ...item(), media: { video: { codec: "HEVC", width: 3840, height: 2160, range: "Dolby Vision", dvProfile: 7 }, audio: [], subtitles: [] } };
+  const rows = menuRows("info", ctx(live({ dolbyVision: "layered", bitDepth: 10, chroma: "4:2:0", primaries: "Bt2020", hdmiHdr: "DolbyVision-Std" }), { item: withMedia }));
+  assert.deepEqual(rows.map((r) => r.label), ["Resolution", "Colour space", "HDR format", "Audio", "Subtitles", "HDMI signal", "Length"]);
+  assert.equal(rows[0].detail, "3840×2160 · 23.976 fps · HEVC");
+  assert.equal(rows[1].detail, "BT.2020 · 10-bit · 4:2:0");
+  assert.equal(rows[2].detail, "Dolby Vision · profile 7, both layers");
+  assert.deepEqual([rows[3].detail, rows[4].detail, rows[5].detail, rows[6].detail], ["TRUEHD 7.1", "Off", "DolbyVision-Std", "1:05 of 1:56:40"]);
+  const hdr10 = menuRows("info", ctx(live({ bitDepth: 10, primaries: "Bt2020" }), { item: { ...item(), media: { video: { codec: "HEVC", width: 3840, height: 2160, range: "HDR10+" }, audio: [], subtitles: [] } } }));
+  assert.equal(hdr10[2].detail, "HDR10+ · PQ with dynamic metadata");
 });
 
 test("the settings menu changes the delay of the playing format and the subtitle size with left and right", () => {

@@ -239,3 +239,23 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .subtitle-line.size-large { font-size: 62px; line-height: 76px; }
 
 .empty-tab { position: absolute; left: 110px; top: 420px; font: 600 44px/56px Inter; color: var(--text-dim); }
+
+/* a button is as wide as its caption plus a fixed offset */
+.pill { width: auto; white-space: nowrap; padding: 0 48px 0 36px; }
+.hero .logo.with-episode { top: 142px; }
+.hero .ep-line { position: absolute; left: 0; top: 332px; font: 500 26px/34px Inter; color: rgba(245,245,247,0.88); white-space: nowrap; max-width: 900px; overflow: hidden; text-overflow: ellipsis; }
+.logo-dolby.small { height: 34px; }
+.logo-dolby.small .words b { font-size: 11px; line-height: 11px; }
+.logo-dolby.small .words i { font-size: 16px; line-height: 18px; }
+.logo-dts { display: inline-flex; align-items: baseline; gap: 4px; height: 34px; color: #fff; }
+.logo-dts b { font: 800 30px/34px Inter; letter-spacing: -0.02em; }
+.logo-dts i { font: 700 20px/34px Inter; font-style: normal; letter-spacing: 0.02em; }
+.logo-hdr { display: inline-flex; align-items: baseline; height: 34px; padding: 0 8px; border: 2px solid #fff; border-radius: 6px; box-sizing: border-box; color: #fff; }
+.logo-hdr b { font: 800 20px/30px Inter; letter-spacing: 0.04em; }
+.logo-hdr i { font: 800 20px/30px Inter; font-style: normal; }
+.osd .badges { align-items: center; }
+.brand-img { height: 56px; width: auto; display: block; object-fit: contain; }
+.detail .meta.marks .brand-img { height: 48px; }
+.brand-img.wide { height: 30px; }
+/* the HDR10+ logo has dark lettering: it sits on a light plate */
+.brand-img.wide { background: rgba(255,255,255,0.92); border-radius: 6px; padding: 4px 9px; box-sizing: content-box; }

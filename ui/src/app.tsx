@@ -9,7 +9,8 @@ import {
 import { detailMarks } from "./marks";
 import { menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
-import { DolbyAtmosLogo, DolbyVisionLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
+import { DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
+import { playerMarks, type Mark } from "./formats.ts";
 
 /* ---------------------------------------------------------------- state */
 
@@ -403,6 +404,23 @@ function Badges({ item }: { item: Item }) {
   return <>{item.badges.map((b) => <span className="badge" key={b}>{b}</span>)}</>;
 }
 
+/** One mark of the player: text in a frame, or the logo of a trademarked format. */
+function MarkView({ mark }: { mark: Mark }) {
+  switch (mark.kind) {
+    case "text": return <span className="badge">{mark.label}</span>;
+    case "dolby-vision": return <DolbyVisionLogo />;
+    case "dolby-atmos": return <DolbyAtmosLogo />;
+    case "dolby-digital": return <DolbyDigitalLogo />;
+    case "dolby-digital-plus": return <DolbyDigitalPlusLogo />;
+    case "dolby-truehd": return <DolbyTrueHdLogo />;
+    case "dts": return <DtsLogo />;
+    case "dts-x": return <DtsLogo suffix=":X" />;
+    case "hdr10": return <HdrLogo label="HDR10" />;
+    case "hdr10-plus": return <HdrLogo label="HDR10+" />;
+    case "hlg": return <HdrLogo label="HLG" />;
+  }
+}
+
 function Marks({ item }: { item: Item }) {
   return (
     <>
@@ -435,14 +453,21 @@ function Meta({ item }: { item: Item }) {
   );
 }
 
+/** The title whose artwork an item shows: an episode shows the logo and the backdrop of its show. */
+const artOwner = (item: Item) => (item.kind === "episode" && item.seriesId ? item.seriesId : item.id);
+
 function Logo({ item, cls }: { item: Item; cls: string }) {
-  const [broken, setBroken] = useState(false);
+  const owner = artOwner(item);
+  const [broken, setBroken] = useState<string | null>(null);
   return (
     <div className={cls}>
-      {broken ? <span className="t">{item.title}</span> : <img src={art(item.id, "logo.png")} alt={item.title} onError={() => setBroken(true)} />}
+      {broken === owner ? <span className="t">{item.title}</span> : <img src={art(owner, "logo.png")} alt={item.title} onError={() => setBroken(owner)} />}
     </div>
   );
 }
+
+/** `S1 E3 · Title`: the line under the show's logo for an episode. */
+const episodeLine = (item: Item) => [item.season != null && item.episode != null ? `S${item.season} E${item.episode}` : "", item.title].filter(Boolean).join("  ·  ");
 
 function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; left: number; focus: boolean }) {
   return (
@@ -555,7 +580,7 @@ function Home({ s }: { s: State }) {
   const rowPitch = 440;
   return (
     <div className="page">
-      {focusItem && <Backdrop id={focusItem.id} />}
+      {focusItem && <Backdrop id={artOwner(focusItem)} />}
       <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
       <div className="tabs">
         {tabs.map((t, i) => <div key={t} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t}</div>)}
@@ -567,7 +592,8 @@ function Home({ s }: { s: State }) {
       {focusItem ? (
         <div className={cx("hero", s.row > 0 && s.zone === "rows" && "hidden")}>
           <div className="hero-in" key={focusItem.id}>
-            <Logo item={focusItem} cls="logo" />
+            <Logo item={focusItem} cls={cx("logo", focusItem.kind === "episode" && "with-episode")} />
+            {focusItem.kind === "episode" && <div className="ep-line">{episodeLine(focusItem)}</div>}
             <div className="meta"><Meta item={focusItem} /></div>
             <div className="plot">{focusItem.plot}</div>
           </div>
@@ -621,7 +647,7 @@ function Detail({ s }: { s: State }) {
           <Marks item={item} />
         </div>
         <div className="plot">{item.plot}</div>
-        <div className={cx("pill", s.detailZone === "button" && "f")} style={{ left: 110, top: 516, width: isSeries ? 316 : 250 }}>
+        <div className={cx("pill", s.detailZone === "button" && "f")} style={{ left: 110, top: 516 }}>
           <span className="tri" />{label}
         </div>
         {isSeries && (
@@ -670,7 +696,7 @@ function Player({ s }: { s: State }) {
     moon: { size: 72, left: 1566, top: 768 }, info: { size: 72, left: 1652, top: 768 },
   };
   const menuList = s.menu ? menuRows(s.menu, menuContext(s)) : [];
-  const visibleRows = 7;
+  const visibleRows = 6;
   const menuFirst = clamp(s.menuIdx - (visibleRows - 2), 0, Math.max(0, menuList.length - visibleRows));
   const shownRows = Math.max(1, Math.min(visibleRows, menuList.length));
   return (
@@ -705,7 +731,10 @@ function Player({ s }: { s: State }) {
               focused={s.pzone === "transport" && s.pidx === i} on={(b === "subtitles" && false) || undefined} />;
           })}
           <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
-          <div className="badges">{(liveBadges ?? (item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"])).slice(0, 4).map((b) => <span className="badge" key={b}>{b}</span>)}<span className="badge">EN</span></div>
+          <div className="badges">
+            {playerMarks(live, s.playItem ?? item, item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"]).map((m, i) => <MarkView key={i} mark={m} />)}
+            <span className="badge">EN</span>
+          </div>
           <div className={cx("bar", s.pzone === "scrub" && "f")} style={{ ["--p" as string]: s.pos, ["--c" as string]: Math.min(1, s.pos + 0.06), ["--tr" as string]: live?.state === "playing" ? "500ms" : "260ms" }}>
             <div className="cache" /><div className="fill" /><div className="nib" style={{ transform: `translate3d(${s.pos * 1700}px, 0, 0)` }} />
           </div>

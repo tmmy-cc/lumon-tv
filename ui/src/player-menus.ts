@@ -1,6 +1,7 @@
 /** The menus of the player: what each lists and what choosing a row does, without the screen. */
 
 import type { Item, PlayerStatus } from "./data";
+import { colourSpace, hdrFormat } from "./formats.ts";
 
 export type MenuKind = "audio" | "subs" | "chapters" | "info" | "sleep" | "settings";
 
@@ -115,11 +116,16 @@ export function menuRows(kind: MenuKind, c: MenuContext): MenuRow[] {
     const v = c.item?.media?.video;
     const info = (label: string, detail: string): MenuRow => ({ id: label, label, detail, enabled: true });
     const rows: MenuRow[] = [];
-    if (live?.width) rows.push(info("Video", [`${live.width}×${live.height}`, live.fps ? `${live.fps.toFixed(3).replace(/\.?0+$/, "")} fps` : "", v?.codec, live.dolbyVision ? `Dolby Vision${v?.dvProfile ? ` profile ${v.dvProfile}` : ""}${live.dolbyVisionConverted ? " (converted to 8.1)" : ""}` : live.transfer === "pq" ? "HDR10" : live.transfer === "hlg" ? "HLG" : "SDR"].filter(Boolean).join(" · ")));
+    if (live?.width) {
+      rows.push(info("Resolution", [`${live.width}×${live.height}`, live.fps ? `${live.fps.toFixed(3).replace(/\.?0+$/, "")} fps` : "", v?.codec].filter(Boolean).join(" · ")));
+      rows.push(info("Colour space", colourSpace(live)));
+      const hdr = hdrFormat(live, c.item);
+      rows.push(info("HDR format", [hdr.format, hdr.detail].filter(Boolean).join(" · ")));
+    }
     rows.push(info("Audio", live?.audio ?? "none"));
     const sub = live?.subtitleTracks?.find((t) => t.id === live.subtitleTrack);
     rows.push(info("Subtitles", sub ? `${languageName(sub.language)}${sub.name ? ` · ${sub.name}` : ""}` : "Off"));
-    if (live?.hdmiHdr) rows.push(info("Signal", live.hdmiHdr));
+    if (live?.hdmiHdr) rows.push(info("HDMI signal", live.hdmiHdr));
     if (live?.durationMs) rows.push(info("Length", `${clock(live.positionMs ?? 0)} of ${clock(live.durationMs)}`));
     return rows;
   }

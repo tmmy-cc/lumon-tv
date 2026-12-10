@@ -221,6 +221,10 @@ export type PlayerStatus = {
   audioTracks?: { id: number; label: string; language: string | null; name: string | null; default: boolean; playable: boolean }[];
   subtitleTrack?: number | null;
   subtitleTracks?: { id: number; codec: string; language: string | null; name: string | null; default: boolean; forced: boolean; hearingImpaired: boolean; playable: boolean }[];
+  /** The stream: bits per channel, chroma subsampling and the colour primaries the file flags (`Bt2020`). */
+  bitDepth?: number;
+  chroma?: string;
+  primaries?: string | null;
   /** The subtitle line on screen now. */
   subtitle?: string | null;
   dolbyVision?: string | null;

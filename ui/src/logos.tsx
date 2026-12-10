@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 /** The marks shown next to a title's scores and formats: Dolby Vision and Dolby Atmos, IMDb, Rotten Tomatoes and Metacritic. */
 
 /** The double D of Dolby: two D shapes back to back. */
@@ -10,22 +12,68 @@ function DolbyMark({ height }: { height: number }) {
   );
 }
 
+/** The official artwork when it is in `public/logos` (SVG, then PNG), the drawn mark otherwise. */
+function Official({ name, label, className = "brand-img", children }: { name: string; label: string; className?: string; children: React.ReactNode }) {
+  const [attempt, setAttempt] = useState(0);
+  const sources = [`${import.meta.env.BASE_URL}logos/${name}.svg`, `${import.meta.env.BASE_URL}logos/${name}.png`];
+  if (attempt >= sources.length) return <>{children}</>;
+  return <img className={className} src={sources[attempt]} alt={label} onError={() => setAttempt(attempt + 1)} />;
+}
+
 export function DolbyVisionLogo() {
   return (
-    <span className="logo-dolby" role="img" aria-label="Dolby Vision">
-      <DolbyMark height={26} />
-      <span className="words"><b>DOLBY</b><i>VISION</i></span>
-    </span>
+    <Official name="dolby-vision" label="Dolby Vision">
+      <span className="logo-dolby" role="img" aria-label="Dolby Vision">
+        <DolbyMark height={26} />
+        <span className="words"><b>DOLBY</b><i>VISION</i></span>
+      </span>
+    </Official>
   );
 }
 
 export function DolbyAtmosLogo() {
   return (
-    <span className="logo-dolby" role="img" aria-label="Dolby Atmos">
-      <DolbyMark height={26} />
-      <span className="words"><b>DOLBY</b><i>ATMOS</i></span>
+    <Official name="dolby-atmos" label="Dolby Atmos">
+      <span className="logo-dolby" role="img" aria-label="Dolby Atmos">
+        <DolbyMark height={26} />
+        <span className="words"><b>DOLBY</b><i>ATMOS</i></span>
+      </span>
+    </Official>
+  );
+}
+
+function DolbyLockup({ top, bottom, label }: { top: string; bottom: string; label: string }) {
+  return (
+    <span className="logo-dolby small" role="img" aria-label={label}>
+      <DolbyMark height={22} />
+      <span className="words"><b>{top}</b><i>{bottom}</i></span>
     </span>
   );
+}
+
+export const DolbyDigitalLogo = () => <DolbyLockup top="DOLBY" bottom="DIGITAL" label="Dolby Digital" />;
+export const DolbyDigitalPlusLogo = () => <DolbyLockup top="DOLBY" bottom="DIGITAL PLUS" label="Dolby Digital Plus" />;
+export const DolbyTrueHdLogo = () => <DolbyLockup top="DOLBY" bottom="TRUEHD" label="Dolby TrueHD" />;
+
+/** DTS marks are lettering: the name with its dot or its suffix. */
+export function DtsLogo({ suffix = "" }: { suffix?: string }) {
+  return (
+    <span className="logo-dts" role="img" aria-label={`DTS${suffix}`}>
+      <b>DTS</b>
+      {suffix && <i>{suffix}</i>}
+    </span>
+  );
+}
+
+export function HdrLogo({ label }: { label: "HDR10" | "HDR10+" | "HLG" }) {
+  const drawn = (
+    <span className="logo-hdr" role="img" aria-label={label}>
+      <b>{label === "HLG" ? "HLG" : "HDR"}</b>
+      {label !== "HLG" && <i>{label === "HDR10+" ? "10+" : "10"}</i>}
+    </span>
+  );
+  // the HDR10+ logo (Samsung, CC BY-SA 4.0) is in public/logos
+  return label === "HDR10+" ? <Official name="hdr10-plus" label="HDR10+" className="brand-img wide">{drawn}</Official> : drawn;
 }
 
 export function ImdbMark({ score }: { score: number }) {
