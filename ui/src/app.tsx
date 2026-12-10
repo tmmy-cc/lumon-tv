@@ -390,6 +390,13 @@ export function episodeCards(s: State): EpisodeCard[] {
   return fixtureEpisodes.map((e) => ({ key: String(e.n), id: s.detailId, title: `${e.n}.  ${e.title}`, subtitle: `${e.runtime}  ·  ${e.date}`, progress: e.progress }));
 }
 
+/** The line under the logo of the player for a series: season, episode and title of the episode that plays, not the one that
+ * is focused on the details page. */
+export function playingEpisodeLine(s: State): string {
+  const e = s.playItem?.kind === "episode" ? s.playItem : s.detail?.episodes.find((x) => x.id === s.playId);
+  return e ? episodeLine(e) : "";
+}
+
 /** What the second button of the details page plays from the beginning: the title, or the episode that is resumed,
  * when it was started. `null` when there is nothing to start over. */
 export function restartTarget(s: State): string | null {
@@ -899,7 +906,7 @@ function Player({ s }: { s: State }) {
   const stateLabel = live
     ? t({ idle: "", loading: "Loading…", playing: "Playing", paused: "Paused", ended: "Ended", error: live.message ?? "Error" }[live.state])
     : s.playing ? "Playing" : "Paused";
-  const endsAt = new Date(Date.now() + (1 - s.pos) * total * 1000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  const endsAt = formatTime(new Date(Date.now() + (1 - s.pos) * total * 1000));
   const iconOf: Record<string, string> = { stop: "stop", chapters: "chapters", back10: "back10", play: s.playing ? "pause" : "play", fwd30: "fwd30", subtitles: "subtitles", audio: "audio", settings: "settings", moon: "moon", info: "info" };
   const geo: Record<string, { size: 72 | 84 | 104; left: number; top: number }> = {
     stop: { size: 72, left: 110, top: 768 }, chapters: { size: 72, left: 196, top: 768 },
@@ -933,7 +940,7 @@ function Player({ s }: { s: State }) {
         <div className="scrim-bottom" style={{ top: 640, height: 440 }} />
         <div className="top">
           <Logo item={item} cls="title-logo" />
-          <div className="subtitle">{item.kind === "series" ? (episodeCards(s)[s.ep]?.title.replace(/^\d+\.\s+/, "") ?? "") : metaLine(item)}</div>
+          <div className="subtitle">{item.kind === "series" ? playingEpisodeLine(s) : metaLine(item)}</div>
           <div className="clock">{clockText()}</div>
           <div className="endtime">{t("Ends at")} {endsAt}</div>
         </div>
