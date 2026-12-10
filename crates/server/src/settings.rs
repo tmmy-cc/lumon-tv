@@ -109,12 +109,15 @@ impl Stored {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).unwrap_or_default())?;
+        // the file holds tokens: it is created readable by its owner only, not changed to it afterwards
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
+        std::io::Write::write_all(&mut options.open(&tmp)?, &serde_json::to_vec_pretty(self).unwrap_or_default())?;
         std::fs::rename(tmp, path)
     }
 }
@@ -150,12 +153,17 @@ pub async fn get(State(app): State<App>) -> Json<Settings> {
 }
 
 pub async fn post(State(app): State<App>, Json(update): Json<Value>) -> Result<Json<Settings>, StatusCode> {
-    let old = app.settings.read().unwrap().clone();
-    let mut merged = old.merged(&update);
-    if !["small", "medium", "large"].contains(&merged.subtitle_size.as_str()) {
-        merged.subtitle_size = old.subtitle_size.clone();
-    }
-    *app.settings.write().unwrap() = merged.clone();
+    // read, merge and write under one lock: two changes at once cannot lose each other
+    let (old, merged) = {
+        let mut settings = app.settings.write().unwrap();
+        let old = settings.clone();
+        let mut merged = old.merged(&update);
+        if !["small", "medium", "large"].contains(&merged.subtitle_size.as_str()) {
+            merged.subtitle_size = old.subtitle_size.clone();
+        }
+        *settings = merged.clone();
+        (old, merged)
+    };
     // a changed receiver delay applies to the sound that is playing
     let delays = |s: &Settings| (s.delay_ac3_ms, s.delay_eac3_ms, s.delay_dts_ms, s.delay_truehd_ms);
     if delays(&old) != delays(&merged) {

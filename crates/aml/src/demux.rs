@@ -79,12 +79,14 @@ pub struct SubtitleInfo {
     pub default: bool,
     pub forced: bool,
     pub hearing_impaired: bool,
+    /// The blocks are compressed or encrypted by the container (a content encoding), which is not undone here.
+    pub encoded: bool,
 }
 
 impl SubtitleInfo {
     /// Whether the track holds text, which the screen can show; picture subtitles (PGS, VobSub) cannot be shown yet.
     pub fn is_text(&self) -> bool {
-        matches!(self.codec.as_str(), "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA" | "S_TEXT/WEBVTT")
+        !self.encoded && matches!(self.codec.as_str(), "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA" | "S_TEXT/WEBVTT")
     }
 }
 
@@ -260,6 +262,7 @@ impl<R: Read + Seek> HevcDemuxer<R> {
                 default: t.flag_default(),
                 forced: t.flag_forced(),
                 hearing_impaired: t.flag_hearing_impaired(),
+                encoded: t.content_encodings().is_some_and(|e| !e.is_empty()),
             })
             .collect();
 
@@ -842,7 +845,8 @@ mod tests {
         assert_eq!((info.subtitles[0].codec.as_str(), info.subtitles[0].language.as_deref(), info.subtitles[0].default), ("S_TEXT/UTF8", Some("eng"), false));
         assert_eq!((info.subtitles[1].codec.as_str(), info.subtitles[1].language.as_deref(), info.subtitles[1].default), ("S_TEXT/ASS", Some("ger"), true));
         assert!(info.subtitles.iter().all(|t| t.is_text()));
-        assert!(!SubtitleInfo { track: 1, codec: "S_HDMV/PGS".into(), language: None, name: None, default: false, forced: false, hearing_impaired: false }.is_text());
+        assert!(!SubtitleInfo { track: 1, codec: "S_HDMV/PGS".into(), language: None, name: None, default: false, forced: false, hearing_impaired: false, encoded: false }.is_text());
+        assert!(!SubtitleInfo { track: 1, codec: "S_TEXT/UTF8".into(), language: None, name: None, default: false, forced: false, hearing_impaired: false, encoded: true }.is_text(), "a compressed text track shows garbage");
     }
 
     fn read_all(demuxer: &mut HevcDemuxer<Cursor<Vec<u8>>>) -> Vec<SubtitleCue> {

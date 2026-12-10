@@ -1,7 +1,7 @@
 //! Serves the Lumen UI and its data.
 //!
 //! Configuration through environment variables:
-//!   LUMEN_BIND      listen address (default 127.0.0.1:8099)
+//!   LUMEN_BIND      listen address (default 127.0.0.1:8099); another than loopback needs LUMEN_ALLOW_REMOTE=1
 //!   LUMEN_WEB       directory with the built UI (default ui/dist)
 //!   LUMEN_CACHE     file the synced library is stored in (default library.json)
 //!   LUMEN_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
@@ -131,7 +131,24 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/key", post(press_key))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
+        .layer(axum::middleware::from_fn(same_origin_posts))
         .with_state(app)
+}
+
+/// A page of another site must not press buttons here: a POST that names an origin (a browser always does for a
+/// request from a page) has to come from this server's own address. Requests without one, from scripts and tools, pass.
+async fn same_origin_posts(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if request.method() == axum::http::Method::POST {
+        let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string);
+        if let (Some(origin), Some(host)) = (header("origin"), header("host")) {
+            let origin_host = origin.split("://").nth(1).unwrap_or("");
+            if origin_host != host {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+        }
+    }
+    next.run(request).await
 }
 
 async fn health(State(app): State<App>) -> Json<serde_json::Value> {
@@ -149,15 +166,18 @@ struct RowsQuery {
 
 async fn api_rows(State(app): State<App>, axum::extract::Query(query): axum::extract::Query<RowsQuery>) -> Result<Json<rows::Rows>, StatusCode> {
     let tab = query.tab.unwrap_or_else(|| "home".to_string());
+    // the locks are always taken in the same order: the library, then the scores
+    let library = app.library.read().unwrap();
     let ratings = app.ratings.read().unwrap();
     match tab.as_str() {
-        "movies" => return Ok(Json(rows::movies_rows(&app.library.read().unwrap(), &ratings))),
-        "shows" => return Ok(Json(rows::shows_rows(&app.library.read().unwrap(), &ratings))),
-        "search" => return Ok(Json(rows::search_rows(&app.library.read().unwrap(), query.q.as_deref().unwrap_or(""), &ratings))),
+        "movies" => return Ok(Json(rows::movies_rows(&library, &ratings))),
+        "shows" => return Ok(Json(rows::shows_rows(&library, &ratings))),
+        "search" => return Ok(Json(rows::search_rows(&library, query.q.as_deref().unwrap_or(""), &ratings))),
         "favourites" => {
             let client = app.client.read().unwrap().clone();
             let Some(client) = client else { return Ok(Json(rows::favourite_rows(Vec::new(), &ratings))) };
             drop(ratings);
+            drop(library);
             let favourites = tokio::task::spawn_blocking(move || client.favourites())
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -167,6 +187,7 @@ async fn api_rows(State(app): State<App>, axum::extract::Query(query): axum::ext
         _ => {}
     }
     drop(ratings);
+    drop(library);
     // The resume points change whenever something is watched, so they are read live; the rest comes from the synced library.
     let current_client = app.client.read().unwrap().clone();
     let resume: Vec<Item> = match current_client {
@@ -325,6 +346,12 @@ async fn main() {
     };
     catalog::start_ratings_loop(app.clone());
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()), env("LUMEN_KEYBOARDS").as_deref() != Some("0"));
+    // the API has no sign-in: it listens on the loopback address unless the operator says otherwise
+    let loopback = bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(false);
+    if !loopback && env("LUMEN_ALLOW_REMOTE").is_none() {
+        eprintln!("lumen-server: {bind} is not a loopback address; the API has no sign-in. Set LUMEN_ALLOW_REMOTE=1 to listen there anyway.");
+        std::process::exit(2);
+    }
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
     eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
     axum::serve(listener, router(app, &web)).await.expect("serve");
@@ -406,6 +433,22 @@ pub(crate) mod tests {
         let found = get_json(app.clone(), "/api/rows?tab=search&q=m2").await;
         assert_eq!(found["rows"][0]["items"][0]["id"], "m2");
         assert!(get_json(app, "/api/rows?tab=search&q=").await["rows"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_post_from_a_page_of_another_origin_is_refused() {
+        use tower::ServiceExt;
+        let app = router(fixture_app(None), &std::env::temp_dir());
+        let post = |origin: Option<&str>| {
+            let mut request = Request::post("/api/key").header("content-type", "application/json").header("host", "127.0.0.1:8099");
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            request.body(Body::from(r#"{"key":"a"}"#)).unwrap()
+        };
+        assert_eq!(app.clone().oneshot(post(Some("http://evil.example"))).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(app.clone().oneshot(post(Some("http://127.0.0.1:8099"))).await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(app.oneshot(post(None)).await.unwrap().status(), StatusCode::NO_CONTENT, "a tool without an origin passes");
     }
 
     #[tokio::test]

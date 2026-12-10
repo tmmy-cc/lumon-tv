@@ -68,6 +68,10 @@ pub struct Details {
 /// The details of one title; for a series also its episodes.
 pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Details>, StatusCode> {
     let id = id.to_lowercase();
+    // the id goes into a path on the Jellyfin server
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(StatusCode::NOT_FOUND);
+    }
     let known = app.library.read().unwrap().get(&id).cloned();
     let client = app.client.read().unwrap().clone();
     let (item, episodes) = tokio::task::spawn_blocking(move || -> Result<(Item, Vec<Item>), StatusCode> {
