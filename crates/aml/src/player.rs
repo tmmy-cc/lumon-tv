@@ -741,7 +741,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
                 if shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Err(e) = decoder.write_until(&au.data, au.pts_us.saturating_sub(origin_pts), &|| shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed)) {
+                if let Err(e) = decoder.write_until(&au.data, au.pts_us.saturating_sub(origin_pts), &|| shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed), &|| shared.paused.load(Ordering::Relaxed)) {
                     result = Err(e);
                     break;
                 }

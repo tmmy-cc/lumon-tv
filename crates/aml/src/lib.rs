@@ -171,11 +171,12 @@ impl VideoDecoder {
 
     /// Writes one access unit with its presentation time in microseconds. Blocks while the decoder's buffer is full.
     pub fn write(&mut self, data: &[u8], pts_us: u64) -> Result<()> {
-        self.write_until(data, pts_us, &|| false)
+        self.write_until(data, pts_us, &|| false, &|| false)
     }
 
-    /// Like `write`, but gives up with an error as soon as `abort` returns true.
-    pub fn write_until(&mut self, data: &[u8], pts_us: u64, abort: &dyn Fn() -> bool) -> Result<()> {
+    /// Like `write`, but gives up with an error as soon as `abort` returns true. While `waiting` is true (a pause) a full
+    /// buffer is expected, so the wait is not counted as a stall.
+    pub fn write_until(&mut self, data: &[u8], pts_us: u64, abort: &dyn Fn() -> bool, waiting: &dyn Fn() -> bool) -> Result<()> {
         // A paused decoder consumes nothing: when the first access units fill the input buffer (a 4K keyframe
         // with its enhancement layer is several megabytes), the write below would wait for ever. Start the
         // decoder as soon as the unit does not fit with room to spare.
@@ -199,6 +200,11 @@ impl VideoDecoder {
                 // the buffer is full: wait for the decoder to consume
                 if abort() {
                     return Err("aborted".into());
+                }
+                if waiting() {
+                    stalls = 0;
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
                 }
                 stalls += 1;
                 if stalls == 200 {
