@@ -167,6 +167,11 @@ pub struct VideoInfo {
     pub fps_den: u32,
     pub duration_us: u64,
     pub transfer: Transfer,
+    /// Bits per channel of the stream (8 or 10) and its chroma subsampling, from the hvcC record.
+    pub bit_depth: u32,
+    pub chroma: &'static str,
+    /// The colour primaries the container flags, such as `Bt2020`.
+    pub primaries: Option<String>,
     pub audio: Vec<AudioInfo>,
     pub subtitles: Vec<SubtitleInfo>,
 }
@@ -265,6 +270,9 @@ impl<R: Read + Seek> HevcDemuxer<R> {
             fps_den,
             duration_us,
             transfer,
+            bit_depth: hvcc_bit_depth(track.codec_private().unwrap_or_default()),
+            chroma: hvcc_chroma(track.codec_private().unwrap_or_default()),
+            primaries: video.colour().and_then(|c| c.primaries()).map(|p| format!("{p:?}")),
             audio,
             subtitles: subtitles.clone(),
         };
@@ -469,6 +477,21 @@ fn read_sei_messages(rbsp: &[u8], hdr: &mut Hdr10) -> bool {
 }
 
 /// Reads the NAL length size and the parameter sets (as Annex-B) from an `hvcC` record.
+/// Bits per luma sample from the hvcC record (byte 17 holds `bitDepthLumaMinus8`).
+fn hvcc_bit_depth(hvcc: &[u8]) -> u32 {
+    hvcc.get(17).map(|b| (b & 7) as u32 + 8).unwrap_or(8)
+}
+
+/// Chroma subsampling from the hvcC record (byte 16 holds `chromaFormat`).
+fn hvcc_chroma(hvcc: &[u8]) -> &'static str {
+    match hvcc.get(16).map(|b| b & 3) {
+        Some(0) => "4:0:0",
+        Some(2) => "4:2:2",
+        Some(3) => "4:4:4",
+        _ => "4:2:0",
+    }
+}
+
 fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
     if hvcc.len() < 23 || hvcc[0] != 1 {
         return Err("unsupported hvcC record".into());

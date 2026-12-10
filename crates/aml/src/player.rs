@@ -51,6 +51,10 @@ pub struct Status {
     pub fps: f64,
     pub transfer: Transfer,
     pub hdr10: Option<Hdr10>,
+    /// Bits per channel, chroma subsampling and the colour primaries of the stream.
+    pub bit_depth: u32,
+    pub chroma: &'static str,
+    pub primaries: Option<String>,
     pub frames_shown: u64,
     /// `hdmi_hdr_status` of the HDMI transmitter two seconds into the playback.
     pub hdmi_hdr: Option<String>,
@@ -254,6 +258,9 @@ impl Player {
                 fps: 0.0,
                 transfer: Transfer::Sdr,
                 hdr10: None,
+                bit_depth: 8,
+                chroma: "4:2:0",
+                primaries: None,
                 frames_shown: 0,
                 hdmi_hdr: None,
                 wanted_mode: None,
@@ -330,16 +337,25 @@ impl Player {
     }
 
     /// Shows the lines of a subtitle track, or none (`None`). Returns false for a track that does not exist or holds
-    /// pictures. The lines appear as the file is read on, so a line already on screen is shown from the next one.
+    /// pictures. The file was read ahead of the picture without the track, so the session continues from the current
+    /// position to read the lines of the next seconds.
     pub fn set_subtitle(&self, track: Option<u64>) -> bool {
         if let Some(id) = track {
             if !self.shared.status.lock().unwrap().subtitle_tracks.iter().any(|t| t.id == id && t.playable) {
                 return false;
             }
         }
-        let mut subtitles = self.shared.subtitles.lock().unwrap();
-        subtitles.track = track;
-        subtitles.cues.clear();
+        {
+            let mut subtitles = self.shared.subtitles.lock().unwrap();
+            subtitles.track = track;
+            subtitles.cues.clear();
+        }
+        // the file was read ahead of the picture without this track: the lines of the next seconds are read again,
+        // by continuing from the current position
+        if track.is_some() {
+            let position = self.shared.status.lock().unwrap().position_us;
+            self.seek(position);
+        }
         true
     }
 
@@ -501,6 +517,9 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         status.height = info.height;
         status.fps = info.fps_num as f64 / info.fps_den as f64;
         status.transfer = info.transfer;
+        status.bit_depth = info.bit_depth;
+        status.chroma = info.chroma;
+        status.primaries = info.primaries.clone();
         status.dv = dv;
         status.dv_converted = handling == DvHandling::ConvertTo81;
         status.audio = audio_choice.as_ref().map(|(track, _)| audio_label(track));
@@ -578,7 +597,8 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                 demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
                 demuxer.select_subtitle(shared.subtitles.lock().unwrap().track);
                 demuxer.seek(target_us)?;
-                let first = demuxer.next_access_unit()?.ok_or("nothing to play at that position")?;
+                // a position at the very end of the file has nothing left to show: the playback is over
+                let Some(first) = demuxer.next_access_unit()? else { break Ok(()) };
                 if dv == DvMode::Layered {
                     // the enhancement layer is decoded in a pass of its own that a codec_reset leaves in a stale
                     // state (decode errors, black pictures); the decoder and the video queue are opened again

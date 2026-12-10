@@ -125,6 +125,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/jellyfin/token", post(account::token))
         .route("/api/jellyfin/logout", post(account::logout))
         .route("/api/input", get(input_stream))
+        .route("/api/key", post(press_key))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
         .with_state(app)
@@ -195,6 +196,21 @@ async fn telemetry(State(app): State<App>, body: String) -> StatusCode {
 }
 
 /// Server-sent events with the keys of the game controllers, one `data:` line per key.
+#[derive(serde::Deserialize)]
+struct KeyBody {
+    key: String,
+}
+
+/// Presses a key of the UI as a remote would (`ArrowDown`, `Enter`, `a`); for scripted tests of the screens. The server
+/// listens on the loopback address only.
+async fn press_key(State(app): State<App>, Json(body): Json<KeyBody>) -> StatusCode {
+    if body.key.chars().count() > 12 {
+        return StatusCode::BAD_REQUEST;
+    }
+    let _ = app.input.send(body.key);
+    StatusCode::NO_CONTENT
+}
+
 async fn input_stream(
     State(app): State<App>,
 ) -> axum::response::sse::Sse<impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>> {
@@ -456,6 +472,18 @@ pub(crate) mod tests {
         let (_, stopped) = post_json(app.clone(), "/api/stop", "").await;
         assert_eq!(stopped["state"], "idle");
         assert_eq!(get_json(app, "/api/player").await["state"], "idle");
+    }
+
+    #[tokio::test]
+    async fn a_key_posted_to_the_server_reaches_the_event_stream() {
+        let app = fixture_app(None);
+        let mut keys = app.input.subscribe();
+        let router = router(app, &std::env::temp_dir());
+        let (status, _) = post_json(router.clone(), "/api/key", r#"{"key":"ArrowDown"}"#).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(keys.try_recv().unwrap(), "ArrowDown");
+        let (status, _) = post_json(router, "/api/key", r#"{"key":"averyveryverylongkeyname"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
