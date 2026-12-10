@@ -135,17 +135,18 @@ export type TabId = (typeof tabIds)[number];
 
 /** The rows of a tab, from the server or, without one, built from the bundled library. */
 export async function loadTabRows(tab: TabId, query = ""): Promise<Row[]> {
+  let response: Response;
   try {
-    const response = await fetch(`${import.meta.env.BASE_URL}api/rows?tab=${tab}&q=${encodeURIComponent(query)}`);
-    if (response.ok) {
-      const body = (await response.json()) as { rows: Row[] };
-      for (const row of body.rows) for (const item of row.items) known.set(item.id, item);
-      return body.rows;
-    }
+    response = await fetch(`${import.meta.env.BASE_URL}api/rows?tab=${tab}&q=${encodeURIComponent(query)}`);
   } catch {
-    /* standalone: use the bundled library */
+    // no server at all: the page runs on its own, with the bundled library
+    return fixtureTabRows(tab, query);
   }
-  return fixtureTabRows(tab, query);
+  // a server that answers with an error (Jellyfin is down) has no rows to show, and the bundled titles are not its own
+  if (!response.ok) return [];
+  const body = (await response.json()) as { rows: Row[] };
+  for (const row of body.rows) for (const item of row.items) known.set(item.id, item);
+  return body.rows;
 }
 
 export function fixtureTabRows(tab: TabId, query: string): Row[] {

@@ -807,7 +807,12 @@ export function App() {
     });
     const poll = setInterval(async () => {
       const status = await api.player();
-      if (cancelled || !status || status.state === "idle") return;
+      if (cancelled || !status) return;
+      // the session is gone (the sleep timer stopped it): back to the details
+      if (status.state === "idle") {
+        if (stateRef.current.live && stateRef.current.live.state !== "idle") dispatch({ type: "set", patch: { route: "detail", live: null } });
+        return;
+      }
       // the file is over: back to the detail screen, which also stops the session
       if (status.state === "ended") { dispatch({ type: "set", patch: { route: "detail" } }); return; }
       dispatch({ type: "set", patch: { live: status, pos: status.durationMs ? Math.min(1, (status.positionMs ?? 0) / status.durationMs) : 0 } });
