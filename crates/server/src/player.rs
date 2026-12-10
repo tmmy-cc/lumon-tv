@@ -118,6 +118,8 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         return Err(StatusCode::NOT_FOUND);
     }
     let source = resolve_source(&app, &request.id).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let lifecycle = app.lifecycle.clone();
+    let _one_at_a_time = lifecycle.lock().await;
     let player = app.player.clone();
     let mode_request = app.mode_request.clone();
     let dv_state = app.dv_state.clone();
@@ -160,6 +162,8 @@ pub async fn stop(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
 
 /// Ends the session and, when the display is in the mode of the file, asks for the default mode back.
 pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
+    let lifecycle = app.lifecycle.clone();
+    let _one_at_a_time = lifecycle.lock().await;
     *app.sleep_at.lock().unwrap() = None;
     let player = app.player.clone();
     let (mode_request, default_mode, dv_state) = (app.mode_request.clone(), app.default_mode.clone(), app.dv_state.clone());

@@ -475,6 +475,16 @@ impl Drop for PlaybackTweaks {
     }
 }
 
+/// Puts the video layer and the HDMI mute back when a session ends by an error.
+struct DisplayGuard<'a>(&'a Shared);
+
+impl Drop for DisplayGuard<'_> {
+    fn drop(&mut self) {
+        self.0.tweaks.lock().unwrap().restore_mute();
+        write_sysfs("/sys/class/video/disable_video", "1");
+    }
+}
+
 /// Milliseconds since the session was asked to stop, for the shutdown log.
 fn since_stop(shared: &Shared) -> String {
     match *shared.stop_at.lock().unwrap() {
@@ -558,6 +568,9 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let (width, height) = display_size(&mode);
     write_sysfs("/sys/class/video/axis", &format!("0 0 {} {}", width - 1, height - 1));
 
+    // whatever ends the session, an error included, the video is switched off and the HDMI mute is back; the decoder and
+    // the output declared below are dropped before this guard
+    let _display = DisplayGuard(shared);
     shared.tweaks.lock().unwrap().keep_last_frame();
     shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
     let mut output = Some(VideoOutput::open()?);

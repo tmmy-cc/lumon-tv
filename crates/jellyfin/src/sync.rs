@@ -8,7 +8,14 @@ use std::path::Path;
 pub struct Library {
     items: HashMap<String, Item>,
     last_sync: Option<String>,
+    /// The fields the items were fetched with; a library of an older version is fetched again whole.
+    #[serde(default)]
+    schema: u32,
 }
+
+/// Raised whenever the fields asked of Jellyfin change (the chapters, the provider ids), so that the items already in
+/// the cache, which only a change on the server would refresh, are fetched again.
+const SCHEMA: u32 = 2;
 
 /// What one sync changed.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +43,7 @@ impl Library {
     }
 
     pub fn from_items(items: Vec<Item>) -> Library {
-        Library { items: items.into_iter().map(|i| (i.id.clone(), i)).collect(), last_sync: None }
+        Library { items: items.into_iter().map(|i| (i.id.clone(), i)).collect(), last_sync: None, schema: SCHEMA }
     }
 
     /// Items of one kind (`"movie"` or `"series"`), most recently added first, at most `limit`.
@@ -48,6 +55,10 @@ impl Library {
 
     /// Fetches what changed since the last sync and drops what is gone from the server.
     pub fn sync(&mut self, client: &Client) -> Result<Delta> {
+        if self.schema != SCHEMA {
+            self.last_sync = None;
+            self.schema = SCHEMA;
+        }
         let changed = client.items_since(self.last_sync.as_deref())?;
         let ids = client.all_ids()?;
 
@@ -195,6 +206,19 @@ mod tests {
         library.save(&path).unwrap();
         assert_eq!(Library::load(&path).get("a").unwrap().saved.as_deref(), Some("2026-12-01"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_cache_of_an_older_schema_is_fetched_whole_again() {
+        let a = api_item("AAA", "Alpha", "2026-12-01T10:00:00.0000000Z");
+        let (base, server) = mock(2, vec![("Limit=200", vec![page(&[a.clone()])]), ("Limit=1000", vec![page(&[a])])]);
+        let mut library = Library::default();
+        library.last_sync = Some("2026-12-05".to_string());
+        library.schema = 1;
+        library.sync(&Client::new(&base, "t", "u")).unwrap();
+        let seen = server.join().unwrap();
+        assert!(!seen[0].contains("MinDateLastSaved"), "an older schema asks for everything: {}", seen[0]);
+        assert_eq!(library.schema, SCHEMA);
     }
 
     #[test]

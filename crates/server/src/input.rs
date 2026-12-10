@@ -315,7 +315,8 @@ pub fn keyboard_devices(proc_devices: &str) -> Vec<(String, String)> {
 
 /// Starts the watcher: every two seconds new gamepads are opened and each gets a reader thread,
 /// and the held direction repeats from a third thread.
-pub fn start(tx: broadcast::Sender<String>, layout: Layout) {
+/// `keyboards` is off when the browser reads keyboards itself, which would press each key twice.
+pub fn start(tx: broadcast::Sender<String>, layout: Layout, keyboards: bool) {
     let held = Arc::new(Mutex::new(Held::default()));
     {
         let (tx, held) = (tx.clone(), held.clone());
@@ -335,7 +336,7 @@ pub fn start(tx: broadcast::Sender<String>, layout: Layout) {
         let open: Arc<Mutex<HashSet<String>>> = Arc::default();
         loop {
             let listing = std::fs::read_to_string("/proc/bus/input/devices").unwrap_or_default();
-            let devices = gamepad_devices(&listing).into_iter().map(|d| (d, false)).chain(keyboard_devices(&listing).into_iter().map(|d| (d, true)));
+            let devices = gamepad_devices(&listing).into_iter().map(|d| (d, false)).chain(keyboard_devices(&listing).into_iter().filter(|_| keyboards).map(|d| (d, true)));
             for ((event, name), is_keyboard) in devices {
                 if !open.lock().unwrap().insert(event.clone()) {
                     continue;

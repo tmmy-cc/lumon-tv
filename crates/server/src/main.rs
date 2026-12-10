@@ -9,6 +9,7 @@
 //!   LUMEN_FIXTURES  library JSON used when Jellyfin is not configured
 //!   LUMEN_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
 //!   LUMEN_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
+//!   LUMEN_KEYBOARDS 0 when the browser reads keyboards itself (the WPE engine)
 //!   LUMEN_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
 //!   LUMEN_SETTINGS      JSON file the user's settings are kept in
 //!   LUMEN_ART       directory the artwork fetched from Jellyfin is kept in (without it the art of the UI is served)
@@ -65,6 +66,8 @@ pub struct App {
     pub player: Arc<Mutex<Option<aml::Player>>>,
     /// The sleep timer of the player: its generation and when it stops the playback.
     pub sleep_at: Arc<Mutex<Option<(u64, std::time::Instant)>>>,
+    /// Held while a session is started or stopped, so that a play never overlaps the end of the session before it.
+    pub lifecycle: Arc<tokio::sync::Mutex<()>>,
     /// File played for every item when Jellyfin is not configured (LUMEN_PLAY_FILE).
     pub play_file: Option<PathBuf>,
     /// Play that file even when Jellyfin is configured (LUMEN_PLAY_FILE_FORCE).
@@ -308,6 +311,7 @@ async fn main() {
         telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
         player: Arc::new(Mutex::new(None)),
         sleep_at: Arc::new(Mutex::new(None)),
+        lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
         force_play_file: env("LUMEN_PLAY_FILE_FORCE").is_some(),
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
@@ -320,7 +324,7 @@ async fn main() {
         input: tokio::sync::broadcast::channel(64).0,
     };
     catalog::start_ratings_loop(app.clone());
-    input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()));
+    input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()), env("LUMEN_KEYBOARDS").as_deref() != Some("0"));
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
     eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
     axum::serve(listener, router(app, &web)).await.expect("serve");
@@ -352,6 +356,7 @@ pub(crate) mod tests {
             telemetry: telemetry.map(Arc::new),
             player: Arc::new(Mutex::new(None)),
             sleep_at: Arc::new(Mutex::new(None)),
+            lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             play_file: None,
             force_play_file: false,
             mode_request: None,
