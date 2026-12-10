@@ -28,6 +28,8 @@ export type Item = {
   officialRating?: string;
   tagline?: string;
   /** Episodes: the series, season and episode, and the premiere date (`2026-11-24`). */
+  /** The chapters of the file: start in milliseconds and name. */
+  chapters?: { startMs: number; name: string }[];
   seriesId?: string;
   season?: number;
   episode?: number;
@@ -184,6 +186,16 @@ export type PlayerStatus = {
   hdmiHdr?: string | null;
   /** The audio track that plays, such as `EAC3 5.1`. */
   audio?: string | null;
+  audioTrack?: number | null;
+  audioTracks?: { id: number; label: string; language: string | null; name: string | null; default: boolean; playable: boolean }[];
+  subtitleTrack?: number | null;
+  subtitleTracks?: { id: number; codec: string; language: string | null; name: string | null; default: boolean; forced: boolean; hearingImpaired: boolean; playable: boolean }[];
+  /** The subtitle line on screen now. */
+  subtitle?: string | null;
+  dolbyVision?: string | null;
+  dolbyVisionConverted?: boolean;
+  /** Milliseconds until the sleep timer stops the playback. */
+  sleepInMs?: number;
   /** A line the server asks the screen to show large (on-screen tests). */
   note?: string;
 };
@@ -200,7 +212,10 @@ const post = (path: string, body?: unknown) =>
   call(path, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const api = {
-  play: (id: string) => post("api/play", { id }),
+  play: (id: string, detailId?: string) => post("api/play", { id, detailId }),
+  audio: (track: number) => post("api/audio", { track }),
+  subtitle: (track: number | null) => post("api/subtitle", { track }),
+  sleep: (minutes: number) => post("api/sleep", { minutes }),
   stop: () => post("api/stop"),
   pause: (paused: boolean) => post("api/pause", { paused }),
   seek: (positionMs: number) => post("api/seek", { positionMs }),
@@ -228,6 +243,7 @@ export type SettingsData = {
   passthroughAc3: boolean; passthroughEac3: boolean; passthroughDts: boolean; passthroughDtsHd: boolean; passthroughTruehd: boolean;
   delayAc3Ms: number; delayEac3Ms: number; delayDtsMs: number; delayTruehdMs: number;
   downmixStereo: boolean; nightMode: boolean;
+  subtitleSize: "small" | "medium" | "large";
 };
 export type AudioCaps = { pcmChannels: number; ac3: boolean; eac3: boolean; dts: boolean; dtsHd: boolean; truehd: boolean };
 export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean; audio: AudioCaps };
@@ -237,7 +253,7 @@ export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
   delayAc3Ms: 0, delayEac3Ms: 0, delayDtsMs: -300, delayTruehdMs: -150,
-  downmixStereo: false, nightMode: false,
+  downmixStereo: false, nightMode: false, subtitleSize: "medium",
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
 export const defaultDisplay: DisplayData = {

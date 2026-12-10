@@ -226,3 +226,14 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .entry .entry-sets span { margin: 0 26px; padding: 4px 18px; border-radius: 20px; }
 .entry .entry-sets span.on { background: #fff; color: var(--focus-text); }
 .entry .entry-hint { position: absolute; left: 0; right: 0; top: 880px; text-align: center; font: 400 26px/34px Inter; color: var(--text-mute); white-space: pre; }
+
+/* ---------- player menus and subtitles ---------- */
+.menu .menu-view { position: absolute; left: 0; width: 100%; overflow: hidden; }
+.menu .menu-list { position: absolute; left: 0; top: 0; width: 100%; transition: transform 200ms var(--ease); will-change: transform; }
+.menu .row-item.off { opacity: 0.45; }
+.menu .empty { position: absolute; left: 40px; top: 100px; font: 500 26px/34px Inter; color: var(--text-mute); }
+.subtitle-line { position: absolute; left: 160px; right: 160px; bottom: 90px; text-align: center; z-index: 4; color: #fff; font-weight: 600; text-shadow: 0 0 6px #000, 0 2px 4px #000, 2px 2px 3px #000, -2px -2px 3px #000; transition: bottom 200ms var(--ease); }
+.subtitle-line.raised { bottom: 330px; }
+.subtitle-line.size-small { font-size: 38px; line-height: 48px; }
+.subtitle-line.size-medium { font-size: 48px; line-height: 60px; }
+.subtitle-line.size-large { font-size: 62px; line-height: 76px; }

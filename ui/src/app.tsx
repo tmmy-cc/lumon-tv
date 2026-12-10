@@ -2,11 +2,12 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
-  accountApi, api, art, audioMenu, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
-  ratingsApi, rows, settingsApi, subtitleMenu, tabs,
+  accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
+  ratingsApi, rows, settingsApi, tabs,
   type AccountData, type Detail, type DisplayData, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
+import { menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { DolbyAtmosLogo, DolbyVisionLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 
@@ -18,7 +19,7 @@ type Dialog = null | "settings" | "power";
 type SettingsPage = "menu" | "video" | "audio" | "ratings" | "jellyfin";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
-type Menu = null | "audio" | "subs";
+type Menu = null | MenuKind;
 
 export type State = {
   route: Route;
@@ -44,6 +45,10 @@ export type State = {
   pidx: number;
   menu: Menu;
   menuIdx: number;
+  /** A choice in a player menu that the server has not been told yet. */
+  playerCmd: PlayerCmd | null;
+  /** The item that plays (an episode, not its series): its chapters and tracks. */
+  playItem: Item | null;
   playing: boolean;
   pos: number;
   /** The server's playback status while a session runs; null without a server. */
@@ -73,7 +78,7 @@ export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", detail: null, playId: "", ratings: null,
   zone: "rows", tab: 0, row: 0, cols: rows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
-  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playing: true, pos: 0.0006, live: null, seek: null,
+  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, save: null,
 });
@@ -288,7 +293,7 @@ function detailKey(s: State, k: string): State {
   return s;
 }
 
-const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", playId, osd: true, pzone: "transport", pidx: 3, menu: null, playing: true, pos: 0.0006, seek: null });
+const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", playId, osd: true, pzone: "transport", pidx: 3, menu: null, playerCmd: null, playItem: null, playing: true, pos: 0.0006, seek: null });
 
 /** Jumps by a number of seconds: the bar moves at once and the server is asked to follow. */
 const jump = (s: State, seconds: number): State => {
@@ -297,14 +302,33 @@ const jump = (s: State, seconds: number): State => {
   return { ...s, pos, seek: pos };
 };
 
+/** What the player menus list: the session's tracks and the item's chapters, the settings they show. */
+export function menuContext(s: State): MenuContext {
+  const item = s.playItem ?? itemById(s.detailId);
+  const settings = s.settings ?? defaultSettings;
+  return {
+    live: s.live,
+    item,
+    delays: { delayAc3Ms: settings.delayAc3Ms, delayEac3Ms: settings.delayEac3Ms, delayDtsMs: settings.delayDtsMs, delayTruehdMs: settings.delayTruehdMs },
+    subtitleSize: settings.subtitleSize,
+  };
+}
+
+const menuOfButton: Partial<Record<(typeof transport)[number], MenuKind>> = { audio: "audio", subtitles: "subs", chapters: "chapters", settings: "settings", moon: "sleep", info: "info" };
+
 function playerKey(s: State, k: string): State {
   if (s.menu) {
-    const item = itemById(s.detailId);
-    const n = (s.menu === "audio" ? audioMenu(item) : subtitleMenu(item)).length + (s.menu === "subs" ? 1 : 0);
-    if (k === "ArrowUp") return { ...s, menuIdx: clamp(s.menuIdx - 1, 0, n - 1) };
-    if (k === "ArrowDown") return { ...s, menuIdx: clamp(s.menuIdx + 1, 0, n - 1) };
-    if (k === "Enter" || k === "Escape" || k === "Backspace") return { ...s, menu: null };
-    return s;
+    const rows = menuRows(s.menu, menuContext(s));
+    const step = menuStep(s.menu, rows, s.menuIdx, k);
+    let next: State = { ...s, menuIdx: step.idx };
+    if (step.close) next = { ...next, menu: null };
+    if (step.cmd) {
+      next = { ...next, playerCmd: step.cmd };
+      // a changed setting shows at once; the server is told by the effect
+      if (step.cmd.type === "delay") next = { ...next, settings: { ...(s.settings ?? defaultSettings), [step.cmd.key]: step.cmd.ms } };
+      if (step.cmd.type === "subSize") next = { ...next, settings: { ...(s.settings ?? defaultSettings), subtitleSize: step.cmd.size } };
+    }
+    return next;
   }
   if (!s.osd) {
     if (k === "Escape" || k === "Backspace") return { ...s, route: "detail" };
@@ -329,8 +353,8 @@ function playerKey(s: State, k: string): State {
     if (b === "back10") return jump(s, -10);
     if (b === "fwd30") return jump(s, 30);
     if (b === "stop") return { ...s, route: "detail" };
-    if (b === "audio") return { ...s, menu: "audio", menuIdx: 0 };
-    if (b === "subtitles") return { ...s, menu: "subs", menuIdx: 0 };
+    const kind = menuOfButton[b];
+    if (kind) return { ...s, menu: kind, menuIdx: startIndex(menuRows(kind, menuContext(s))) };
   }
   return s;
 }
@@ -620,8 +644,10 @@ function Player({ s }: { s: State }) {
     subtitles: { size: 72, left: 1308, top: 768 }, audio: { size: 72, left: 1394, top: 768 }, settings: { size: 72, left: 1480, top: 768 },
     moon: { size: 72, left: 1566, top: 768 }, info: { size: 72, left: 1652, top: 768 },
   };
-  const menuItems = s.menu === "audio" ? audioMenu(item) : subtitleMenu(item);
-  const rowsN = menuItems.length + (s.menu === "subs" ? 1 : 0);
+  const menuList = s.menu ? menuRows(s.menu, menuContext(s)) : [];
+  const visibleRows = 7;
+  const menuFirst = clamp(s.menuIdx - (visibleRows - 2), 0, Math.max(0, menuList.length - visibleRows));
+  const shownRows = Math.max(1, Math.min(visibleRows, menuList.length));
   return (
     <div className="page player">
       {!params.get("video") && (
@@ -631,6 +657,11 @@ function Player({ s }: { s: State }) {
         <div className="note">
           <div className="word">{live.note}</div>
           <div className="swatches">{["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff", "#ffffff", "#808080"].map((c) => <i key={c} style={{ background: c }} />)}</div>
+        </div>
+      )}
+      {live?.subtitle && (
+        <div className={cx("subtitle-line", `size-${(s.settings ?? defaultSettings).subtitleSize}`, s.osd && "raised")}>
+          {live.subtitle.split("\n").map((line, i) => <div key={i}>{line}</div>)}
         </div>
       )}
       <div className={cx("osd", !s.osd && "hidden")}>
@@ -657,23 +688,21 @@ function Player({ s }: { s: State }) {
           <div className="times" style={{ right: 110 }}>-{hms((1 - s.pos) * total)}</div>
         </div>
         {s.menu && (
-          <div className="menu" key={s.menu} style={{ height: 84 + rowsN * 76 + 20 }}>
-            <div className="head">{s.menu === "audio" ? "Audio" : "Subtitles"}</div>
+          <div className="menu" key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
+            <div className="head">{menuTitle(s.menu)}</div>
             <GlassButton size={56} left={548} top={14} icon="more_s" iconSize={32} focused={false} />
-            {s.menu === "subs" && (
-              <div className={cx("row-item", s.menuIdx === 0 && "f")} style={{ top: 84 }}>
-                <div className="check" /><div className="lang" style={{ top: 21 }}>Off</div>
+            {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
+            <div className="menu-view" style={{ top: 84, height: shownRows * 76 }}>
+              <div className="menu-list" style={{ transform: `translate3d(0, ${-menuFirst * 76}px, 0)` }}>
+                {menuList.map((r, i) => (
+                  <div key={r.id} className={cx("row-item", s.menuIdx === i && "f", !r.enabled && !r.adjust && "off")} style={{ top: i * 76 }}>
+                    {r.check && <div className="check" />}
+                    <div className="lang">{r.label}</div>
+                    {r.detail && <div className="detail-t">{r.detail}</div>}
+                  </div>
+                ))}
               </div>
-            )}
-            {menuItems.map((t, i) => {
-              const idx = i + (s.menu === "subs" ? 1 : 0);
-              return (
-                <div key={t.lang} className={cx("row-item", s.menuIdx === idx && "f")} style={{ top: 84 + idx * 76 }}>
-                  {t.current && s.menu === "audio" && <div className="check" />}
-                  <div className="lang">{t.lang}</div><div className="detail-t">{t.detail}</div>
-                </div>
-              );
-            })}
+            </div>
           </div>
         )}
       </div>
@@ -719,7 +748,7 @@ export function App() {
   useEffect(() => {
     if (s.route !== "player") return;
     let cancelled = false;
-    void api.play(s.playId || s.detailId).then((status) => {
+    void api.play(s.playId || s.detailId, s.detailId).then((status) => {
       if (!cancelled && status) dispatch({ type: "set", patch: { live: status } });
     });
     const poll = setInterval(async () => {
@@ -728,7 +757,7 @@ export function App() {
       // the file is over: back to the detail screen, which also stops the session
       if (status.state === "ended") { dispatch({ type: "set", patch: { route: "detail" } }); return; }
       dispatch({ type: "set", patch: { live: status, pos: status.durationMs ? Math.min(1, (status.positionMs ?? 0) / status.durationMs) : 0 } });
-    }, 500);
+    }, 300);
     return () => {
       cancelled = true;
       clearInterval(poll);
@@ -804,6 +833,34 @@ export function App() {
     void settingsApi.set(s.save);
     dispatch({ type: "set", patch: { save: null } });
   }, [s.save]);
+
+  // the player screen reads the settings its menus show and the details of what plays (chapters, tracks)
+  useEffect(() => {
+    if (s.route !== "player") return;
+    let cancelled = false;
+    void settingsApi.get().then((settings) => { if (!cancelled && settings) dispatch({ type: "set", patch: { settings } }); });
+    const id = s.playId || s.detailId;
+    void loadDetail(id).then((detail) => { if (!cancelled && detail) dispatch({ type: "set", patch: { playItem: detail.item } }); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.route, s.playId]);
+
+  // a choice in a player menu is sent to the server once
+  useEffect(() => {
+    const cmd = s.playerCmd;
+    if (!cmd) return;
+    dispatch({ type: "set", patch: { playerCmd: null } });
+    const apply = (status: PlayerStatus | null) => { if (status) dispatch({ type: "set", patch: { live: { ...(stateRef.current.live ?? { state: "playing" }), ...status } } }); };
+    if (cmd.type === "audio") void api.audio(cmd.id).then(apply);
+    else if (cmd.type === "subtitle") void api.subtitle(cmd.id).then(apply);
+    else if (cmd.type === "sleep") void api.sleep(cmd.minutes);
+    else if (cmd.type === "seek") {
+      const duration = stateRef.current.live?.durationMs;
+      void api.seek(cmd.ms);
+      if (duration) dispatch({ type: "set", patch: { pos: Math.min(1, cmd.ms / duration) } });
+    } else if (cmd.type === "delay") void settingsApi.set({ [cmd.key satisfies DelayKey]: cmd.ms });
+    else if (cmd.type === "subSize") void settingsApi.set({ subtitleSize: cmd.size satisfies SubtitleSize });
+  }, [s.playerCmd]);
 
   // a jump on the bar is sent to the server once
   useEffect(() => {
