@@ -41,6 +41,8 @@ pub struct ApiChapter {
 pub struct UserData {
     pub played_percentage: Option<f64>,
     pub unplayed_item_count: Option<u32>,
+    pub played: Option<bool>,
+    pub playback_position_ticks: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -112,6 +114,12 @@ pub struct Item {
     pub chapters: Vec<Chapter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
+    /// The user has watched the item (a series: all of its episodes).
+    #[serde(default)]
+    pub played: bool,
+    /// Where playback stopped last, in milliseconds; playing the item again starts there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unwatched: Option<u32>,
     /// ISO timestamp of the last change on the server; drives the incremental sync and the artwork cache.
@@ -161,6 +169,8 @@ impl From<ApiItem> for Item {
                 .map(|(i, c)| Chapter { start_ms: c.start_position_ticks.unwrap_or(0).max(0) / 10_000, name: c.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Chapter {}", i + 1)) })
                 .collect(),
             progress,
+            played: user.played.unwrap_or(false),
+            resume_ms: user.playback_position_ticks.filter(|t| *t > 0).map(|t| t as u64 / 10_000),
             unwatched: user.unplayed_item_count.filter(|n| *n > 0),
             saved: api.date_last_saved,
             added: api.date_created,

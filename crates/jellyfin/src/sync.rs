@@ -15,7 +15,7 @@ pub struct Library {
 
 /// Raised whenever the fields asked of Jellyfin change (the chapters, the provider ids), so that the items already in
 /// the cache, which only a change on the server would refresh, are fetched again.
-const SCHEMA: u32 = 3;
+const SCHEMA: u32 = 4;
 
 /// What one sync changed.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +35,19 @@ impl Library {
 
     pub fn get(&self, id: &str) -> Option<&Item> {
         self.items.get(id)
+    }
+
+    /// Sets what the user did with an item, as the server now has it: whether it is watched and where playback stopped.
+    /// `progress` follows from the position and the runtime. Items that are not in the library are left alone.
+    pub fn set_user_data(&mut self, id: &str, played: bool, resume_ms: Option<u64>) {
+        if let Some(item) = self.items.get_mut(id) {
+            item.played = played;
+            item.resume_ms = resume_ms.filter(|ms| *ms > 0);
+            item.progress = match (item.resume_ms, item.runtime_min) {
+                (Some(ms), Some(min)) if min > 0 => Some((ms as f64 / (min as f64 * 60_000.0)).clamp(0.0, 1.0)),
+                _ => None,
+            };
+        }
     }
 
     /// Every item of the library, in no particular order.
@@ -235,5 +248,31 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded.last_sync.as_deref(), Some("2026-12-01"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_data_sets_the_watched_flag_the_resume_point_and_the_progress() {
+        let mut movie = Item::from(serde_json::from_str::<crate::model::ApiItem>(r#"{"Id":"AAA","Type":"Movie","Name":"A","RunTimeTicks":72000000000}"#).unwrap());
+        movie.played = false;
+        let mut library = Library::from_items(vec![movie]);
+        library.set_user_data("aaa", false, Some(1_800_000));
+        let item = library.get("aaa").unwrap();
+        assert_eq!((item.played, item.resume_ms, item.progress), (false, Some(1_800_000), Some(0.25)));
+        library.set_user_data("aaa", true, None);
+        let item = library.get("aaa").unwrap();
+        assert_eq!((item.played, item.resume_ms, item.progress), (true, None, None));
+        library.set_user_data("missing", true, None);
+    }
+
+    #[test]
+    fn the_position_and_the_watched_flag_are_written_for_the_user() {
+        let (base, server) = mock(3, vec![("POST /UserItems/abc/UserData", vec!["{}".into()]), ("POST /UserPlayedItems/abc", vec!["{}".into()]), ("DELETE /UserPlayedItems/abc", vec!["{}".into()])]);
+        let client = Client::new(&base, "token", "user1");
+        client.set_position("abc", Some(90_000)).unwrap();
+        client.set_played("abc", true).unwrap();
+        client.set_played("abc", false).unwrap();
+        let seen = server.join().unwrap();
+        assert!(seen[0].contains("userId=user1"), "{seen:?}");
+        assert!(seen[1].contains("userId=user1") && seen[2].starts_with("DELETE"), "{seen:?}");
     }
 }

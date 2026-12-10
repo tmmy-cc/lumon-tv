@@ -232,6 +232,25 @@ impl Client {
         Ok(page.items.into_iter().map(Item::from).collect())
     }
 
+    /// Records where playback stopped (`None` clears the resume point). The item stays unwatched.
+    pub fn set_position(&self, id: &str, position_ms: Option<u64>) -> Result<()> {
+        let ticks = position_ms.unwrap_or(0).saturating_mul(10_000);
+        self.agent
+            .post(&format!("{}/UserItems/{id}/UserData", self.base))
+            .set("X-Emby-Token", &self.token)
+            .query("userId", &self.user_id)
+            .send_json(serde_json::json!({ "PlaybackPositionTicks": ticks }))?;
+        Ok(())
+    }
+
+    /// Marks an item as watched (which also clears its resume point) or as not seen.
+    pub fn set_played(&self, id: &str, played: bool) -> Result<()> {
+        let url = format!("{}/UserPlayedItems/{id}", self.base);
+        let request = if played { self.agent.post(&url) } else { self.agent.delete(&url) };
+        request.set("X-Emby-Token", &self.token).query("userId", &self.user_id).call()?;
+        Ok(())
+    }
+
     /// URL of the original file; the server answers range requests, which the player uses to seek.
     pub fn stream_url(&self, id: &str) -> String {
         format!("{}/Videos/{}/stream?static=true&api_key={}", self.base, id, self.token)
