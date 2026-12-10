@@ -46,7 +46,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .hero .meta { position: absolute; left: 0; top: 380px; height: 38px; display: flex; align-items: center; gap: 22px; font: 400 28px/38px Inter; color: rgba(245,245,247,0.8); white-space: nowrap; }
 .hero .rating { color: var(--text-dim); }
 .hero .rating b { color: #ff9f0a; font-weight: 400; margin-right: 8px; }
-.hero .plot { position: absolute; left: 0; top: 438px; width: 860px; height: 102px; font: 400 26px/33px Inter; color: rgba(245,245,247,0.82); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.hero .plot { position: absolute; left: 0; top: 484px; width: 860px; height: 102px; font: 400 26px/33px Inter; color: rgba(245,245,247,0.82); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .badge { height: 34px; padding: 0 12px; box-sizing: border-box; border: 2px solid rgba(255,255,255,0.7); border-radius: 7px; font: 700 18px/30px Inter; letter-spacing: 0.02em; text-transform: uppercase; color: var(--text); }
 
 /* ---------- rows and cards ---------- */
@@ -300,3 +300,8 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .menu .row-item .detail-t, .dialog .sdesc, .dialog .sinfo, .dialog .svalue, .dialog .schev, .dialog .more, .menu .empty, .dialog .stitle .sub { color: rgba(245, 245, 247, 0.82); }
 .menu .row-item.f .detail-t, .dialog .srow.f .sdesc, .dialog .srow.f .svalue, .dialog .srow.f .schev { color: rgba(11, 12, 16, 0.72); }
 .dialog-scrim { background: rgba(6, 7, 10, 0.78); }
+
+/* the second line under the logo of the home screen: scores and format marks, as on the details page */
+.hero .meta.marks { top: 426px; height: 44px; gap: 18px; }
+.hero .meta.marks .brand-img { height: 46px; }
+.hero .meta.marks .brand-img[alt="Dolby Vision"], .hero .meta.marks .brand-img[alt="Dolby Atmos"] { height: 34px; }

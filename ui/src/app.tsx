@@ -102,11 +102,12 @@ export const initialState = (): State => ({
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-export type Action = { type: "key"; key: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean };
+export type Action = { type: "key"; key: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean } | { type: "rows"; rows: Row[] };
 
 export function reducer(s: State, a: Action): State {
   if (a.type === "set") return { ...s, ...a.patch };
   if (a.type === "watched") return markWatched(s, a.id, a.watched);
+  if (a.type === "rows") return refreshRows(s, a.rows);
   // with a live session the position comes from the server
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
@@ -137,6 +138,13 @@ function markWatched(s: State, id: string, watched: boolean): State {
     rows: s.rows.map((r) => ({ ...r, items: r.items.map(patch) })),
     detail: s.detail ? { item: patch(s.detail.item), episodes: s.detail.episodes.map(patch) } : s.detail,
   };
+}
+
+/** Newer rows for the tab that is shown: the focus stays where it is, as far as the rows still reach. */
+export function refreshRows(s: State, rows: Row[]): State {
+  if (!rows.length) return s;
+  const cols = rows.map((r, i) => clamp(s.cols[i] ?? 0, 0, Math.max(0, r.items.length - 1)));
+  return { ...s, rows, cols, row: clamp(s.row, 0, rows.length - 1), tabNote: "" };
 }
 
 /** Opens the context menu for an item, when it has one. */
@@ -460,10 +468,6 @@ function Backdrop({ id }: { id: string }) {
   );
 }
 
-function Badges({ item }: { item: Item }) {
-  return <>{item.badges.map((b) => <span className="badge" key={b}>{b}</span>)}</>;
-}
-
 /** One mark of the player: text in a frame, or the logo of a trademarked format. */
 function MarkView({ mark }: { mark: Mark }) {
   switch (mark.kind) {
@@ -503,12 +507,19 @@ function ScoreChips({ item }: { item: Item }) {
   );
 }
 
+/** The lines under the logo of the home screen: the same year, genres, rating, scores and format marks as the details page. */
 function Meta({ item }: { item: Item }) {
   return (
     <>
-      <span>{metaLine(item)}</span>
-      {item.rating != null && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
-      <Badges item={item} />
+      <div className="meta">
+        <span>{metaLine(item)}</span>
+        {item.officialRating && <span className="badge">{item.officialRating}</span>}
+      </div>
+      <div className="meta marks">
+        {item.rating != null && !item.ratings?.imdb && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
+        <ScoreChips item={item} />
+        <Marks item={item} />
+      </div>
     </>
   );
 }
@@ -673,11 +684,11 @@ function Home({ s }: { s: State }) {
       </div>
       <div className="clock">{clockText()}</div>
       {focusItem ? (
-        <div className={cx("hero", s.row > 0 && s.zone === "rows" && "hidden")}>
+        <div className="hero">
           <div className="hero-in" key={focusItem.id}>
             <Logo item={focusItem} cls={cx("logo", focusItem.kind === "episode" && "with-episode")} />
             {focusItem.kind === "episode" && <div className="ep-line">{episodeLine(focusItem)}</div>}
-            <div className="meta"><Meta item={focusItem} /></div>
+            <Meta item={focusItem} />
             <div className="plot">{focusItem.plot}</div>
           </div>
         </div>
@@ -919,6 +930,24 @@ export function App() {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.dialog]);
+
+  // the home screen shows the rows as the server has them now: after leaving a title and every half minute
+  useEffect(() => {
+    if (s.route !== "home") return;
+    let cancelled = false;
+    const reload = () => {
+      const now = stateRef.current;
+      if (now.tabLoad || now.dialog || now.kb || now.activeTab >= tabIds.length) return;
+      const tab = now.activeTab;
+      void loadTabRows(tabIds[tab], tabIds[tab] === "search" ? now.search : "").then((loaded) => {
+        // a tab chosen meanwhile, or an answer that is empty because the server is away, leaves the rows as they are
+        if (!cancelled && stateRef.current.activeTab === tab && !stateRef.current.tabLoad) dispatch({ type: "rows", rows: loaded });
+      });
+    };
+    reload();
+    const timer = setInterval(reload, 30000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [s.route]);
 
   // a tab asks the server for its rows; an empty answer leaves the focus on the tabs and says why
   useEffect(() => {
