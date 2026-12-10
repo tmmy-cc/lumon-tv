@@ -40,4 +40,4 @@ timestamp of the video keyframe the demuxer found.
 The picture starts when the sound is heard: the latency of the card (`snd_pcm_delay` after the
 pre-roll) plus a delay per format in milliseconds (Settings > Audio). The receivers decode the formats
 in different times; on the box DTS came 300 ms before the picture, so DTS defaults to -300 ms (the picture
-starts earlier), Dolby TrueHD to -100 ms (chosen by ear). Dolby Digital measured in step at 0.
+starts earlier), Dolby TrueHD to -150 ms (chosen by ear). Dolby Digital measured in step at 0.
