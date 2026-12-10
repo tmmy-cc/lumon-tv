@@ -188,6 +188,54 @@ pub fn cue_text(codec: &str, data: &[u8]) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// Gives the frames of a laced Matroska block their own times. The container stores one time for a block, and the
+/// reader returns every frame of the block with it; a player that reads the times as they are hears each group of
+/// frames as one that lasts a single frame (mkvmerge laces audio by default).
+#[derive(Debug, Default)]
+struct LaceClock {
+    /// What one frame lasts in microseconds; 0 when it is not known, and the times are left as they are.
+    frame_us: u64,
+    /// The time of the block the last frame came from and how many frames of it were seen.
+    last: Option<(u64, u64)>,
+}
+
+impl LaceClock {
+    fn new(frame_us: u64) -> LaceClock {
+        LaceClock { frame_us, last: None }
+    }
+
+    fn pts(&mut self, block_us: u64) -> u64 {
+        if self.frame_us == 0 {
+            return block_us;
+        }
+        match self.last {
+            Some((time, seen)) if time == block_us => {
+                self.last = Some((time, seen + 1));
+                time + seen * self.frame_us
+            }
+            _ => {
+                self.last = Some((block_us, 1));
+                block_us
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.last = None;
+    }
+}
+
+/// The length of one frame of an audio track: the default duration of the track, else what the codec fixes.
+fn audio_frame_us(default_duration_ns: Option<u64>, codec: &str, sample_rate: u32) -> u64 {
+    if let Some(ns) = default_duration_ns.filter(|ns| *ns > 0) {
+        return ns / 1000;
+    }
+    match codec {
+        "A_AC3" | "A_EAC3" if sample_rate > 0 => 1536 * 1_000_000 / sample_rate as u64,
+        _ => 0,
+    }
+}
+
 /// One packet of the selected audio track: a frame of the codec as stored in the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioPacket {
@@ -235,6 +283,7 @@ pub struct VideoDemuxer<R: Read + Seek> {
     dv: DvHandling,
     duration_us: u64,
     audio_track: Option<u64>,
+    lace: LaceClock,
     audio_out: VecDeque<AudioPacket>,
     subtitles: Vec<SubtitleInfo>,
     subtitle_track: Option<u64>,
@@ -328,7 +377,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((VideoDemuxer { mkv, track: number, codec, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
+        Ok((VideoDemuxer { mkv, track: number, codec, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -343,6 +392,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
         const MAX_BUFFERED: usize = 480;
         self.pending.clear();
         self.audio_out.clear();
+        self.lace.reset();
         // a target at or past the end plays the last second
         let target_us = if self.duration_us > 0 { target_us.min(self.duration_us.saturating_sub(1_000_000)) } else { target_us };
         let from_ns = target_us.saturating_sub(LEAD_US) * 1000;
@@ -383,6 +433,11 @@ impl<R: Read + Seek> VideoDemuxer<R> {
     pub fn select_audio(&mut self, track: Option<u64>) {
         self.audio_track = track;
         self.audio_out.clear();
+        let frame_us = track
+            .and_then(|n| self.mkv.tracks().iter().find(|t| t.track_number().get() == n))
+            .map(|t| audio_frame_us(t.default_duration().map(|d| d.get()), t.codec_id(), t.audio().map(|a| a.sampling_frequency() as u32).unwrap_or(0)))
+            .unwrap_or(0);
+        self.lace = LaceClock::new(frame_us);
     }
 
     /// Chooses the subtitle track whose lines `take_subtitles` returns, `None` for no subtitles. Only text tracks
@@ -423,7 +478,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             }
             if self.frame.track != self.track {
                 if Some(self.frame.track) == self.audio_track {
-                    let pts_us = self.frame.timestamp * self.scale_ns / 1000;
+                    let pts_us = self.lace.pts(self.frame.timestamp * self.scale_ns / 1000);
                     self.audio_out.push_back(AudioPacket { pts_us, data: self.frame.data.clone() });
                 } else if Some(self.frame.track) == self.subtitle_track {
                     let codec = self.subtitles.iter().find(|t| t.track == self.frame.track).map(|t| t.codec.as_str()).unwrap_or("");
@@ -749,6 +804,25 @@ fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn the_frames_of_a_laced_block_are_spaced_by_the_frame_length() {
+        let mut clock = LaceClock::new(32_000);
+        let times: Vec<u64> = [0, 0, 0, 0, 128_000, 128_000, 128_000, 128_000, 256_000].iter().map(|t| clock.pts(*t)).collect();
+        assert_eq!(times, [0, 32_000, 64_000, 96_000, 128_000, 160_000, 192_000, 224_000, 256_000]);
+        clock.reset();
+        assert_eq!(clock.pts(256_000), 256_000, "after a seek the same block starts again");
+        assert_eq!(LaceClock::new(0).pts(5), 5);
+        assert_eq!(LaceClock::new(0).pts(5), 5);
+    }
+
+    #[test]
+    fn the_frame_length_comes_from_the_track_or_the_codec() {
+        assert_eq!(audio_frame_us(Some(32_000_000), "A_EAC3", 48000), 32_000);
+        assert_eq!(audio_frame_us(None, "A_EAC3", 48000), 32_000);
+        assert_eq!(audio_frame_us(None, "A_AC3", 44100), 34_829);
+        assert_eq!(audio_frame_us(None, "A_TRUEHD", 48000), 0);
+    }
 
     fn clip(name: &str) -> Vec<u8> {
         std::fs::read(format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR"))).expect("fixture")

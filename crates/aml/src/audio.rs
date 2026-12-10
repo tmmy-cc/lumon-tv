@@ -243,6 +243,9 @@ struct State {
     pending_begin: Option<(Start, Sender<Option<Position>>)>,
     pending_join: Option<Position>,
     published: Arc<Mutex<Option<Position>>>,
+    /// LUMEN_AUDIO_DEBUG: a line about every 64th piece written.
+    debug: bool,
+    steps: u64,
 }
 
 impl State {
@@ -308,6 +311,13 @@ impl State {
             duration
         };
         let position = self.position();
+        if self.debug {
+            self.steps += 1;
+            if self.steps % 64 == 0 {
+                let delay = self.sink.as_mut().and_then(|s| s.delay_frames());
+                eprintln!("audio-debug: step {} end {} us, piece {} us, queue {}, silence {} us, delay {:?} frames, measured {:?}", self.steps, self.end_us, duration_us, self.queue.len(), self.silence_us, delay, position.map(|p| p.media_us));
+            }
+        }
         *self.published.lock().unwrap() = position;
         Some(duration_us)
     }
@@ -432,6 +442,8 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>, published: Arc
         pending_begin: None,
         pending_join: None,
         published,
+        debug: std::env::var_os("LUMEN_AUDIO_DEBUG").is_some(),
+        steps: 0,
     };
     loop {
         // while playing, the queued bursts are written between the messages
@@ -1144,6 +1156,8 @@ mod tests {
             pending_begin: None,
             pending_join: None,
             published: Arc::default(),
+            debug: false,
+            steps: 0,
         };
         // a frame of two blocks (fscod 48 kHz, block code 1): three packets make a burst
         let mut unit = EAC3[..64].to_vec();
