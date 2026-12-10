@@ -737,13 +737,12 @@ function Detail({ s }: { s: State }) {
         </div>
         {isSeries && (
           <>
-            <div className="caption">{cards[s.ep]?.title.replace(/^\d+\.\s+/, "")}</div>
             <div className="rows" style={{ top: 0 }}>
               <div className="row" style={{ top: 584 }}>
                 <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 74 }}>
                   {cards.map((e, i) => (
                     <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}
-                      item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, played: e.played, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
+                      item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, played: e.played, unwatched: undefined, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
                         kind: "episode", subtitle: e.subtitle } as Item & { subtitle: string }} />
                   ))}
                 </div>
