@@ -9,13 +9,15 @@ in sync and serves the UI and its data. Roadmap and open work: [PLAN.md](PLAN.md
 
 | Path | Content |
 |------|---------|
-| `crates/jellyfin` | Jellyfin client (`ureq`), mapping of API items to the UI's data shape including the 4K, Dolby Vision, HDR10+ and Atmos badges, and `Library::sync`: items saved since the last run (`MinDateLastSaved`) plus reconciliation of removals against the full id list |
-| `crates/server` | `lumen-server` (axum): serves the built UI, `GET /api/rows` (Continue Watching from the live resume points, recent movies, series), `GET /api/health`, `POST /telemetry` |
-| `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, and `aml-play`, which plays an HEVC stream on the video layer; see [docs/aml-playback.md](docs/aml-playback.md) |
-| `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; keyboard navigation (arrow keys, Enter, Escape); glass controls, audio and subtitle menus, a glass progress bar |
+| `crates/jellyfin` | Jellyfin client (`ureq`): sign-in, mapping of API items to the UI's data shape (tracks, Dolby Vision profile, Atmos, ids, episodes), images, and `Library::sync`: items saved since the last run (`MinDateLastSaved`) plus reconciliation of removals against the full id list |
+| `crates/ratings` | IMDb, Rotten Tomatoes and Metacritic scores from OMDb with a file cache |
+| `crates/server` | `lumen-server` (axum): serves the built UI, `/api/rows`, `/api/item/:id`, `/art/:id/:file` (artwork fetched from Jellyfin and cached), `/api/ratings`, `/api/power`, `/api/settings`, `/api/jellyfin`, `/api/player`; see [docs/library.md](docs/library.md) |
+| `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, Matroska demuxing, display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
+| `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; settings and power dialogs; Apple TV style text entry; keyboard and controller navigation; glass controls, audio and subtitle menus, a glass progress bar; scores and Dolby Vision and Atmos marks on the details page |
 | `tools/wpe/` | Runs the WPE WebKit browser on the box's display and reports frame rate, memory and CPU; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/fetch-artwork.sh` | Downloads posters, cards, backdrops and logos of the fixture items from Jellyfin (they are not in git) |
 | `tools/aml-play-on-box.sh`, `tools/gen-aml-bindings.sh` | play a clip on the box; regenerate the libamcodec bindings |
+| `tools/mock-services.py` | A mock Jellyfin and OMDb for trying the server and the UI on a development machine |
 | `tools/shot.sh` | Screenshots the built UI at exactly 1920x1080 with headless Chrome |
 
 ## Design rules
@@ -90,9 +92,11 @@ CSS 10 KB, WPE root filesystem 465 MB on disk.
 
 ## Tests
 
-18 Rust tests: badge derivation, mapping of API items, a sync against a mock Jellyfin
-(first sync, incremental sync with `MinDateLastSaved`, removal), library persistence,
-the row builder, the HTTP endpoints, the access unit splitter and the C layouts of `codec_para_t` and `v4l2_buffer`.
+`cargo test --workspace`: 121 Rust tests (aml 53, jellyfin 18, ratings 6, server 44) and `npm test` in `ui/`:
+18 tests of the text entry, the details marks and the power dialog. They cover the IEC 61937
+packers against FFmpeg's output, the audio thread with a fake sound card, the demuxer and the player's
+track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb client and
+cache (the key never in an error), the settings and account endpoints and the power actions.
 
 ## License
 

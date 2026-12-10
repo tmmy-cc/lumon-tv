@@ -31,18 +31,25 @@ Switch the HDMI mode and frame rate to the file's native rate through DRM
 (connector property `FRAC_RATE_POLICY`) and `/sys/class/display/mode`, and restore
 the desktop mode afterwards.
 
-## 4. Audio passthrough
+## 4. Audio
 
-ALSA device `hdmi:CARD=AMLAUGESOUND` with the Amlogic mixer controls Kodi sets per
-codec; IEC 61937 packing for E-AC-3 (Atmos), DTS-HD (DTS:X) and TrueHD through
-libavformat's spdif muxer.
+Dolby Digital, Dolby Digital Plus, DTS core and Dolby TrueHD pass through (see
+[docs/audio.md](docs/audio.md)). Open:
+
+- DTS-HD MA and DTS:X (the core plays today): the high-bit-rate link and the DTS-HD packing, to be
+  checked against a real sample.
+- Sound that is not passed through: decoding (AAC, FLAC, PCM, and the formats the receiver or the
+  settings refuse), downmix and night mode.
+- The receiver delay of Dolby Digital Plus and TrueHD (measured for DTS and Dolby Digital only).
 
 ## 5. Jellyfin
 
+Sync, artwork, details, episodes and scores are in place (see [docs/library.md](docs/library.md)).
+Open:
+
 - Playback progress and watched state reported to the server.
 - A WebSocket client for `LibraryChanged` and `UserDataChanged` alongside the polling sync.
-- Detail data from the server: seasons, episodes, cast, audio and subtitle tracks
-  (the UI uses fixtures for these).
+- Movies, TV shows, favourites and search tabs; seasons as a choice on the series page.
 
 ## 6. Fluency
 
