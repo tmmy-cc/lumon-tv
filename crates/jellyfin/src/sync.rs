@@ -123,7 +123,17 @@ mod tests {
             for _ in 0..count {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
+                let mut n = stream.read(&mut buf).unwrap();
+                // a request with a body is read whole, or the answer would reset the connection under the sender
+                loop {
+                    let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else { break };
+                    let wanted = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                    if body.len() >= wanted || n == buf.len() {
+                        break;
+                    }
+                    n += stream.read(&mut buf[n..]).unwrap();
+                }
                 let request = String::from_utf8_lossy(&buf[..n]).to_string();
                 let line = request.lines().next().unwrap_or("").to_string();
                 let body = routes
