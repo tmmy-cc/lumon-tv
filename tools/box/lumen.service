@@ -1,0 +1,19 @@
+[Unit]
+Description=Lumen player
+After=network-online.target graphical.target
+Wants=network-online.target
+# no Conflicts= with Kodi: it works both ways, and a start of Kodi that its condition refuses would still stop Lumen
+
+[Service]
+Environment=LUMEN_STANDALONE=1
+# a start after "Exit to Kodi" must not leave Kodi allowed
+ExecStartPre=-/bin/rm -f /run/lumen-allow-kodi
+ExecStart=/bin/sh /storage/wpe/storage/supervise.sh /storage/wpe index.html?video=1 0 /storage/videos/none.mkv
+Restart=always
+RestartSec=3
+TimeoutStopSec=45
+KillMode=control-group
+SuccessExitStatus=143
+
+[Install]
+WantedBy=kodi.target
