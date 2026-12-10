@@ -279,3 +279,6 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* the official Dolby Vision and Dolby Atmos artwork: one height for both, close to the stacked Dolby Digital mark */
 .brand-img[alt="Dolby Vision"], .brand-img[alt="Dolby Atmos"] { height: 34px; width: auto; }
 .detail .meta.marks .brand-img[alt="Dolby Vision"], .detail .meta.marks .brand-img[alt="Dolby Atmos"] { height: 34px; }
+
+/* a watched title carries a check in the corner of its card */
+.seen { position: absolute; right: 10px; top: 10px; width: 40px; height: 40px; border-radius: 20px; background: rgba(255,255,255,0.9); color: #000; font: 700 24px/40px Inter; text-align: center; }

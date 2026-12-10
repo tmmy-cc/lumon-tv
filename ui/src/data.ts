@@ -20,6 +20,9 @@ export type Item = {
   plot: string;
   badges: string[];
   progress?: number;
+  /** Watched, and where playback stopped last (milliseconds). */
+  played?: boolean;
+  resumeMs?: number;
   unwatched?: number;
   subtitle?: string;
   /** The scores of IMDb, Rotten Tomatoes and Metacritic; the server fills in what it has. */
@@ -171,6 +174,13 @@ export const episodes: Episode[] = [
   { n: 6, title: "Du sollst die Mörder töten", runtime: "49m", date: "12/01/2026" },
 ];
 
+/** `1:05:09` or `42:10`: a position given in milliseconds. */
+export const fmtClock = (ms: number) => {
+  const t = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60;
+  return h ? `${h}:${String(m).padStart(2, "0")}:${String(x).padStart(2, "0")}` : `${m}:${String(x).padStart(2, "0")}`;
+};
+
 export const fmtRuntime = (min: number | null) =>
   min == null ? "" : min >= 60 ? `${Math.floor(min / 60)}h ${min % 60}m` : `${min}m`;
 
@@ -225,7 +235,8 @@ const post = (path: string, body?: unknown) =>
   call(path, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 export const api = {
-  play: (id: string, detailId?: string) => post("api/play", { id, detailId }),
+  play: (id: string, detailId?: string, fromStart = false) => post("api/play", { id, detailId, fromStart }),
+  watched: (id: string, watched: boolean) => post("api/watched", { id, watched }),
   audio: (track: number) => post("api/audio", { track }),
   subtitle: (track: number | null) => post("api/subtitle", { track }),
   sleep: (minutes: number) => post("api/sleep", { minutes }),
@@ -257,6 +268,8 @@ export type SettingsData = {
   delayAc3Ms: number; delayEac3Ms: number; delayDtsMs: number; delayTruehdMs: number;
   downmixStereo: boolean; nightMode: boolean;
   subtitleSize: "small" | "medium" | "large";
+  /** An item with this percentage of its runtime or less left counts as watched. */
+  watchedThresholdPct: number;
 };
 export type AudioCaps = { pcmChannels: number; ac3: boolean; eac3: boolean; dts: boolean; dtsHd: boolean; truehd: boolean };
 export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean; audio: AudioCaps };
@@ -266,7 +279,7 @@ export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
   delayAc3Ms: 250, delayEac3Ms: 250, delayDtsMs: -50, delayTruehdMs: 100,
-  downmixStereo: false, nightMode: false, subtitleSize: "medium",
+  downmixStereo: false, nightMode: false, subtitleSize: "medium", watchedThresholdPct: 10,
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
 export const defaultDisplay: DisplayData = {

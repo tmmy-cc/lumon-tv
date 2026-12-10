@@ -2,11 +2,12 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
-  accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
+  accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtClock, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
   loadTabRows, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
   type AccountData, type Detail, type DisplayData, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
+import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
@@ -16,8 +17,8 @@ import { playerMarks, type Mark } from "./formats.ts";
 
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
-type Dialog = null | "settings" | "power";
-type SettingsPage = "menu" | "video" | "audio" | "ratings" | "jellyfin";
+type Dialog = null | "settings" | "power" | "item";
+type SettingsPage = "menu" | "video" | "audio" | "playback" | "ratings" | "jellyfin";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | MenuKind;
@@ -29,6 +30,11 @@ export type State = {
   powerRow: number;
   powerActions: string[] | null;
   powerChosen: string;
+  /** Context menu: the movie or episode it is for, the screen's title and what plays when it starts, and the focused row. */
+  itemMenu: { item: MenuItem; detailId: string; playId: string; row: number } | null;
+  /** A watched flag the server has not been told yet, and a start from the beginning that the next play asks for. */
+  watchReq: { id: string; watched: boolean } | null;
+  fromStart: boolean;
   /** The title on the detail screen with its tracks and episodes, once the server has sent them. */
   detail: Detail | null;
   /** What plays: the title itself or one of its episodes. */
@@ -84,7 +90,7 @@ export type State = {
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
 
 export const initialState = (): State => ({
-  route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", detail: null, playId: "", ratings: null,
+  route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
   zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
   detailId: "", detailZone: "button", ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
@@ -94,15 +100,17 @@ export const initialState = (): State => ({
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-export type Action = { type: "key"; key: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> };
+export type Action = { type: "key"; key: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean };
 
 export function reducer(s: State, a: Action): State {
   if (a.type === "set") return { ...s, ...a.patch };
+  if (a.type === "watched") return markWatched(s, a.id, a.watched);
   // with a live session the position comes from the server
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
   if (s.kb) return keyboardStep(s, k);
   if (s.dialog === "power") return powerKey(s, k);
+  if (s.dialog === "item") return itemMenuKey(s, k);
   if (s.dialog === "settings") return settingsKey(s, k);
   if (s.route === "home") return homeKey(s, k);
   if (s.route === "detail") return detailKey(s, k);
@@ -117,6 +125,34 @@ export const powerRows = (s: State) => choicesFor(s.powerActions);
 function powerKey(s: State, k: string): State {
   const step = powerStep(s.powerRow, s.powerChosen, s.powerActions, k);
   return step.close ? { ...s, dialog: null } : { ...s, powerRow: step.row, powerChosen: step.chosen };
+}
+
+/** The watched flag of an item changed on the server: the rows and the details show it at once. */
+function markWatched(s: State, id: string, watched: boolean): State {
+  const patch = (item: Item): Item => (item.id === id ? withWatched(item, watched) : item);
+  return {
+    ...s,
+    rows: s.rows.map((r) => ({ ...r, items: r.items.map(patch) })),
+    detail: s.detail ? { item: patch(s.detail.item), episodes: s.detail.episodes.map(patch) } : s.detail,
+  };
+}
+
+/** Opens the context menu for an item, when it has one. */
+function openItemMenu(s: State, item: Item | undefined, detailId: string, playId: string): State {
+  if (!item || !hasItemMenu(item)) return s;
+  return { ...s, dialog: "item", itemMenu: { item, detailId, playId, row: 0 } };
+}
+
+function itemMenuKey(s: State, k: string): State {
+  const menu = s.itemMenu;
+  if (!menu) return { ...s, dialog: null };
+  const rows = itemMenuRows(menu.item);
+  const step = itemMenuStep(rows, menu.row, k);
+  const closed: State = { ...s, dialog: null, itemMenu: null };
+  if (!step.close) return { ...s, itemMenu: { ...menu, row: step.row } };
+  if (step.choice === "fromStart") return { ...startPlayer(closed, menu.playId), detailId: menu.detailId, fromStart: true };
+  if (step.choice === "watched" || step.choice === "unwatched") return { ...closed, watchReq: { id: menu.item.id, watched: step.choice === "watched" } };
+  return closed;
 }
 
 /** A key in the text entry (the settings pages and the search): Done stores the text in its field. */
@@ -151,6 +187,7 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowRight") { cols[s.row] = clamp(cols[s.row] + 1, 0, len - 1); return { ...s, cols }; }
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, s.rows.length - 1) };
+  if (k === "c") { const item = s.rows[s.row].items[s.cols[s.row]]; return openItemMenu(s, item, item.id, item.id); }
   if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", ep: 0, detail: null };
   return s;
 }
@@ -194,6 +231,9 @@ export function settingRows(s: State): SettingRow[] {
       toggle("nightMode", "Night mode", "Compress the dynamic range of decoded audio, for quiet listening."),
     ];
   }
+  if (s.settingsPage === "playback") {
+    return [{ kind: "number", key: "watchedThresholdPct", label: "Watched when this much is left", desc: "A movie or an episode that stops with this share of its length or less left is marked as watched. 0 marks it only at the very end.", value: v.watchedThresholdPct, min: 0, max: 50, step: 5, unit: "%" }];
+  }
   if (s.settingsPage === "ratings") {
     const status = s.ratings;
     return [
@@ -219,12 +259,13 @@ export function settingRows(s: State): SettingRow[] {
   return [
     { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+ and how profile 7 files play." },
     { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
+    { kind: "link", id: "playback", label: "Playback", desc: `A title counts as watched with ${(v.watchedThresholdPct)}% or less left.` },
     { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
     { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? `Signed in as ${s.account.user ?? "?"}.` : "Sign in to play your library." },
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", ratings: "Ratings", jellyfin: "Jellyfin" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", playback: "Playback", ratings: "Ratings", jellyfin: "Jellyfin" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -278,14 +319,14 @@ function settingsKey(s: State, k: string): State {
 }
 
 /** What the episode row shows: the episodes of the server, the bundled ones without a server. */
-export type EpisodeCard = { key: string; id: string; title: string; subtitle: string; progress?: number };
+export type EpisodeCard = { key: string; id: string; title: string; subtitle: string; progress?: number; played?: boolean; resumeMs?: number };
 
 const premiereText = (iso: string | undefined) => (iso ? `${iso.slice(5, 7)}/${iso.slice(8, 10)}/${iso.slice(0, 4)}` : "");
 
 export function episodeCards(s: State): EpisodeCard[] {
   const live = s.detail?.episodes ?? [];
   if (live.length) {
-    return live.map((e) => ({ key: e.id, id: e.id, title: `${e.episode ?? ""}.  ${e.title}`, subtitle: `${fmtRuntime(e.runtimeMin)}  ·  ${premiereText(e.premiere)}`, progress: e.progress }));
+    return live.map((e) => ({ key: e.id, id: e.id, title: `${e.episode ?? ""}.  ${e.title}`, subtitle: `${fmtRuntime(e.runtimeMin)}  ·  ${premiereText(e.premiere)}`, progress: e.progress, played: e.played, resumeMs: e.resumeMs }));
   }
   return fixtureEpisodes.map((e) => ({ key: String(e.n), id: s.detailId, title: `${e.n}.  ${e.title}`, subtitle: `${e.runtime}  ·  ${e.date}`, progress: e.progress }));
 }
@@ -306,9 +347,11 @@ function detailKey(s: State, k: string): State {
     if (k === "ArrowLeft") return { ...s, ep: clamp(s.ep - 1, 0, cards.length - 1) };
     if (k === "ArrowRight") return { ...s, ep: clamp(s.ep + 1, 0, cards.length - 1) };
     if (k === "ArrowUp") return { ...s, detailZone: "button" };
+    if (k === "c") { const e = s.detail?.episodes.find((x) => x.id === cards[s.ep]?.id); return openItemMenu(s, e, s.detailId, e?.id ?? s.detailId); }
     if (k === "Enter") return startPlayer(s, cards[s.ep]?.id ?? s.detailId);
     return s;
   }
+  if (k === "c" && !isSeries) return openItemMenu(s, s.detail?.item ?? item, s.detailId, s.detailId);
   if (k === "ArrowDown" && isSeries) return { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
   if (k === "Enter") return startPlayer(s, isSeries ? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
   return s;
@@ -476,6 +519,7 @@ function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; l
       <div className="face">
         <img src={art(item.id, style === "poster" ? "poster.jpg" : "card.jpg")} alt="" />
         <div className="gloss" />
+        {item.played && <div className="seen" aria-label="watched">✓</div>}
         {item.progress != null && <div className="pbar" style={{ ["--p" as string]: item.progress }} />}
         {item.unwatched != null && <div className="count">{item.unwatched}</div>}
       </div>
@@ -540,6 +584,28 @@ function SettingsDialog({ s }: { s: State }) {
         {first + visible < list.length && <div className="more down">⌄</div>}
       </div>
       {s.kb && <Keyboard kb={s.kb} />}
+    </div>
+  );
+}
+
+/** The context menu of a movie or an episode. */
+function ItemMenuDialog({ s }: { s: State }) {
+  const menu = s.itemMenu!;
+  const rows = itemMenuRows(menu.item);
+  return (
+    <div className="dialog-layer">
+      <div className="dialog-scrim" />
+      <div className="dialog power">
+        <div className="stitle">{menu.item.title}</div>
+        <div className="plist">
+          {rows.map((r, i) => (
+            <div key={r.id} className={cx("srow", menu.row === i && "f")} style={{ top: i * 104 }}>
+              <div className="slabel">{r.label}</div>
+              <div className="sdesc">{r.desc}</div>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }
@@ -629,7 +695,8 @@ function Detail({ s }: { s: State }) {
   const first = cards[resumeEpisode(s)];
   const started = (first?.progress ?? 0) > 0;
   const firstEpisode = s.detail?.episodes[resumeEpisode(s)];
-  const label = isSeries ? `${started ? "Resume" : "Play"} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : "Play";
+  const resuming = !isSeries && (item.resumeMs ?? 0) >= 10000;
+  const label = isSeries ? `${started ? "Resume" : "Play"} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : resuming ? `Resume ${fmtClock(item.resumeMs ?? 0)}` : "Play";
   return (
     <div className="page detail">
       <Backdrop id={item.id} />
@@ -658,7 +725,7 @@ function Detail({ s }: { s: State }) {
                 <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 74 }}>
                   {cards.map((e, i) => (
                     <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}
-                      item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
+                      item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, played: e.played, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
                         kind: "episode", subtitle: e.subtitle } as Item & { subtitle: string }} />
                   ))}
                 </div>
@@ -800,7 +867,9 @@ export function App() {
   useEffect(() => {
     if (s.route !== "player") return;
     let cancelled = false;
-    void api.play(s.playId || s.detailId, s.detailId).then((status) => {
+    const fromStart = stateRef.current.fromStart;
+    if (fromStart) dispatch({ type: "set", patch: { fromStart: false } });
+    void api.play(s.playId || s.detailId, s.detailId, fromStart).then((status) => {
       if (!cancelled && status) dispatch({ type: "set", patch: { live: status } });
     });
     const poll = setInterval(async () => {
@@ -859,6 +928,15 @@ export function App() {
     void powerApi.actions().then((actions) => { if (!cancelled) dispatch({ type: "set", patch: { powerActions: actions } }); });
     return () => { cancelled = true; };
   }, [s.dialog]);
+
+  // a watched flag chosen in the context menu is sent once; the screen shows it at once
+  useEffect(() => {
+    const req = s.watchReq;
+    if (!req) return;
+    dispatch({ type: "set", patch: { watchReq: null } });
+    dispatch({ type: "watched", id: req.id, watched: req.watched });
+    void api.watched(req.id, req.watched);
+  }, [s.watchReq]);
 
   // an action chosen in the power dialog is sent once; the dialog stays up with its message while the box goes down
   useEffect(() => {
@@ -980,6 +1058,7 @@ export function App() {
       {s.route === "home" && <Home s={s} />}
       {s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
       {s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
+      {s.dialog === "item" && s.itemMenu && <ItemMenuDialog s={s} />}
       {s.route === "home" && s.dialog === null && s.kb && <Keyboard kb={s.kb} />}
       {s.route === "detail" && <Detail s={s} />}
       {s.route === "player" && <Player s={s} />}
