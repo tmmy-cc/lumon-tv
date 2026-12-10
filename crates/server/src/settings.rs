@@ -47,7 +47,7 @@ impl Default for Settings {
             delay_ac3_ms: 0,
             delay_eac3_ms: 0,
             delay_dts_ms: -300,
-            delay_truehd_ms: 0,
+            delay_truehd_ms: -100,
             downmix_stereo: false,
             night_mode: false,
         }

@@ -38,15 +38,20 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
     })
 }
 
-/// Where the bytes of an item come from: Jellyfin when it is configured, a single local file otherwise.
+/// Where the bytes of an item come from: the forced local file (LUMEN_PLAY_FILE_FORCE, for tests of the picture and
+/// the sound), Jellyfin when it is configured (any item of the server, such as an episode), a single local file otherwise.
 fn resolve_source(app: &App, id: &str) -> Option<aml::Source> {
-    if !app.library.read().unwrap().get(id).is_some() {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return None;
     }
     let client = app.client.read().unwrap().clone();
+    if app.force_play_file {
+        return app.play_file.clone().map(aml::Source::File);
+    }
     match &client {
         Some(client) => Some(aml::Source::Http(client.stream_url(id))),
-        None => app.play_file.clone().map(aml::Source::File),
+        None if app.library.read().unwrap().get(id).is_some() => app.play_file.clone().map(aml::Source::File),
+        None => None,
     }
 }
 

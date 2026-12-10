@@ -16,6 +16,7 @@
 //!   OMDB_KEY        OMDb key for those scores (the settings file takes precedence)
 //!   LUMEN_POWER_OFF, LUMEN_POWER_REBOOT, LUMEN_POWER_KODI   commands of the shutdown dialog
 //!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
+//!   LUMEN_PLAY_FILE_FORCE   play that file even when Jellyfin is configured
 
 mod account;
 mod catalog;
@@ -64,6 +65,8 @@ pub struct App {
     pub player: Arc<Mutex<Option<aml::Player>>>,
     /// File played for every item when Jellyfin is not configured (LUMEN_PLAY_FILE).
     pub play_file: Option<PathBuf>,
+    /// Play that file even when Jellyfin is configured (LUMEN_PLAY_FILE_FORCE).
+    pub force_play_file: bool,
     /// File the display owner watches for mode requests (LUMEN_MODE_REQUEST); without it the display mode is left alone.
     pub mode_request: Option<PathBuf>,
     /// Mode restored when playback ends (LUMEN_DEFAULT_MODE).
@@ -254,6 +257,7 @@ async fn main() {
         telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
         player: Arc::new(Mutex::new(None)),
         play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
+        force_play_file: env("LUMEN_PLAY_FILE_FORCE").is_some(),
         mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
         default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
@@ -296,6 +300,7 @@ pub(crate) mod tests {
             telemetry: telemetry.map(Arc::new),
             player: Arc::new(Mutex::new(None)),
             play_file: None,
+            force_play_file: false,
             mode_request: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
