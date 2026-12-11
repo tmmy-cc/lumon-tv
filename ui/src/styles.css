@@ -21,10 +21,16 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .abs { position: absolute; }
 
 /* ---------- backdrop ---------- */
-.backdrop img { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; object-fit: cover; opacity: 0; transition: opacity 300ms ease; will-change: opacity; }
+/* The scrims are part of each image's layer. They have the colour of the stage, so fading the shaded images gives the same
+   picture as shading the faded ones, and the compositor blends one opaque layer at rest and two in a crossfade. */
+.backdrop .layer { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; background: #06070a; opacity: 0; transition: opacity 300ms ease; will-change: opacity; }
+.backdrop .layer.on { opacity: 1; }
+.backdrop img { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; object-fit: cover; }
 .backdrop .dim { position: absolute; inset: 0; background: rgba(0,0,0,0.1); }
-.backdrop img.on { opacity: 1; }
-.scrim-left { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(6,7,10,0.96) 0%, rgba(6,7,10,0.72) 30%, rgba(6,7,10,0.18) 62%, rgba(6,7,10,0) 100%); }
+.backdrop .scrim { position: absolute; inset: 0; background:
+  linear-gradient(180deg, rgba(6,7,10,0.7), rgba(6,7,10,0)) 0 0 / 100% 220px no-repeat,
+  linear-gradient(180deg, rgba(6,7,10,0) 0%, rgba(6,7,10,0.88) 55%, #06070a 100%) 0 480px / 100% 600px no-repeat,
+  linear-gradient(90deg, rgba(6,7,10,0.96) 0%, rgba(6,7,10,0.72) 30%, rgba(6,7,10,0.18) 62%, rgba(6,7,10,0) 100%); }
 .scrim-bottom { position: absolute; left: 0; top: 480px; width: 1920px; height: 600px; background: linear-gradient(180deg, rgba(6,7,10,0) 0%, rgba(6,7,10,0.88) 55%, #06070a 100%); }
 .scrim-top { position: absolute; left: 0; top: 0; width: 1920px; height: 220px; background: linear-gradient(180deg, rgba(6,7,10,0.7), rgba(6,7,10,0)); }
 

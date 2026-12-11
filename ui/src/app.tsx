@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { memo, useEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
@@ -508,18 +508,29 @@ function playerKey(s: State, k: string): State {
 
 const cx = (...c: (string | false | undefined)[]) => c.filter(Boolean).join(" ");
 
+/** The picture behind the home and the detail screen. It stays mounted between them, so opening a title draws nothing anew.
+ * A new picture is loaded into the hidden layer and fades in once it is decoded (or after 400 ms, when it is not there yet). */
 function Backdrop({ id }: { id: string }) {
   const [layers, setLayers] = useState<[string, string]>([id, id]);
   const [front, setFront] = useState(0);
+  const images = useRef<(HTMLImageElement | null)[]>([null, null]);
   useEffect(() => {
-    setLayers((l) => { const n: [string, string] = [l[0], l[1]]; n[1 - front] = id; return n; });
-    const t = setTimeout(() => setFront((f) => 1 - f), 30);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+    if (layers[front] === id) return;
+    const back = 1 - front;
+    let done = false;
+    const show = () => { if (!done) { done = true; setFront(back); } };
+    if (layers[back] !== id) { setLayers(back ? [layers[0], id] : [id, layers[1]]); return; }
+    const image = images.current[back];
+    const late = setTimeout(show, 400);
+    if (image?.decode) void image.decode().then(show, show);
+    else setTimeout(show, 30);
+    return () => { done = true; clearTimeout(late); };
+  }, [id, layers, front]);
   return (
     <div className="backdrop">
-      {layers.map((l, i) => <img key={i} className={i === front ? "on" : ""} src={art(l, "backdrop.jpg")} alt="" />)}
+      {layers.map((l, i) => (
+        <div key={i} className={cx("layer", i === front && "on")}><img ref={(el) => { images.current[i] = el; }} src={art(l, "backdrop.jpg")} alt="" /><div className="scrim" /></div>
+      ))}
     </div>
   );
 }
@@ -596,7 +607,8 @@ function Logo({ item, cls }: { item: Item; cls: string }) {
 /** `S1 E3 · Title`: the line under the show's logo for an episode. */
 const episodeLine = (item: Item) => [item.season != null && item.episode != null ? `S${item.season} E${item.episode}` : "", item.title].filter(Boolean).join("  ·  ");
 
-function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; left: number; focus: boolean }) {
+/** Memoised: a key press changes the focus of two cards, and only those render again. */
+const Card = memo(function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; left: number; focus: boolean }) {
   return (
     <div className={cx("card", style, focus && "focus")} style={{ left }}>
       <div className="shadow" />
@@ -614,7 +626,7 @@ function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; l
       </div>
     </div>
   );
-}
+});
 
 function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
   size: 56 | 72 | 84 | 104; icon: string; left: number; top: number; focused: boolean; on?: boolean; iconSize?: number;
@@ -794,15 +806,25 @@ function PowerDialog({ s }: { s: State }) {
   );
 }
 
+/** The item the home screen shows: the focused card, or that of the first row while the focus is on the tabs. */
+const homeFocus = (s: State): Item | undefined => {
+  const row = s.zone === "tabs" ? 0 : s.row;
+  return s.rows[row]?.items[s.cols[row] ?? 0];
+};
+
+/** Whose picture is behind the screen; null where there is none. */
+function backdropId(s: State): string | null {
+  if (s.route === "home") { const item = homeFocus(s); return item ? artOwner(item) : null; }
+  if (s.route === "detail") return (s.detail?.item ?? itemById(s.detailId))?.id ?? null;
+  return null;
+}
+
 function Home({ s }: { s: State }) {
   const rows = s.rows;
-  const focusRow = s.zone === "tabs" ? 0 : s.row;
-  const focusItem = rows[focusRow]?.items[s.cols[focusRow] ?? 0];
+  const focusItem = homeFocus(s);
   const rowPitch = 440;
   return (
     <div className="page">
-      {focusItem && <Backdrop id={artOwner(focusItem)} />}
-      <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
       <div className="tabs">
         {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t(name)}</div>)}
       </div>
@@ -854,8 +876,6 @@ function Detail({ s }: { s: State }) {
   const label = isSeries ? `${t(started ? "Resume" : "Play")} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : resuming ? `${t("Resume")} ${fmtClock(item.resumeMs ?? 0)}` : t("Play");
   return (
     <div className="page detail">
-      <Backdrop id={item.id} />
-      <div className="scrim-left" /><div className="scrim-bottom" /><div className="scrim-top" />
       <div className="clock">{clockText()}</div>
       <div className="page-in" key={item.id}>
         <Logo item={item} cls="logo" />
@@ -922,7 +942,7 @@ function Player({ s }: { s: State }) {
   return (
     <div className="page player">
       {!params.get("video") && (
-        <div className="backdrop"><img className="on" src={art(item.id, "backdrop.jpg")} alt="" /><div className="dim" /></div>
+        <div className="backdrop"><div className="layer on"><img src={art(item.id, "backdrop.jpg")} alt="" /><div className="dim" /></div></div>
       )}
       {live?.note && (
         <div className="note">
@@ -1251,8 +1271,10 @@ export function App() {
     return () => clearInterval(id);
   }, []);
 
+  const backdrop = backdropId(s);
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
+      {backdrop && <Backdrop id={backdrop} />}
       {s.route === "home" && <Home s={s} />}
       {s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
       {s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
