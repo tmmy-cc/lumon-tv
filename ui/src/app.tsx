@@ -1013,14 +1013,33 @@ const demoKeys = ["ArrowRight", "ArrowRight", "ArrowDown", "ArrowRight", "ArrowD
   "ArrowDown", "Enter", "ArrowDown", "ArrowRight", "ArrowRight", "ArrowUp", "Enter", "ArrowRight", "ArrowRight", "ArrowRight", "Enter", "Enter",
   "ArrowRight", "Enter", "Enter", "Escape", "Escape", "Escape", "Escape", "Escape"];
 
+/** A state to start in, given by ?stateFrom= (see main.tsx); ?state= gives one in the address. */
+let startState: Partial<State> | null = null;
+export function setStartState(state: Partial<State>) {
+  startState = state;
+}
+
 export function App() {
   const [s, dispatch] = useReducer(reducer, undefined, () => {
     const start = params.get("state");
+    if (startState) return { ...initialState(), ...startState };
     return start ? { ...initialState(), ...JSON.parse(decodeURIComponent(start)) } : initialState();
   });
   const [scale, setScale] = useState(1);
+  // ?probe=1: the state is posted to /telemetry at most every 300 ms while it changes (the player changes it several times a
+  // second), so that a test can render the same state elsewhere (tools/wpe/render_check.py)
+  const probe = useRef<{ seq: number; timer: ReturnType<typeof setTimeout> | null }>({ seq: 0, timer: null });
+  useEffect(() => {
+    if (!params.get("probe") || probe.current.timer) return;
+    probe.current.timer = setTimeout(() => {
+      probe.current.timer = null;
+      probe.current.seq += 1;
+      void fetch("/telemetry", { method: "POST", body: JSON.stringify({ probe: probe.current.seq, state: stateRef.current }) }).catch(() => {});
+    }, 300);
+  }, [s]);
+
   // the boot animation plays when the page is opened fresh, not when it is reloaded for a display mode or in a test
-  const [splash, setSplash] = useState(() => !params.get("state") && !params.get("still") && !params.get("demo") && !params.get("nosplash"));
+  const [splash, setSplash] = useState(() => !params.get("state") && !params.get("stateFrom") && !params.get("still") && !params.get("demo") && !params.get("nosplash"));
   const demoIdx = useRef(0);
   const delayTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef(s);
@@ -1062,9 +1081,10 @@ export function App() {
     return () => { removeEventListener("resize", fit); removeEventListener("keydown", key); pad?.close(); clearInterval(clock); };
   }, []);
 
-  // Play starts a session on the server; the screen follows its status and leaving it stops the session
+  // Play starts a session on the server; the screen follows its status and leaving it stops the session. A still page (a
+  // reference render of a state, see tools/wpe/render_check.py) shows the status it was given and starts nothing.
   useEffect(() => {
-    if (s.route !== "player") return;
+    if (s.route !== "player" || params.get("still")) return;
     let cancelled = false;
     const fromStart = stateRef.current.fromStart;
     if (fromStart) dispatch({ type: "set", patch: { fromStart: false } });
