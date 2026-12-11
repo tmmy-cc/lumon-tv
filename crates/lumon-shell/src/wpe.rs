@@ -1,0 +1,155 @@
+//! The few functions of WPE WebKit 2.x (with its WPE Platform API), GObject and GLib that the shell calls, loaded at run
+//! time. The signatures are written by hand after the headers of WPE WebKit 2.54 (`wpe/WebKitWebView.h`,
+//! `wpe-platform/wpe/WPEDisplay.h`, `WPEView.h`, `WPEToplevel.h`, `drm/WPEDisplayDRM.h`) and GLib 2.8x.
+
+use libloading::Library;
+use std::ffi::{c_char, c_int, c_uint, c_void};
+
+pub type GType = usize;
+pub type Gboolean = c_int;
+
+/// `WebKitColor`: four doubles from 0 to 1.
+#[repr(C)]
+pub struct WebKitColor {
+    pub red: f64,
+    pub green: f64,
+    pub blue: f64,
+    pub alpha: f64,
+}
+
+/// `GLogField`.
+#[repr(C)]
+pub struct GLogField {
+    pub key: *const c_char,
+    pub value: *const c_void,
+    pub length: isize,
+}
+
+/// `GError`: only the message is read.
+#[repr(C)]
+pub struct GError {
+    pub domain: u32,
+    pub code: c_int,
+    pub message: *const c_char,
+}
+
+pub type GSourceFunc = unsafe extern "C" fn(data: *mut c_void) -> Gboolean;
+pub type GLogWriterFunc = unsafe extern "C" fn(level: c_uint, fields: *const GLogField, n_fields: usize, data: *mut c_void) -> c_uint;
+pub type GCallback = unsafe extern "C" fn();
+
+pub const G_SOURCE_REMOVE: Gboolean = 0;
+pub const G_SOURCE_CONTINUE: Gboolean = 1;
+
+/// Loads one symbol as a function pointer of the type of the field it is stored in.
+macro_rules! symbols {
+    ($lib:expr, $($field:ident = $name:literal),* $(,)?) => {
+        $( let $field = *$lib.get(concat!($name, "\0").as_bytes()).map_err(|e| format!("{}: {e}", $name))?; )*
+    };
+}
+
+pub struct Api {
+    // GLib
+    pub g_main_loop_new: unsafe extern "C" fn(context: *mut c_void, running: Gboolean) -> *mut c_void,
+    pub g_main_loop_run: unsafe extern "C" fn(main_loop: *mut c_void),
+    pub g_main_loop_quit: unsafe extern "C" fn(main_loop: *mut c_void),
+    pub g_timeout_add: unsafe extern "C" fn(interval_ms: c_uint, function: GSourceFunc, data: *mut c_void) -> c_uint,
+    pub g_unix_signal_add: unsafe extern "C" fn(signum: c_int, handler: GSourceFunc, data: *mut c_void) -> c_uint,
+    pub g_log_set_writer_func: unsafe extern "C" fn(func: GLogWriterFunc, data: *mut c_void, destroy: *mut c_void),
+    pub g_log_writer_standard_streams: GLogWriterFunc,
+    // GObject
+    pub g_object_new: unsafe extern "C" fn(object_type: GType, first_property: *const c_char, ...) -> *mut c_void,
+    pub g_object_unref: unsafe extern "C" fn(object: *mut c_void),
+    pub g_signal_connect_data: unsafe extern "C" fn(
+        instance: *mut c_void,
+        signal: *const c_char,
+        handler: GCallback,
+        data: *mut c_void,
+        destroy: *mut c_void,
+        flags: c_uint,
+    ) -> u64,
+    // WebKit
+    pub webkit_web_view_get_type: unsafe extern "C" fn() -> GType,
+    pub webkit_settings_new: unsafe extern "C" fn() -> *mut c_void,
+    pub webkit_web_view_set_background_color: unsafe extern "C" fn(view: *mut c_void, color: *const WebKitColor),
+    pub webkit_web_view_load_uri: unsafe extern "C" fn(view: *mut c_void, uri: *const c_char),
+    pub webkit_web_view_reload: unsafe extern "C" fn(view: *mut c_void),
+    pub webkit_web_view_get_wpe_view: unsafe extern "C" fn(view: *mut c_void) -> *mut c_void,
+    // WPE Platform
+    pub wpe_display_drm_new: unsafe extern "C" fn() -> *mut c_void,
+    pub wpe_display_connect: unsafe extern "C" fn(display: *mut c_void, error: *mut *mut GError) -> Gboolean,
+    pub wpe_view_get_toplevel: unsafe extern "C" fn(view: *mut c_void) -> *mut c_void,
+    pub wpe_toplevel_fullscreen: unsafe extern "C" fn(toplevel: *mut c_void) -> Gboolean,
+    _libraries: [Library; 3],
+}
+
+impl Api {
+    pub fn load() -> Result<Api, String> {
+        let open = |name: &str| unsafe { Library::new(name).map_err(|e| format!("{name}: {e}")) };
+        let glib = open("libglib-2.0.so.0")?;
+        let gobject = open("libgobject-2.0.so.0")?;
+        let webkit = open("libWPEWebKit-2.0.so.1")?;
+        unsafe {
+            symbols!(glib,
+                g_main_loop_new = "g_main_loop_new",
+                g_main_loop_run = "g_main_loop_run",
+                g_main_loop_quit = "g_main_loop_quit",
+                g_timeout_add = "g_timeout_add",
+                g_unix_signal_add = "g_unix_signal_add",
+                g_log_set_writer_func = "g_log_set_writer_func",
+                g_log_writer_standard_streams = "g_log_writer_standard_streams",
+            );
+            symbols!(gobject,
+                g_object_new = "g_object_new",
+                g_object_unref = "g_object_unref",
+                g_signal_connect_data = "g_signal_connect_data",
+            );
+            symbols!(webkit,
+                webkit_web_view_get_type = "webkit_web_view_get_type",
+                webkit_settings_new = "webkit_settings_new",
+                webkit_web_view_set_background_color = "webkit_web_view_set_background_color",
+                webkit_web_view_load_uri = "webkit_web_view_load_uri",
+                webkit_web_view_reload = "webkit_web_view_reload",
+                webkit_web_view_get_wpe_view = "webkit_web_view_get_wpe_view",
+                wpe_display_drm_new = "wpe_display_drm_new",
+                wpe_display_connect = "wpe_display_connect",
+                wpe_view_get_toplevel = "wpe_view_get_toplevel",
+                wpe_toplevel_fullscreen = "wpe_toplevel_fullscreen",
+            );
+            Ok(Api {
+                g_main_loop_new,
+                g_main_loop_run,
+                g_main_loop_quit,
+                g_timeout_add,
+                g_unix_signal_add,
+                g_log_set_writer_func,
+                g_log_writer_standard_streams,
+                g_object_new,
+                g_object_unref,
+                g_signal_connect_data,
+                webkit_web_view_get_type,
+                webkit_settings_new,
+                webkit_web_view_set_background_color,
+                webkit_web_view_load_uri,
+                webkit_web_view_reload,
+                webkit_web_view_get_wpe_view,
+                wpe_display_drm_new,
+                wpe_display_connect,
+                wpe_view_get_toplevel,
+                wpe_toplevel_fullscreen,
+                _libraries: [glib, gobject, webkit],
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_structs_have_the_layout_of_the_c_ones() {
+        assert_eq!(std::mem::size_of::<WebKitColor>(), 32);
+        assert_eq!(std::mem::size_of::<GLogField>(), 3 * std::mem::size_of::<usize>());
+        assert_eq!(std::mem::offset_of!(GError, message), 8);
+    }
+}

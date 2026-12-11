@@ -48,7 +48,7 @@
             version = "0.1.0";
             src = rustSource;
             cargoLock.lockFile = ./Cargo.lock;
-            cargoBuildFlags = [ "--package" "lumen-server" "--package" "aml" "--package" "lumon-shell-ultralight" ];
+            cargoBuildFlags = [ "--package" "lumen-server" "--package" "aml" "--package" "lumon-shell-ultralight" "--package" "lumon-shell" ];
             doCheck = false; # the tests run natively, see checks.rust-tests
             nativeBuildInputs = [ pkgs.patchelf ];
             postFixup = ''
