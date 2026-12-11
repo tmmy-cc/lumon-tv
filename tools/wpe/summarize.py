@@ -14,10 +14,11 @@ import sys
 
 windows = []
 flips = []
+kernel_flips = []
 for line in sys.stdin:
     frame_log = re.search(r"frames: flips=(\d+) missed=(\d+) longest_ms=([\d.]+)", line)
     if frame_log:
-        flips.append((int(frame_log.group(1)), int(frame_log.group(2)), float(frame_log.group(3))))
+        (kernel_flips if "kernel frames:" in line else flips).append((int(frame_log.group(1)), int(frame_log.group(2)), float(frame_log.group(3))))
         continue
     match = re.match(r"^(?:\d\d:\d\d:\d\d )?(\{\"fps\".*\})\s*$", line)
     if match:
@@ -36,11 +37,12 @@ print("windows below 45 fps:      %d%%" % round(100 * sum(1 for f in fps if f < 
 print("p95 frame time: median %.0f ms  worst %.0f ms   (16.7 ms = 60 fps)" % (statistics.median(p95), max(p95)))
 print("longest single frame: %.0f ms" % max(w["max"] for w in windows))
 
-moving = [f for f in flips[1:] if f[0] >= 20]
-if moving:
-    shown, missed = sum(f[0] for f in moving), sum(f[1] for f in moving)
-    print("display: %d flips, %d refreshes missed: %.1f fps while moving, longest gap %.0f ms"
-          % (shown, missed, 60 * shown / (shown + missed), max(f[2] for f in moving)))
+for name, log in (("display", flips), ("display (kernel)", kernel_flips)):
+    moving = [f for f in log[1:] if f[0] >= 20]
+    if moving:
+        shown, missed = sum(f[0] for f in moving), sum(f[1] for f in moving)
+        print("%s: %d flips, %d refreshes missed: %.1f fps while moving, longest gap %.0f ms"
+              % (name, shown, missed, 60 * shown / (shown + missed), max(f[2] for f in moving)))
 
 # per demo step: frames, mean and worst frame time, over all windows
 steps = {}
