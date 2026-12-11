@@ -12,7 +12,9 @@ ExecStart=/bin/sh /storage/wpe/storage/supervise.sh /storage/wpe index.html?vide
 Restart=always
 RestartSec=3
 TimeoutStopSec=45
-KillMode=control-group
+# only the supervisor is told to stop: it ends a playback in order (the Dolby Vision engine must power down while the browser still
+# shows the display) and stops the rest; what is left is killed afterwards
+KillMode=mixed
 SuccessExitStatus=143
 
 [Install]
