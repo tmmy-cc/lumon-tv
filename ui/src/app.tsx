@@ -1006,6 +1006,13 @@ export function App() {
   const stateRef = useRef(s);
   stateRef.current = s;
 
+  // the clocks are drawn when the screen is drawn: a screen that waits (a pause, an idle home) is drawn again every 15 seconds
+  const [, setBeat] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setBeat((n) => n + 1), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
   // the screens are drawn in the language, zone and formats of the settings (the zone of the box until they are chosen)
   const chosen = s.settings ?? defaultSettings;
   setLocale({ language: chosen.language, timezone: chosen.timezone || s.locale?.systemTimezone || "", timeFormat: chosen.timeFormat, dateFormat: chosen.dateFormat });
