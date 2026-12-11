@@ -92,7 +92,7 @@
               pkgs.rust-analyzer
               pkgs.rust-bindgen # tools/gen-aml-bindings.sh
               pkgs.nodejs
-              pkgs.python3
+              (pkgs.python3.withPackages (ps: [ ps.numpy ps.pillow ])) # tools/wpe/render_check.py
               pkgs.openssh # tools/wpe/run-on-box.sh
               pkgs.ffmpeg # test clips
               pkgs.mkvtoolnix

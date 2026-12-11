@@ -10,3 +10,6 @@ result
 /ui/public/logos/dolby-*.png
 /ui/public/logos/auro-3d.*
 /default/
+
+# the pictures and reports of tools/wpe/check-render.sh
+tools/wpe/results/
