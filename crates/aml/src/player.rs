@@ -8,7 +8,7 @@
 
 use crate::avsync::{shift, AvClock, Position, Presenter};
 use crate::vblank::Vblanks;
-use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, SubtitleCue, SubtitleInfo, DvMode, Hdr10, VideoDecoder, VideoDemuxer, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, SubtitleCue, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -529,7 +529,7 @@ fn set_state(shared: &Shared, state: State) {
 }
 
 fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: PlayOptions) -> Result<()> {
-    let (mut demuxer, info) = VideoDemuxer::open(source.open()?, DvHandling::Drop)?;
+    let (mut demuxer, info) = Demuxer::open(source.open()?, DvHandling::Drop)?;
     let mut first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
     // What happens to the Dolby Vision data: a file with an enhancement layer (profile 7) keeps both layers and
     // uses the stream path, or, when the user chose it, is converted to profile 8.1 and plays on the single-layer
@@ -544,7 +544,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let mut audio_choice = choose_audio(&info.audio, audio_options);
     if handling != DvHandling::Drop || audio_choice.is_some() {
         // the first read dropped the Dolby Vision NAL units and the audio: read again with them
-        (demuxer, _) = VideoDemuxer::open(source.open()?, handling)?;
+        (demuxer, _) = Demuxer::open(source.open()?, handling)?;
         demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
         first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
         if handling != DvHandling::Drop {
@@ -640,7 +640,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                 }
                 // lines read for the old position are of no use at the new one
                 shared.subtitles.lock().unwrap().cues.clear();
-                let (mut demuxer, _) = VideoDemuxer::open(source.open()?, handling)?;
+                let (mut demuxer, _) = Demuxer::open(source.open()?, handling)?;
                 demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
                 demuxer.select_subtitle(shared.subtitles.lock().unwrap().track);
                 demuxer.seek(target_us)?;
@@ -697,7 +697,7 @@ enum SegmentEnd {
 
 /// Plays from the keyframe `first` until the file ends, the session is stopped or a seek is requested.
 /// `target_us` is the position to show first; frames of the keyframe's group before it are decoded and dropped.
-fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecoder, audio: Option<&AudioOut>, mut demuxer: VideoDemuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64) -> Result<SegmentEnd> {
+fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecoder, audio: Option<&AudioOut>, mut demuxer: Demuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64) -> Result<SegmentEnd> {
     let origin_pts = first.pts_us;
     let skip_before_us = target_us.saturating_sub(origin_pts);
     let started = Instant::now();
@@ -718,7 +718,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
             let mut unit = Some(first);
             let mut result: Result<()> = Ok(());
             // the audio of a file is read together with its video: hand each packet on as it comes
-            let forward = |demuxer: &mut VideoDemuxer<Box<dyn crate::MediaRead>>| {
+            let forward = |demuxer: &mut Demuxer<Box<dyn crate::MediaRead>>| {
                 if let Some(audio) = audio {
                     for packet in demuxer.take_audio() {
                         audio.push(packet);

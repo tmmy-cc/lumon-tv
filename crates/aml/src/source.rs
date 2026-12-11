@@ -200,7 +200,7 @@ mod tests {
     fn the_demuxer_gives_the_same_access_units_over_http_as_from_the_file() {
         let data = fixture();
         let count = |reader: Box<dyn MediaRead>| {
-            let (mut d, _) = crate::VideoDemuxer::open(reader, crate::DvHandling::Drop).unwrap();
+            let (mut d, _) = crate::Demuxer::open(reader, crate::DvHandling::Drop).unwrap();
             let mut n = 0;
             let mut bytes = 0;
             while let Some(au) = d.next_access_unit().unwrap() {

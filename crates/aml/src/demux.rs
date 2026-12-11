@@ -274,6 +274,49 @@ pub struct AccessUnit {
     pub data: Vec<u8>,
 }
 
+/// The demuxer of a file of either container: Matroska or MP4, found by the first bytes.
+pub enum Demuxer<R: Read + Seek> {
+    Mkv(VideoDemuxer<R>),
+    Mp4(crate::mp4::Mp4Demuxer<R>),
+}
+
+impl<R: Read + Seek> Demuxer<R> {
+    pub fn open(mut reader: R, dv: DvHandling) -> Result<(Demuxer<R>, VideoInfo)> {
+        let mut head = [0u8; 12];
+        let n = reader.read(&mut head).map_err(|e| format!("read error: {e}"))?;
+        reader.seek(std::io::SeekFrom::Start(0)).map_err(|e| format!("read error: {e}"))?;
+        if n >= 8 && matches!(&head[4..8], b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide") {
+            let (d, info) = crate::mp4::Mp4Demuxer::open(reader, dv)?;
+            Ok((Demuxer::Mp4(d), info))
+        } else {
+            let (d, info) = VideoDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Mkv(d), info))
+        }
+    }
+
+    pub fn next_access_unit(&mut self) -> Result<Option<AccessUnit>> {
+        match self { Demuxer::Mkv(d) => d.next_access_unit(), Demuxer::Mp4(d) => d.next_access_unit() }
+    }
+    pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> {
+        match self { Demuxer::Mkv(d) => d.seek(target_us), Demuxer::Mp4(d) => d.seek(target_us) }
+    }
+    pub fn select_audio(&mut self, track: Option<u64>) {
+        match self { Demuxer::Mkv(d) => d.select_audio(track), Demuxer::Mp4(d) => d.select_audio(track) }
+    }
+    pub fn select_subtitle(&mut self, track: Option<u64>) {
+        match self { Demuxer::Mkv(d) => d.select_subtitle(track), Demuxer::Mp4(d) => d.select_subtitle(track) }
+    }
+    pub fn subtitle_track(&self) -> Option<u64> {
+        match self { Demuxer::Mkv(d) => d.subtitle_track(), Demuxer::Mp4(d) => d.subtitle_track() }
+    }
+    pub fn take_audio(&mut self) -> Vec<AudioPacket> {
+        match self { Demuxer::Mkv(d) => d.take_audio(), Demuxer::Mp4(d) => d.take_audio() }
+    }
+    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> {
+        match self { Demuxer::Mkv(d) => d.take_subtitles(), Demuxer::Mp4(d) => d.take_subtitles() }
+    }
+}
+
 pub struct VideoDemuxer<R: Read + Seek> {
     mkv: MatroskaFile<R>,
     track: u64,
@@ -598,12 +641,12 @@ fn read_sei_messages(rbsp: &[u8], hdr: &mut Hdr10) -> bool {
 }
 
 /// Bits per luma sample from the hvcC record (byte 17 holds `bitDepthLumaMinus8`).
-fn hvcc_bit_depth(hvcc: &[u8]) -> u32 {
+pub(crate) fn hvcc_bit_depth(hvcc: &[u8]) -> u32 {
     hvcc.get(17).map(|b| (b & 7) as u32 + 8).unwrap_or(8)
 }
 
 /// Chroma subsampling from the hvcC record (byte 16 holds `chromaFormat`).
-fn hvcc_chroma(hvcc: &[u8]) -> &'static str {
+pub(crate) fn hvcc_chroma(hvcc: &[u8]) -> &'static str {
     match hvcc.get(16).map(|b| b & 3) {
         Some(0) => "4:0:0",
         Some(2) => "4:2:2",
@@ -613,7 +656,7 @@ fn hvcc_chroma(hvcc: &[u8]) -> &'static str {
 }
 
 /// Reads the NAL length size and the parameter sets (as Annex-B) from an `hvcC` record.
-fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
+pub(crate) fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
     if hvcc.len() < 23 || hvcc[0] != 1 {
         return Err("unsupported hvcC record".into());
     }
@@ -636,7 +679,7 @@ fn parse_hvcc(hvcc: &[u8]) -> Result<(usize, Vec<u8>)> {
 }
 
 /// Reads the NAL length size and the parameter sets (as Annex-B) from an `avcC` record.
-fn parse_avcc(avcc: &[u8]) -> Result<(usize, Vec<u8>)> {
+pub(crate) fn parse_avcc(avcc: &[u8]) -> Result<(usize, Vec<u8>)> {
     if avcc.len() < 7 || avcc[0] != 1 {
         return Err("unsupported avcC record".into());
     }
@@ -660,7 +703,7 @@ fn parse_avcc(avcc: &[u8]) -> Result<(usize, Vec<u8>)> {
 
 /// Bit depth and chroma format of an H.264 stream. The `avcC` record carries them only for the high profiles;
 /// anything else is 8-bit 4:2:0.
-fn avcc_format(avcc: &[u8]) -> (u32, &'static str) {
+pub(crate) fn avcc_format(avcc: &[u8]) -> (u32, &'static str) {
     let profile = avcc.get(1).copied().unwrap_or(0);
     if !matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
         return (8, "4:2:0");
@@ -685,7 +728,7 @@ fn avcc_format(avcc: &[u8]) -> (u32, &'static str) {
 }
 
 /// An IDR picture (NAL unit type 5) or a recovery point SEI (type 6 with payload 6) starts a decodable group.
-fn h264_keyframe(sample: &[u8], nal_length_size: usize) -> bool {
+pub(crate) fn h264_keyframe(sample: &[u8], nal_length_size: usize) -> bool {
     let mut pos = 0;
     while pos + nal_length_size <= sample.len() {
         let len = sample[pos..pos + nal_length_size].iter().fold(0usize, |n, b| (n << 8) | *b as usize);
@@ -703,7 +746,7 @@ fn h264_keyframe(sample: &[u8], nal_length_size: usize) -> bool {
 
 /// Converts one length-prefixed H.264 sample into Annex-B; keyframes get the parameter sets in front. Access unit
 /// delimiters (type 9) are dropped and the decoder finds the picture boundaries itself.
-fn h264_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn h264_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8]) -> Result<Vec<u8>> {
     let mut body = Vec::with_capacity(sample.len() + 16);
     let mut pos = 0;
     while pos + nal_length_size <= sample.len() {
@@ -737,7 +780,7 @@ fn mpeg2_keyframe(data: &[u8]) -> bool {
 }
 
 /// Converts one length-prefixed sample into an Annex-B access unit.
-fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8], dv: DvHandling) -> Result<(Vec<u8>, bool, bool, bool)> {
+pub(crate) fn to_annex_b(sample: &[u8], nal_length_size: usize, parameter_sets: &[u8], dv: DvHandling) -> Result<(Vec<u8>, bool, bool, bool)> {
     let mut body = Vec::with_capacity(sample.len() + 16);
     let mut keyframe = false;
     let (mut dv_rpu, mut dv_el) = (false, false);
@@ -808,7 +851,7 @@ fn display_aspect(width: u64, height: u64, display_width: Option<u64>, display_h
 }
 
 /// Maps a frame duration in nanoseconds to the usual rational frame rates.
-fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
+pub(crate) fn snap_fps(num: u64, duration_ns: u64) -> (u32, u32) {
     let fps = num as f64 / duration_ns as f64;
     for (n, d) in [(24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (50, 1), (60000, 1001), (60, 1)] {
         if (fps - n as f64 / d as f64).abs() < 0.02 {
