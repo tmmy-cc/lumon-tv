@@ -93,10 +93,10 @@
               wpewebkit-plain = mkWebkit [ ];
               # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
               # run in a chroot (tools/webkit/deploy-nix-closure.sh).
-              lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.zstd pkgsNix.gnutar ]; } ''
+              lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
                 mkdir -p $out
                 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C / \
-                  -cf - $(sed 's|^/||' ${closure}/store-paths) | zstd -T0 -19 > $out/lumon-wpe.tar.zst
+                  -cf - $(sed 's|^/||' ${closure}/store-paths) | gzip -9n > $out/lumon-wpe.tar.gz
                 cp ${closure}/store-paths $out/store-paths
                 echo ${lumon-shell-nix} > $out/shell
               '';
