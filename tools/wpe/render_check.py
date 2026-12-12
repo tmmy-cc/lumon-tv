@@ -424,7 +424,7 @@ def compare(box, ref, state):
     flagged = (mean_diff > 6) & ~masked
     shifted = (shift > 8) & ~masked & ~flagged
     return {
-        "flagged": flagged, "shifted": shifted, "banded": banded, "holes": hole_tiles,
+        "flagged": flagged, "shifted": shifted, "tile_diff": mean_diff, "banded": banded, "holes": hole_tiles,
         "hole_pixels": int(holes.sum()), "max_tile_diff": float(mean_diff[~masked].max()) if (~masked).any() else 0.0,
         "mean_diff": float(mean_diff[~masked].mean()) if (~masked).any() else 0.0,
     }
@@ -511,6 +511,12 @@ def part_tour(box, args, out, scratch, run):
         Image.fromarray(refs[index][:, :, :3]).resize((960, 540)).save(os.path.join(folder, "ref-%02d.png" % index))
         result = compare(capture, refs[index], states[index])
         diff_picture(capture, result, os.path.join(folder, "diff-%02d.png" % index))
+        # the worst flagged tile, box above and reference below, at four times its size
+        if result["flagged"].any():
+            y, x = np.unravel_index(np.where(result["flagged"], result["tile_diff"], -1).argmax(), result["flagged"].shape)
+            y0, x0 = max(0, y * TILE - TILE), max(0, x * TILE - TILE)
+            pair = np.concatenate([capture[y0:y0 + 3 * TILE, x0:x0 + 3 * TILE, :3], refs[index][y0:y0 + 3 * TILE, x0:x0 + 3 * TILE, :3]], axis=0)
+            Image.fromarray(np.ascontiguousarray(pair)).resize((pair.shape[1] * 4, pair.shape[0] * 4), Image.NEAREST).save(os.path.join(folder, "worst-%02d.png" % index))
         row.update({"flagged_tiles": int(result["flagged"].sum()), "colour_shift_tiles": int(result["shifted"].sum()), "banded_tiles": int(result["banded"].sum()),
                     "alpha_hole_tiles": int(result["holes"].sum()), "alpha_hole_pixels": result["hole_pixels"],
                     "mean_diff": round(result["mean_diff"], 2), "max_tile_diff": round(result["max_tile_diff"], 1)})
@@ -595,19 +601,20 @@ def part_soak(box, args, out, scratch, run):
     try:
         session.wait_for(lambda: box.probe() is not None, 60)
         start = time.time()
-        last_check, last_flips, keys_since = time.time(), flips_logged(box), 0
+        last_check, last_flips, last_probe = time.time(), flips_logged(box), (box.probe() or {}).get("probe", 0)
         last_capture = 0
         while time.time() - start < seconds:
             state = (box.probe() or {}).get("state", {})
             box.key(safe_key(state))
-            keys_since += 1
             time.sleep(random.uniform(0.6, 1.8))
             now = time.time()
             if now - last_check >= 15:
-                flips = flips_logged(box)
-                if keys_since >= 5 and flips == last_flips:
+                # frozen: the page reported new states (it changed what it shows) and no frame reached the display;
+                # a key at the end of a row changes nothing and is not counted
+                flips, probe = flips_logged(box), (box.probe() or {}).get("probe", 0)
+                if probe >= last_probe + 2 and flips == last_flips:
                     frozen.append(round(now - start))
-                last_check, last_flips, keys_since = now, flips, 0
+                last_check, last_flips, last_probe = now, flips, probe
             if now - last_capture >= 60:
                 last_capture = now
                 geometry = box.capture("/tmp/rc-soak")
@@ -740,7 +747,7 @@ def report(out, args, results, display):
                 lines.append("Display: %s flips, %s refreshes missed, %s fps while moving, longest gap %s ms." % k)
             lines += ["Page: mean %s fps; home transitions %s fps." % ((n.get("page") or ["?"])[0], (n.get("home") or ["?"])[0]), ""]
         elif part == "soak":
-            lines += ["%s minutes. Frozen picture (keys pressed, no flips for 15 s) at: %s. Refused frames: %s. Browser restarts: %d." % (
+            lines += ["%s minutes. Frozen picture (the page changed its state twice, no flips for 15 s) at: %s. Refused frames: %s. Browser restarts: %d." % (
                 result["minutes"], result["frozen_at_s"] or "never", result["refusals"], result["restarts"]),
                 "Memory (PSS of the browser processes): %s MB at the first capture, %s MB at the last, trend %+.2f MB per minute." % (
                     result["pss_first"], result["pss_last"], result["pss_slope_mb_per_min"]), "",
