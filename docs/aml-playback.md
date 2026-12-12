@@ -66,7 +66,7 @@ the kernel log (`First I frame decoded`).
 
 ## Playback from the app
 
-The UI's player screen calls `POST /api/play {id}` on open and `POST /api/stop` on leaving. The server resolves the item to a source: the Jellyfin original-file URL (`/Videos/<id>/stream?static=true`, read with range requests) or the file in `LUMEN_PLAY_FILE` when Jellyfin is not configured. `GET /api/player` reports state, position, stream format and `hdmi_hdr_status`, and the UI polls it every 500 ms.
+The UI's player screen calls `POST /api/play {id}` on open and `POST /api/stop` on leaving. The server resolves the item to a source: the Jellyfin original-file URL (`/Videos/<id>/stream?static=true`, read with range requests) or the file in `LUMON_PLAY_FILE` when Jellyfin is not configured. `GET /api/player` reports state, position, stream format and `hdmi_hdr_status`, and the UI polls it every 500 ms.
 
 Measured on the box with `demo=play` (UI opens the focused item and presses Play) and `p7_fel_woman80s.mkv`: 292 frames shown at position 12.1 s of 120.0 s, 3840x2160 at 23.976 fps, `hdmiHdr` SDR because the AVR's reduced EDID was active (TV off).
 
@@ -74,7 +74,7 @@ Measured on the box with `demo=play` (UI opens the focused item and presses Play
 
 The display mode belongs to the process that owns the DRM device, here the browser: writes to `/sys/class/display/mode` are accepted and ignored while it runs. The browser picks its mode at start-up from `COG_PLATFORM_DRM_VIDEO_MODE`, so a mode change is a browser restart.
 
-`tools/wpe/supervise.sh` (started by `tools/wpe/session.sh`) runs lumen-server and the browser and restarts the browser when the server writes a request file (mode on the first line, page on the second):
+`tools/wpe/supervise.sh` (started by `tools/wpe/session.sh`) runs lumon-server and the browser and restarts the browser when the server writes a request file (mode on the first line, page on the second):
 
 1. Play: the session reads the file, finds the mode that fits it (`pick_mode`: 2160p or 1080p at 24, 25, 30, 50 or 60 Hz, only if the display advertises it) and, if the display is in another mode, asks for it and ends in the state `switching`.
 2. The browser restarts in that mode on the player screen; the UI calls `/api/play` again and the file plays. The video axis covers the whole mode (`0 0 3839 2159` at 2160p).
@@ -88,8 +88,8 @@ A 4K browser with the scripted UI demo (`--scale=2`) hung the box; the player sc
 
 Kodi on CoreELEC enables Dolby Vision through CRTC properties of the DRM device (`dv_enable`, `dv_ll_policy`, `enable_hdr10plus`, and for a profile 7 file the blob `dv_debug` with the commands `enable_fel 1` and `enable_mel 1`), opens the decoder with `dv_enable` set and, for a dual-layer file, on the stream path (`STREAM_TYPE_STREAM`, `nal_skip_policy` 1 instead of 2).
 
-lumen follows the same steps:
-- The demuxer reports whether an access unit carries a Dolby Vision RPU (NAL unit type 62) or an enhancement layer (type 63). A file with an RPU is read again with those NAL units kept (`LUMEN_NO_DV=1` keeps dropping them and plays the HDR10 base layer). RPU only means `DvMode::Rpu` (frame path), an enhancement layer means `DvMode::Layered` (stream path).
+lumon follows the same steps:
+- The demuxer reports whether an access unit carries a Dolby Vision RPU (NAL unit type 62) or an enhancement layer (type 63). A file with an RPU is read again with those NAL units kept (`LUMON_NO_DV=1` keeps dropping them and plays the HDR10 base layer). RPU only means `DvMode::Rpu` (frame path), an enhancement layer means `DvMode::Layered` (stream path).
 - The CRTC properties can only be set while no process owns the display, and a non-master `modetest` is refused. The player therefore asks for the state in the mode request file (third line: empty, `rpu` or `layered`), and the supervisor sets it with `tools/wpe/drm-set.py` between stopping the browser and starting it again. The values survive the browser's own mode set.
 - Stop, the watchdog and the supervisor's exit set `dv_enable=0` before Kodi starts.
 
@@ -104,7 +104,7 @@ The first version switched `dv_enable` off straight after the browser was stoppe
 3. it waits until `dv_status` and `dv_video_on` read 0 (the engine powers down);
 4. `dv_policy` 1, `enable_hdr10plus` 1, `dv_enable` 0, then the `dv_debug` commands `enable_fel 0`, `enable_mel 0`, `force_unmap`.
 
-lumen follows it: stop ends the player first and only then writes the restore request; the supervisor waits for the status properties (`drm-set.py --wait`) before it stops the browser, then applies step 4; the decoder gives `tsync` back when it closes.
+lumon follows it: stop ends the player first and only then writes the restore request; the supervisor waits for the status properties (`drm-set.py --wait`) before it stops the browser, then applies step 4; the decoder gives `tsync` back when it closes.
 
 ## Seeking
 
@@ -124,7 +124,7 @@ Measured on the box (profile 7 FEL file, converted): `hdmi_hdr_status` `DolbyVis
 
 ## Settings
 
-`GET /api/settings` and `POST /api/settings` (a JSON object with the keys to change) read and change the settings, which are kept in the file named by `LUMEN_SETTINGS` (`settings.json` in the browser's storage on the box). `GET /api/display` reports what the display supports, read from `hdr_cap` and `dv_cap` of the HDMI transmitter.
+`GET /api/settings` and `POST /api/settings` (a JSON object with the keys to change) read and change the settings, which are kept in the file named by `LUMON_SETTINGS` (`settings.json` in the browser's storage on the box). `GET /api/display` reports what the display supports, read from `hdr_cap` and `dv_cap` of the HDMI transmitter.
 
 | key | default | meaning |
 |---|---|---|

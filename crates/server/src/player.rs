@@ -72,7 +72,7 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
     })
 }
 
-/// Where the bytes of an item come from: the forced local file (LUMEN_PLAY_FILE_FORCE, for tests of the picture and
+/// Where the bytes of an item come from: the forced local file (LUMON_PLAY_FILE_FORCE, for tests of the picture and
 /// the sound), Jellyfin when it is configured (any item of the server, such as an episode), a single local file otherwise.
 fn resolve_source(app: &App, id: &str) -> Option<aml::Source> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_mode_request_holds_the_mode_and_the_page_and_replaces_the_file_whole() {
-        let path = std::env::temp_dir().join(format!("lumen-mode-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lumon-mode-{}", std::process::id()));
         write_mode_request(&path, "2160p24hz", "index.html?x=1", "layered", false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "2160p24hz\nindex.html?x=1\nlayered\n0\n");
         assert!(!path.with_extension("tmp").exists());

@@ -11,7 +11,7 @@ How the UI is shown on the box's display, and how it is checked.
 | `ultralight` | `lumon-shell-ultralight` (not used) | `/storage/wpe` | CPU rendering into dumb buffers |
 
 `tools/wpe/supervise.sh` uses `lumon-shell` when `/storage/wpe-next/usr/local/bin/lumon-shell` exists, `cog` otherwise;
-`UI_ENGINE` fixes the choice (the drop-in `tools/box/lumen.service.d-wpe.conf` sets `lumon-shell`). Debian trixie's WPE WebKit
+`UI_ENGINE` fixes the choice (the drop-in `tools/box/lumon.service.d-wpe.conf` sets `lumon-shell`). Debian trixie's WPE WebKit
 is built without the WPE Platform API, which is why lumon-shell has a root filesystem of its own.
 
 ## lumon-shell
@@ -89,7 +89,7 @@ Snapshot of the page, for dialogs and menus that open over the cards and rows of
 
 `tools/wpe/glass-test.html` is a reference page for both: `?dialog=1&auto=1` opens and closes a dialog over a grid of cards every
 4 s, key `d` toggles it; without `dialog` it shows three panels over the video (`?move=1` moves one, `?hide=1` sends an empty list).
-`LUMEN_GLASS_DEBUG=1` (through `EXTRA_ENV`) logs each composed frame (time, first panel position and opacity), deferred page frames and
+`LUMON_GLASS_DEBUG=1` (through `EXTRA_ENV`) logs each composed frame (time, first panel position and opacity), deferred page frames and
 the end of extra commits; every two seconds of glass activity the shell logs a `glass:` line with the pictures, page frames, extra
 commits and the time of decode, glass layer and blit, how far the glass picture is behind the video layer and the time from a new
 picture to the flip that shows it.

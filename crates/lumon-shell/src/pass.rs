@@ -48,7 +48,7 @@ thread_local! {
 
 fn debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LUMEN_GLASS_DEBUG").is_some())
+    *ON.get_or_init(|| std::env::var_os("LUMON_GLASS_DEBUG").is_some())
 }
 
 unsafe fn original() -> RenderBuffer {

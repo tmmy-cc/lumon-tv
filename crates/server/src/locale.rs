@@ -1,7 +1,7 @@
 //! Language, time zone and the formats of times and dates: the zones the box knows and the zone it is set to.
 //!
 //! The settings (`timezone`, `language`, `timeFormat`, `dateFormat`) are in `settings.rs`; the page formats every time
-//! itself. An empty `timezone` follows the box: its zone comes from `LUMEN_TIMEZONE` (the supervisor reads it from the
+//! itself. An empty `timezone` follows the box: its zone comes from `LUMON_TIMEZONE` (the supervisor reads it from the
 //! box's own setting), else `TZ`, else UTC.
 
 use crate::App;
@@ -47,9 +47,9 @@ pub fn valid_zone(name: &str, zones: &[String]) -> bool {
     name.is_empty() || zones.iter().any(|z| z == name)
 }
 
-/// The zone of the box: `LUMEN_TIMEZONE`, else `TZ`, else UTC.
+/// The zone of the box: `LUMON_TIMEZONE`, else `TZ`, else UTC.
 pub fn system_zone() -> String {
-    ["LUMEN_TIMEZONE", "TZ"].iter().filter_map(|k| std::env::var(k).ok()).map(|v| v.trim().trim_start_matches(':').to_string()).find(|v| !v.is_empty()).unwrap_or_else(|| "UTC".to_string())
+    ["LUMON_TIMEZONE", "TZ"].iter().filter_map(|k| std::env::var(k).ok()).map(|v| v.trim().trim_start_matches(':').to_string()).find(|v| !v.is_empty()).unwrap_or_else(|| "UTC".to_string())
 }
 
 /// The value the supervisor passes: the `TIMEZONE=` line of the box's settings file.

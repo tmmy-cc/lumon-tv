@@ -1,5 +1,5 @@
 //! The shutdown dialog: power off, restart, or leave for Kodi. Each action runs a command of the system, which
-//! the environment can replace (LUMEN_POWER_OFF, LUMEN_POWER_REBOOT, LUMEN_POWER_KODI).
+//! the environment can replace (LUMON_POWER_OFF, LUMON_POWER_REBOOT, LUMON_POWER_KODI).
 
 use crate::App;
 use axum::{extract::State, http::StatusCode, Json};
@@ -24,9 +24,9 @@ impl Commands {
     pub fn from_env() -> Commands {
         let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.to_string());
         Commands {
-            off: var("LUMEN_POWER_OFF", "systemctl poweroff"),
-            reboot: var("LUMEN_POWER_REBOOT", "systemctl reboot"),
-            kodi: var("LUMEN_POWER_KODI", "systemctl start kodi"),
+            off: var("LUMON_POWER_OFF", "systemctl poweroff"),
+            reboot: var("LUMON_POWER_REBOOT", "systemctl reboot"),
+            kodi: var("LUMON_POWER_KODI", "systemctl start kodi"),
         }
     }
 
@@ -91,7 +91,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_action_runs_its_command_after_the_answer() {
-        let marker = std::env::temp_dir().join(format!("lumen-power-{}", std::process::id()));
+        let marker = std::env::temp_dir().join(format!("lumon-power-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let app = app_with(&format!("echo off > {}", marker.display()), "", "");
         let (status, json) = post_json(app, "/api/power", r#"{"action":"poweroff"}"#).await;

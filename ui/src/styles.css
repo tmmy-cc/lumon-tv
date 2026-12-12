@@ -1,4 +1,4 @@
-/* Lumen look at 1920x1080. Motion uses transform and opacity only: that is what the GPU composites
+/* Lumon look at 1920x1080. Motion uses transform and opacity only: that is what the GPU composites
    without repainting, and what held 60 fps in the benchmark on the box. */
 
 @font-face { font-family: Inter; font-weight: 400; src: url(/fonts/Inter-Regular.ttf); }

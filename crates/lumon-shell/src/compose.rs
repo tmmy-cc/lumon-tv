@@ -80,7 +80,7 @@ pub fn defines(names: &[&str]) -> String {
     names.iter().map(|n| format!("#define {n} 1\n")).collect()
 }
 
-/// The modifier of the output buffers: `LUMEN_GLASS_MODIFIER` (decimal or 0x...), else none given.
+/// The modifier of the output buffers: `LUMON_GLASS_MODIFIER` (decimal or 0x...), else none given.
 pub fn parse_modifier(text: Option<&str>) -> u64 {
     let Some(t) = text.map(str::trim) else { return MODIFIER_INVALID };
     let parsed = match t.strip_prefix("0x") {
@@ -192,7 +192,7 @@ impl Compositor {
             let blit = Program::build(&egl, BLIT_VERT, BLIT_FRAG)?;
             let osd_program = Program::build(&egl, BLIT_VERT, OSD_FRAG)?;
             let layer = new_texture_target(&egl, size, None)?;
-            let modifier = parse_modifier(std::env::var("LUMEN_GLASS_MODIFIER").ok().as_deref());
+            let modifier = parse_modifier(std::env::var("LUMON_GLASS_MODIFIER").ok().as_deref());
             let mut slots = Vec::new();
             for _ in 0..SLOTS {
                 slots.push(Slot::new(&egl, display, size, modifier)?);

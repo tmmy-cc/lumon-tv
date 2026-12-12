@@ -1,23 +1,23 @@
-//! Serves the Lumen UI and its data.
+//! Serves the Lumon UI and its data.
 //!
 //! Configuration through environment variables:
-//!   LUMEN_BIND      listen address (default 127.0.0.1:8099); another than loopback needs LUMEN_ALLOW_REMOTE=1
-//!   LUMEN_WEB       directory with the built UI (default ui/dist)
-//!   LUMEN_CACHE     file the synced library is stored in (default library.json)
-//!   LUMEN_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
+//!   LUMON_BIND      listen address (default 127.0.0.1:8099); another than loopback needs LUMON_ALLOW_REMOTE=1
+//!   LUMON_WEB       directory with the built UI (default ui/dist)
+//!   LUMON_CACHE     file the synced library is stored in (default library.json)
+//!   LUMON_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
 //!   JELLYFIN_URL, JELLYFIN_TOKEN, JELLYFIN_USER   enable the Jellyfin sync
-//!   LUMEN_FIXTURES  library JSON used when Jellyfin is not configured
-//!   LUMEN_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
-//!   LUMEN_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
-//!   LUMEN_KEYBOARDS 0 when the browser reads keyboards itself (the WPE engine)
-//!   LUMEN_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
-//!   LUMEN_SETTINGS      JSON file the user's settings are kept in
-//!   LUMEN_ART       directory the artwork fetched from Jellyfin is kept in (without it the art of the UI is served)
-//!   LUMEN_RATINGS   file the IMDb, Rotten Tomatoes and Metacritic scores are kept in
+//!   LUMON_FIXTURES  library JSON used when Jellyfin is not configured
+//!   LUMON_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
+//!   LUMON_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
+//!   LUMON_KEYBOARDS 0 when the browser reads keyboards itself (the WPE engine)
+//!   LUMON_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
+//!   LUMON_SETTINGS      JSON file the user's settings are kept in
+//!   LUMON_ART       directory the artwork fetched from Jellyfin is kept in (without it the art of the UI is served)
+//!   LUMON_RATINGS   file the IMDb, Rotten Tomatoes and Metacritic scores are kept in
 //!   OMDB_KEY        OMDb key for those scores (the settings file takes precedence)
-//!   LUMEN_POWER_OFF, LUMEN_POWER_REBOOT, LUMEN_POWER_KODI   commands of the shutdown dialog
-//!   LUMEN_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
-//!   LUMEN_PLAY_FILE_FORCE   play that file even when Jellyfin is configured
+//!   LUMON_POWER_OFF, LUMON_POWER_REBOOT, LUMON_POWER_KODI   commands of the shutdown dialog
+//!   LUMON_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
+//!   LUMON_PLAY_FILE_FORCE   play that file even when Jellyfin is configured
 
 mod account;
 mod catalog;
@@ -70,13 +70,13 @@ pub struct App {
     pub sleep_at: Arc<Mutex<Option<(u64, std::time::Instant)>>>,
     /// Held while a session is started or stopped, so that a play never overlaps the end of the session before it.
     pub lifecycle: Arc<tokio::sync::Mutex<()>>,
-    /// File played for every item when Jellyfin is not configured (LUMEN_PLAY_FILE).
+    /// File played for every item when Jellyfin is not configured (LUMON_PLAY_FILE).
     pub play_file: Option<PathBuf>,
-    /// Play that file even when Jellyfin is configured (LUMEN_PLAY_FILE_FORCE).
+    /// Play that file even when Jellyfin is configured (LUMON_PLAY_FILE_FORCE).
     pub force_play_file: bool,
-    /// File the display owner watches for mode requests (LUMEN_MODE_REQUEST); without it the display mode is left alone.
+    /// File the display owner watches for mode requests (LUMON_MODE_REQUEST); without it the display mode is left alone.
     pub mode_request: Option<PathBuf>,
-    /// Mode restored when playback ends (LUMEN_DEFAULT_MODE).
+    /// Mode restored when playback ends (LUMON_DEFAULT_MODE).
     pub default_mode: String,
     /// The item played last, for the page shown after the mode is restored.
     pub last_played: Arc<Mutex<String>>,
@@ -84,7 +84,7 @@ pub struct App {
     pub playing: Arc<Mutex<Option<String>>>,
     /// The Dolby Vision state the display owner was last asked for: empty, "rpu" or "layered".
     pub dv_state: Arc<Mutex<String>>,
-    /// The user's settings and the file they are kept in (LUMEN_SETTINGS).
+    /// The user's settings and the file they are kept in (LUMON_SETTINGS).
     pub settings: Arc<RwLock<settings::Settings>>,
     pub settings_path: Option<PathBuf>,
     /// A line of text the player screen shows large (POST /api/note), for on-screen tests.
@@ -97,9 +97,9 @@ pub struct App {
     pub ratings_path: Option<PathBuf>,
     /// Wakes the ratings loop after a sync or a new key.
     pub ratings_wake: Arc<tokio::sync::Notify>,
-    /// Another address for OMDb than the public one (LUMEN_OMDB_BASE), for tests.
+    /// Another address for OMDb than the public one (LUMON_OMDB_BASE), for tests.
     pub omdb_base: Option<String>,
-    /// Where the artwork fetched from Jellyfin is kept (LUMEN_ART), and the built UI whose bundled art stands in for it.
+    /// Where the artwork fetched from Jellyfin is kept (LUMON_ART), and the built UI whose bundled art stands in for it.
     pub art_dir: Option<PathBuf>,
     pub web: PathBuf,
     /// What the shutdown dialog runs.
@@ -260,19 +260,19 @@ fn env(name: &str) -> Option<String> {
 
 #[tokio::main]
 async fn main() {
-    let bind = env("LUMEN_BIND").unwrap_or_else(|| "127.0.0.1:8099".into());
-    let web = PathBuf::from(env("LUMEN_WEB").unwrap_or_else(|| "ui/dist".into()));
-    let cache = PathBuf::from(env("LUMEN_CACHE").unwrap_or_else(|| "library.json".into()));
+    let bind = env("LUMON_BIND").unwrap_or_else(|| "127.0.0.1:8099".into());
+    let web = PathBuf::from(env("LUMON_WEB").unwrap_or_else(|| "ui/dist".into()));
+    let cache = PathBuf::from(env("LUMON_CACHE").unwrap_or_else(|| "library.json".into()));
 
     // the settings file holds the Jellyfin account; the environment is the fallback
-    let stored = env("LUMEN_SETTINGS").map(|p| settings::Stored::load(std::path::Path::new(&p))).unwrap_or_default();
+    let stored = env("LUMON_SETTINGS").map(|p| settings::Stored::load(std::path::Path::new(&p))).unwrap_or_default();
     let client = match (&stored.jellyfin, env("JELLYFIN_URL"), env("JELLYFIN_TOKEN"), env("JELLYFIN_USER")) {
         (Some(c), _, _, _) => Some(Client::new(&c.url, &c.token, &c.user_id)),
         (None, Some(url), Some(token), Some(user)) => Some(Client::new(&url, &token, &user)),
         _ => None,
     };
 
-    let library = match (&client, env("LUMEN_FIXTURES")) {
+    let library = match (&client, env("LUMON_FIXTURES")) {
         (None, Some(path)) => {
             let items: Vec<Item> = serde_json::from_slice(&std::fs::read(&path).expect("fixture file")).expect("fixture JSON");
             Library::from_items(items)
@@ -319,7 +319,7 @@ async fn main() {
         });
     }
 
-    let ratings_path = env("LUMEN_RATINGS").map(PathBuf::from);
+    let ratings_path = env("LUMON_RATINGS").map(PathBuf::from);
     let ratings = Arc::new(RwLock::new(ratings_path.as_deref().map(ratings::Cache::load).unwrap_or_default()));
     let omdb_key = Arc::new(RwLock::new(stored.omdb_key.clone().or_else(|| env("OMDB_KEY").map(settings::Secret))));
     let app = App {
@@ -327,41 +327,41 @@ async fn main() {
         ratings,
         ratings_path,
         ratings_wake,
-        omdb_base: env("LUMEN_OMDB_BASE"),
-        art_dir: env("LUMEN_ART").map(PathBuf::from),
+        omdb_base: env("LUMON_OMDB_BASE"),
+        art_dir: env("LUMON_ART").map(PathBuf::from),
         web: web.clone(),
         power: power::Commands::from_env(),
         library,
         client,
         credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
         resync,
-        telemetry: env("LUMEN_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
+        telemetry: env("LUMON_TELEMETRY").map(|p| Arc::new(PathBuf::from(p))),
         player: Arc::new(Mutex::new(None)),
         sleep_at: Arc::new(Mutex::new(None)),
         lifecycle: Arc::new(tokio::sync::Mutex::new(())),
-        play_file: env("LUMEN_PLAY_FILE").map(PathBuf::from),
-        force_play_file: env("LUMEN_PLAY_FILE_FORCE").is_some(),
-        mode_request: env("LUMEN_MODE_REQUEST").map(PathBuf::from),
-        default_mode: env("LUMEN_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
+        play_file: env("LUMON_PLAY_FILE").map(PathBuf::from),
+        force_play_file: env("LUMON_PLAY_FILE_FORCE").is_some(),
+        mode_request: env("LUMON_MODE_REQUEST").map(PathBuf::from),
+        default_mode: env("LUMON_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
         last_played: Arc::new(Mutex::new(String::new())),
         playing: Arc::new(Mutex::new(None)),
         dv_state: Arc::new(Mutex::new(String::new())),
         settings: Arc::new(RwLock::new(stored.settings.clone())),
-        settings_path: env("LUMEN_SETTINGS").map(PathBuf::from),
+        settings_path: env("LUMON_SETTINGS").map(PathBuf::from),
         note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
     };
     catalog::start_ratings_loop(app.clone());
     progress::start_loop(app.clone());
-    input::start(app.input.clone(), input::Layout::from_name(&env("LUMEN_PAD_LAYOUT").unwrap_or_default()), env("LUMEN_KEYBOARDS").as_deref() != Some("0"));
+    input::start(app.input.clone(), input::Layout::from_name(&env("LUMON_PAD_LAYOUT").unwrap_or_default()), env("LUMON_KEYBOARDS").as_deref() != Some("0"));
     // the API has no sign-in: it listens on the loopback address unless the operator says otherwise
     let loopback = bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    if !loopback && env("LUMEN_ALLOW_REMOTE").is_none() {
-        eprintln!("lumen-server: {bind} is not a loopback address; the API has no sign-in. Set LUMEN_ALLOW_REMOTE=1 to listen there anyway.");
+    if !loopback && env("LUMON_ALLOW_REMOTE").is_none() {
+        eprintln!("lumon-server: {bind} is not a loopback address; the API has no sign-in. Set LUMON_ALLOW_REMOTE=1 to listen there anyway.");
         std::process::exit(2);
     }
     let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
-    eprintln!("lumen-server on http://{bind}, UI from {}", web.display());
+    eprintln!("lumon-server on http://{bind}, UI from {}", web.display());
     axum::serve(listener, router(app, &web)).await.expect("serve");
 }
 
@@ -486,7 +486,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn settings_are_read_and_changed_over_the_api_and_kept_in_the_file() {
-        let path = std::env::temp_dir().join(format!("lumen-api-settings-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lumon-api-settings-{}.json", std::process::id()));
         let mut state = fixture_app(None);
         state.settings_path = Some(path.clone());
         let app = router(state, &std::env::temp_dir());
@@ -565,7 +565,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn telemetry_is_appended_to_the_log() {
-        let log = std::env::temp_dir().join(format!("lumen-telemetry-{}.log", std::process::id()));
+        let log = std::env::temp_dir().join(format!("lumon-telemetry-{}.log", std::process::id()));
         let _ = std::fs::remove_file(&log);
         let app = router(fixture_app(Some(log.clone())), &std::env::temp_dir());
         let response = app

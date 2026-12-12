@@ -1,4 +1,4 @@
-//! The user's settings, kept in a JSON file (LUMEN_SETTINGS) and served on /api/settings.
+//! The user's settings, kept in a JSON file (LUMON_SETTINGS) and served on /api/settings.
 
 use crate::App;
 use axum::{extract::State, http::StatusCode, Json};
@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn settings_survive_a_save_and_a_load() {
-        let path = std::env::temp_dir().join(format!("lumen-settings-{}", std::process::id())).join("settings.json");
+        let path = std::env::temp_dir().join(format!("lumon-settings-{}", std::process::id())).join("settings.json");
         let stored = Stored {
             settings: Settings { convert_dv_to_81: true, dolby_vision: false, ..Settings::default() },
             jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into() }),
@@ -292,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_delays_of_an_older_file_are_converted_once() {
-        let dir = std::env::temp_dir().join(format!("lumen-settings-delays-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumon-settings-delays-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         std::fs::write(&path, r#"{"delayAc3Ms": 0, "delayEac3Ms": 100, "delayDtsMs": -300}"#).unwrap();
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_missing_or_broken_file_gives_the_defaults() {
-        let dir = std::env::temp_dir().join(format!("lumen-settings-bad-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumon-settings-bad-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Stored::load(&dir.join("nothing.json")), Stored::default());
         std::fs::write(dir.join("broken.json"), "{ not json").unwrap();

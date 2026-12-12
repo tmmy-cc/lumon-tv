@@ -1261,11 +1261,11 @@ mod tests {
 mod real_file {
     use super::*;
 
-    /// Seeks in a real file: LUMEN_TEST_MKV=/path/to/file.mkv cargo test -p aml real_file -- --ignored --nocapture
+    /// Seeks in a real file: LUMON_TEST_MKV=/path/to/file.mkv cargo test -p aml real_file -- --ignored --nocapture
     #[test]
     #[ignore]
     fn seek_in_a_real_file() {
-        let Some(path) = std::env::var_os("LUMEN_TEST_MKV") else { return };
+        let Some(path) = std::env::var_os("LUMON_TEST_MKV") else { return };
         let (mut d, info) = VideoDemuxer::open(std::fs::File::open(&path).unwrap(), DvHandling::Drop).unwrap();
         println!("duration {} us, {}x{}", info.duration_us, info.width, info.height);
         for target in [0u64, 10_000_000, 60_000_000, 90_000_000] {

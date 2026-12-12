@@ -1,5 +1,5 @@
 {
-  description = "Lumen: a small Kodi replacement for CoreELEC boxes (Rust server and hardware player, React UI)";
+  description = "Lumon: a small Kodi replacement for CoreELEC boxes (Rust server and hardware player, React UI)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -23,7 +23,7 @@
           target = if system == "aarch64-linux" then pkgs else pkgs.pkgsCross.aarch64-multiplatform;
 
           ui = pkgs.buildNpmPackage {
-            pname = "lumen-ui";
+            pname = "lumon-ui";
             version = "0.1.0";
             src = lib.fileset.toSource {
               root = ./ui;
@@ -32,7 +32,7 @@
                 (lib.fileset.maybeMissing ./ui/dist)
               ]);
             };
-            npmDepsHash = "sha256-JzY6hZXMkpvBHGY44Oo2VAcGbK4cy9D+GXdEDHtNgmk=";
+            npmDepsHash = "sha256-72LvDzJhlyqsa9uDRKsNNoZcjlAtNmXAxNgXqqPygkg=";
             installPhase = ''
               runHook preInstall
               cp -r dist $out
@@ -40,15 +40,15 @@
             '';
           };
 
-          # lumen-server and aml-play for the box. The binaries ask for the system loader of the
+          # lumon-server and aml-play for the box. The binaries ask for the system loader of the
           # box (/lib/ld-linux-aarch64.so.1) instead of a Nix store path, and libamcodec is
           # loaded at run time from the box, so nothing else has to be installed there.
           server = target.rustPlatform.buildRustPackage {
-            pname = "lumen-rust";
+            pname = "lumon-rust";
             version = "0.1.0";
             src = rustSource;
             cargoLock.lockFile = ./Cargo.lock;
-            cargoBuildFlags = [ "--package" "lumen-server" "--package" "aml" "--package" "lumon-shell-ultralight" "--package" "lumon-shell" "--package" "vframe-cap" "--package" "vframe-gl" ];
+            cargoBuildFlags = [ "--package" "lumon-server" "--package" "aml" "--package" "lumon-shell-ultralight" "--package" "lumon-shell" "--package" "vframe-cap" "--package" "vframe-gl" ];
             doCheck = false; # the tests run natively, see checks.rust-tests
             nativeBuildInputs = [ pkgs.patchelf ];
             postFixup = ''
@@ -58,10 +58,10 @@
             '';
           };
 
-          player = pkgs.runCommand "lumen-player" { } ''
-            mkdir -p $out/bin $out/share/lumen
+          player = pkgs.runCommand "lumon-tv" { } ''
+            mkdir -p $out/bin $out/share/lumon
             cp ${server}/bin/* $out/bin/
-            cp -r ${ui} $out/share/lumen/web
+            cp -r ${ui} $out/share/lumon/web
           '';
         in
         {
@@ -75,7 +75,7 @@
             inherit ui;
           } // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
             rust-tests = pkgs.rustPlatform.buildRustPackage {
-              pname = "lumen-rust-tests";
+              pname = "lumon-rust-tests";
               version = "0.1.0";
               src = rustSource;
               cargoLock.lockFile = ./Cargo.lock;

@@ -530,11 +530,11 @@ mod tests {
         assert!(info.audio.iter().all(|a| a.channels == 6 && a.sample_rate == 48000), "{:?}", info.audio);
     }
 
-    /// A real file's index, for a look by hand: `LUMEN_TEST_MP4=/path cargo test real_mp4 -- --ignored --nocapture`.
+    /// A real file's index, for a look by hand: `LUMON_TEST_MP4=/path cargo test real_mp4 -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn real_mp4() {
-        let Ok(path) = std::env::var("LUMEN_TEST_MP4") else { return };
+        let Ok(path) = std::env::var("LUMON_TEST_MP4") else { return };
         let (mut d, info) = Mp4Demuxer::open(std::fs::File::open(path).unwrap(), DvHandling::Keep).unwrap();
         eprintln!("{:?} {}x{} {}/{} {} ms {:?}", info.codec, info.width, info.height, info.fps_num, info.fps_den, info.duration_us / 1000, info.audio);
         for t in d.tracks.iter().filter(|t| &t.handler == b"soun") {

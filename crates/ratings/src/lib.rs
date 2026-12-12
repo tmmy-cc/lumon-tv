@@ -267,7 +267,7 @@ mod tests {
         assert!(cache.get("tt-unknown").unwrap().is_empty());
         assert!(!cache.is_stale("tt-unknown"), "an unknown title is not asked again at once");
 
-        let dir = std::env::temp_dir().join(format!("lumen-ratings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumon-ratings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ratings.json");
         cache.save(&path).unwrap();

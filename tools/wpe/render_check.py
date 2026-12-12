@@ -1,4 +1,4 @@
-"""Rendering checks of the Lumen UI on the box: runs test sessions with one browser engine, captures the display plane and
+"""Rendering checks of the Lumon UI on the box: runs test sessions with one browser engine, captures the display plane and
 writes a report with numbers and pictures to tools/wpe/results/<time>-<engine>/ (git-ignored).
 
     tools/wpe/check-render.sh [--engine lumon-shell|cog] [--parts tour,tiles,anim,soak,overlay,inject] [--runs 2]
@@ -211,11 +211,11 @@ class Box:
     def free(self):
         """Whether no playback and no other session runs, and the player of the box is up."""
         out = self.run("curl -s -m 5 http://127.0.0.1:8099/api/player | grep -oE '\"state\":\"[a-z]+\"'; ps | grep '[/]supervise.sh' | grep -vc none.mkv; "
-                       "systemctl is-active lumen")
+                       "systemctl is-active lumon")
         return out.split() == ['"state":"idle"', "0", "active"]
 
     def health(self):
-        return self.run("echo \"$(systemctl is-active lumen) $(cat /sys/class/display/mode) mounts=$(mount | grep -c ' /storage/wpe/') "
+        return self.run("echo \"$(systemctl is-active lumon) $(cat /sys/class/display/mode) mounts=$(mount | grep -c ' /storage/wpe/') "
                         "next=$(mount | grep -c ' /storage/wpe-next/') cgroup=$(ls /sys/fs/cgroup | wc -l)\"").strip()
 
     def capture(self, remote):
@@ -245,7 +245,7 @@ class Session:
 
     def __init__(self, box, args, page, seconds, web, log_path, extra_env=""):
         self.box = box
-        env = dict(os.environ, UI_ENGINE=args.engine, LUMEN_PLAY_FILE=CLIP, LUMEN_PLAY_FILE_FORCE="1", NO_SWITCH="1", FLIP_TRACE="1",
+        env = dict(os.environ, UI_ENGINE=args.engine, LUMON_PLAY_FILE=CLIP, LUMON_PLAY_FILE_FORCE="1", NO_SWITCH="1", FLIP_TRACE="1",
                    CPU_RASTER="0")
         # session.sh calls ssh and scp from the PATH: the system's first, as above
         env["PATH"] = os.path.dirname(SSH) + os.pathsep + env["PATH"] if os.path.isabs(SSH) else env["PATH"]

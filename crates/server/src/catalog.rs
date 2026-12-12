@@ -345,7 +345,7 @@ mod tests {
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 1, 2, 3, 4];
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("lumen-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumon-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -450,7 +450,7 @@ mod tests {
     #[tokio::test]
     async fn the_omdb_key_is_checked_kept_in_the_settings_file_and_never_returned() {
         let (url, seen) = serve(2, vec![("apikey=GOOD", "200 OK", "application/json", SHAWSHANK.as_bytes().to_vec()), ("apikey=BAD", "200 OK", "application/json", br#"{"Response":"False","Error":"Invalid API key!"}"#.to_vec())]);
-        let path = std::env::temp_dir().join(format!("lumen-omdb-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lumon-omdb-{}.json", std::process::id()));
         let mut state = fixture_app(None);
         state.settings_path = Some(path.clone());
         state.omdb_base = Some(url);

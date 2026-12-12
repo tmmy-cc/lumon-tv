@@ -6,13 +6,13 @@ The server does not use Kodi's database or its Jellyfin add-on. It talks to Jell
 
 Sign in under Settings > Jellyfin with the address, a user name and a password (the server
 creates an access token and forgets the password) or with an access token from the Jellyfin
-dashboard (an API key belongs to no user: the user name field says which user it acts as, else the first administrator is used). The token is kept in the settings file (`LUMEN_SETTINGS`, mode 0600) and is never
+dashboard (an API key belongs to no user: the user name field says which user it acts as, else the first administrator is used). The token is kept in the settings file (`LUMON_SETTINGS`, mode 0600) and is never
 returned by the API or written to a log. `JELLYFIN_URL`, `JELLYFIN_TOKEN` and `JELLYFIN_USER`
 work as a fallback.
 
 ## Sync
 
-`crates/jellyfin` keeps a local copy of the movies and series (`LUMEN_CACHE`). Each round asks for
+`crates/jellyfin` keeps a local copy of the movies and series (`LUMON_CACHE`). Each round asks for
 the items saved since the last round (`MinDateLastSaved`) and removes what is gone from the
 server's id list. A sign-in starts a round at once; otherwise it runs every minute. Each item
 carries the fields the screens show:
@@ -32,10 +32,10 @@ live).
 
 `GET /art/:id/:file` serves `poster.jpg`, `card.jpg`, `backdrop.jpg` and `logo.png`. They are
 fetched from Jellyfin on first use (`Primary`; `Thumb`, else `Backdrop`, else `Primary`;
-`Backdrop`, else `Primary`; `Logo`) into `LUMEN_ART/<id>/` and served from there afterwards. When the
+`Backdrop`, else `Primary`; `Logo`) into `LUMON_ART/<id>/` and served from there afterwards. When the
 item changes on the server its folder is emptied. An image the server does not have is not asked for
 again for a day, and the art that comes with the UI (`ui/public/art`) stands in for it. Without
-`LUMEN_ART` or without an account only the bundled art is served.
+`LUMON_ART` or without an account only the bundled art is served.
 
 ## Scores
 
@@ -43,7 +43,7 @@ IMDb, Rotten Tomatoes and Metacritic scores come from OMDb (`crates/ratings`), w
 IMDb id and needs a free key from <https://www.omdbapi.com>. Enter it under Settings > Ratings; the
 server checks it against a known title, keeps it in the settings file and fetches the scores of the
 library in the background (at most 300 titles per round; the free key allows 1000 a day). Answers
-are kept in `LUMEN_RATINGS` and asked for again after two weeks. A title OMDb does not know is
+are kept in `LUMON_RATINGS` and asked for again after two weeks. A title OMDb does not know is
 kept as an empty answer. The key does not appear in any error. Without a key the details page
 shows the server's own community score and, where the server has one, its critic score as the
 Rotten Tomatoes score.
@@ -69,8 +69,8 @@ Jellyfin clients see them.
 
 The power button at the right of the home header opens a dialog with Power off, Restart and Exit to
 Kodi. `POST /api/power {"action": "poweroff" | "reboot" | "kodi"}` runs the command of
-`LUMEN_POWER_OFF` (default `systemctl poweroff`), `LUMEN_POWER_REBOOT` (`systemctl reboot`) or
-`LUMEN_POWER_KODI` (`systemctl start kodi`; on the box `exit-to-kodi.sh`, see [box.md](box.md)) a moment after the answer. A running playback is
+`LUMON_POWER_OFF` (default `systemctl poweroff`), `LUMON_POWER_REBOOT` (`systemctl reboot`) or
+`LUMON_POWER_KODI` (`systemctl start kodi`; on the box `exit-to-kodi.sh`, see [box.md](box.md)) a moment after the answer. A running playback is
 stopped first. An empty command removes the action from the dialog.
 
 ## Running the server and the UI without Jellyfin
@@ -80,7 +80,7 @@ the fixture library, so that the whole path can be tried on a development machin
 
 ```sh
 tools/mock-services.py &
-JELLYFIN_URL=http://127.0.0.1:18096 JELLYFIN_TOKEN=t JELLYFIN_USER=u LUMEN_ART=/tmp/art \
-  LUMEN_RATINGS=/tmp/ratings.json LUMEN_SETTINGS=/tmp/settings.json LUMEN_OMDB_BASE=http://127.0.0.1:18097 \
-  target/debug/lumen-server
+JELLYFIN_URL=http://127.0.0.1:18096 JELLYFIN_TOKEN=t JELLYFIN_USER=u LUMON_ART=/tmp/art \
+  LUMON_RATINGS=/tmp/ratings.json LUMON_SETTINGS=/tmp/settings.json LUMON_OMDB_BASE=http://127.0.0.1:18097 \
+  target/debug/lumon-server
 ```
