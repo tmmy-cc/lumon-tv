@@ -40,6 +40,7 @@ pub const GLASS_VERT: &str = include_str!("../../../ui/src/shaders/glass.vert");
 pub const GLASS_FRAG: &str = include_str!("../../../ui/src/shaders/glass.frag");
 
 const BLIT_VERT: &str = "attribute vec2 a_pos;\nvarying vec2 v_uv;\nvoid main() {\n  v_uv = a_pos * 0.5 + 0.5;\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n";
+const OSD_FRAG: &str = "precision highp float;\nuniform float u_scale;\nuniform float u_a;\nvoid main() {\n  float q = gl_FragCoord.y * u_scale;\n  float top = 0.7 * (1.0 - clamp(q / 320.0, 0.0, 1.0));\n  float t = clamp((q - 640.0) / 440.0, 0.0, 1.0);\n  float bottom = t < 0.55 ? 0.88 * t / 0.55 : mix(0.88, 1.0, (t - 0.55) / 0.45);\n  float a = 1.0 - (1.0 - top * u_a) * (1.0 - bottom * u_a);\n  gl_FragColor = vec4(vec3(6.0, 7.0, 10.0) / 255.0 * a, a);\n}\n";
 const BLIT_FRAG: &str = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nuniform float u_alpha;\nuniform vec2 u_shift;\nvoid main() {\n  gl_FragColor = texture2D(u_tex, v_uv - u_shift) * u_alpha;\n}\n";
 
 /// The vfuncs of `WPEViewClass` after `GObjectClass`: `buffers_changed`, then `render_buffer`, then seven more, then 32 padding pointers.
@@ -153,6 +154,9 @@ pub struct Compositor {
     size: (i32, i32),
     glass: Program,
     blit: Program,
+    osd_program: Program,
+    /// The opacity of the gradients of the controls for the next frame (0: none).
+    pub osd: f32,
     layer: Target,
     layer_key: Option<LayerKey>,
     /// The copy of a page buffer that the glass shows when it is asked to show the page; `snapshot_gen` counts the copies.
@@ -182,19 +186,20 @@ impl Compositor {
         let fns = api_fns();
         let device = (fns.wpe_display_drm_get_device)(display);
         let egl = Egl::open(device)?;
-        let setup = egl.with_current(|| -> Result<(Program, Program, Target, Vec<Slot>)> {
+        let setup = egl.with_current(|| -> Result<(Program, Program, Program, Target, Vec<Slot>)> {
             let glass_prefix = defines(&["VIDEO_IS_RGB", "FLIP_Y"]);
             let glass = Program::build(&egl, &format!("{}{}", glass_prefix, GLASS_VERT), &format!("{}{}", defines(&["VIDEO_IS_RGB"]), GLASS_FRAG))?;
             let blit = Program::build(&egl, BLIT_VERT, BLIT_FRAG)?;
+            let osd_program = Program::build(&egl, BLIT_VERT, OSD_FRAG)?;
             let layer = new_texture_target(&egl, size, None)?;
             let modifier = parse_modifier(std::env::var("LUMEN_GLASS_MODIFIER").ok().as_deref());
             let mut slots = Vec::new();
             for _ in 0..SLOTS {
                 slots.push(Slot::new(&egl, display, size, modifier)?);
             }
-            Ok((glass, blit, layer, slots))
+            Ok((glass, blit, osd_program, layer, slots))
         })?;
-        let (glass, blit, layer, slots) = setup?;
+        let (glass, blit, osd_program, layer, slots) = setup?;
         RING.with(|r| *r.borrow_mut() = Ring::new(slots.iter().map(|s| s.buffer as usize).collect()));
         let source: Option<Box<dyn VideoSource>> = match kind {
             SourceKind::None => None,
@@ -209,7 +214,7 @@ impl Compositor {
         };
         let test_name = format!("{}, source: {}", egl.renderer, source.as_ref().map_or("none", |s| s.name()));
         eprintln!("lumon-shell: glass pass on {test_name}, {}x{}, {} output buffers", size.0, size.1, SLOTS);
-        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, snapshot: None, snapshot_gen: 0, has_snapshot: false, source, parts: Parts::default(), refresh_parts: Parts::default(), seen_draw: None, layer_gen: 0, shown_gen: 0, slots, pages: Vec::new(), test_name })
+        Ok(Compositor { egl, size, glass, blit, osd_program, osd: 0.0, layer, layer_key: None, snapshot: None, snapshot_gen: 0, has_snapshot: false, source, parts: Parts::default(), refresh_parts: Parts::default(), seen_draw: None, layer_gen: 0, shown_gen: 0, slots, pages: Vec::new(), test_name })
     }
 
     /// Polls the source and draws the glass again when the picture or the panels differ from what the layer shows. True when
@@ -260,6 +265,11 @@ impl Compositor {
     }
 
     unsafe fn copy_page(&mut self, page: *mut c_void) -> Result<()> {
+        // a buffer that has just come from the web process may still be rendered by the GPU
+        let fence = (api_fns().wpe_buffer_get_rendering_fence)(page);
+        if fence >= 0 && !wait_fence(fence, 200) {
+            return Err("the page buffer was not ready within 200 ms".into());
+        }
         let texture = self.page_texture(page)?;
         let gl = self.egl.gl;
         if self.snapshot.is_none() {
@@ -379,6 +389,21 @@ impl Compositor {
         let alpha = self.blit.uniform(&gl, "u_alpha");
         quad_attribute(&gl);
         (gl.active_texture)(GL_TEXTURE0);
+        // the dark gradients of the controls over the video, under the glass: the glass shows the picture dimmed by the same ones
+        (gl.enable)(GL_BLEND);
+        (gl.blend_func)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        if self.osd > 0.004 && matches!(shown, Shown::Video(_) | Shown::None) {
+            (gl.use_program)(self.osd_program.id);
+            (gl.uniform1f)(self.osd_program.uniform(&gl, "u_scale"), 1080.0 / sh as f32);
+            (gl.uniform1f)(self.osd_program.uniform(&gl, "u_a"), self.osd.clamp(0.0, 1.0));
+            let top = ((320.0 * sh as f32 / 1080.0).ceil() as i32).min(sh);
+            let bottom = (640.0 * sh as f32 / 1080.0).floor() as i32;
+            for (y, h) in [(0, top), (bottom, sh - bottom)] {
+                (gl.scissor)(0, y, sw, h);
+                (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            (gl.use_program)(self.blit.id);
+        }
         // the glass under the page: a copy of the panels' areas, each at its opacity
         (gl.bind_texture)(GL_TEXTURE_2D, self.layer.texture);
         let shift = self.blit.uniform(&gl, "u_shift");

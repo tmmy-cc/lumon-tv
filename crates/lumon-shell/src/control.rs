@@ -35,8 +35,7 @@ pub struct Controller {
     /// The snapshot the page asked for and when, and the id of the one the shell holds (0: none).
     requested: Option<(u64, Instant)>,
     snapshot: u64,
-    /// The page has had panels on the display: the pass then stays up, so that the next panel has its glass in the frame it appears
-    /// in (setting the pass up takes half a second). Frames without a panel still go to the display as they are.
+    /// The page has sent a message: the pass is up and stays up. Frames without a panel still go to the display as they are.
     warm: bool,
 }
 
@@ -91,7 +90,9 @@ impl Controller {
 
     /// The glass is wanted while a panel is visible and while a snapshot is asked for or held.
     fn reconsider(&mut self, panels: usize, now: Instant, effects: &mut Vec<Effect>) {
-        self.warm |= panels > 0;
+        // the pass is set up for the first message of the page and stays until the page reloads: setting it up takes the better part of a
+        // second, which a dialog or a panel must not wait for
+        self.warm = true;
         let wanted = panels + usize::from(self.requested.is_some() || self.snapshot != 0 || self.warm);
         let actions = self.engager.panels(wanted, now);
         self.apply(actions, effects);
@@ -342,12 +343,16 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_never_had_a_panel_does_not_start_the_pass() {
+    fn the_first_message_of_the_page_starts_the_pass_whether_it_has_a_panel_or_not() {
         let t = Instant::now();
         let mut c = Controller::new();
-        assert!(!c.message(NONE, SCREEN, t).contains(&Effect::Engage));
+        assert!(c.message(NONE, SCREEN, t).contains(&Effect::Engage));
         assert_eq!(c.tick(t + Duration::from_secs(5)), vec![]);
+        c.engage_result(Ok(()), t);
+        assert_eq!(c.tick(t + Duration::from_secs(60)), vec![]);
+        assert!(c.scene().is_some());
     }
+
 
     #[test]
     fn a_page_that_reloads_loses_its_panels() {
