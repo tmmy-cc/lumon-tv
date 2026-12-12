@@ -241,6 +241,10 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
         let panels = glass::to_display(&message, compositor.size());
+        if panels.is_empty() {
+            // the pass is up but nothing is on the glass: the page buffer goes to the display as it is
+            return None;
+        }
         if debug() {
             thread_local!(static LAST: Cell<usize> = const { Cell::new(usize::MAX) });
             if LAST.replace(panels.len()) != panels.len() {
@@ -303,6 +307,8 @@ unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void,
             let shown = original(view, buffer, damage, n_damage, error);
             if shown != 0 {
                 commit_made();
+                // the page buffer of the last composed frame is not needed any more
+                release_held();
             }
             shown
         }
@@ -348,7 +354,7 @@ unsafe fn refresh_layer() -> Option<Result<bool, String>> {
 
 /// Every 50 ms while a scene is up: how far the picture of the glass is behind the video layer.
 fn sample_lag() {
-    if LAST_SAMPLE.get().is_some_and(|t| t.elapsed() < Duration::from_millis(50)) || CONTROL.with(|c| c.borrow().scene().is_none()) {
+    if HELD.get().1 == 0 || LAST_SAMPLE.get().is_some_and(|t| t.elapsed() < Duration::from_millis(50)) || CONTROL.with(|c| c.borrow().scene().is_none()) {
         return;
     }
     LAST_SAMPLE.set(Some(Instant::now()));
