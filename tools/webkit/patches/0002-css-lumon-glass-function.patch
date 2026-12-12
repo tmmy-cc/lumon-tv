@@ -1,0 +1,447 @@
+Description: webcore: the CSS function lumon-glass() for filter and backdrop-filter
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebCore/css/CSSValueKeywords.in
++++ b/Source/WebCore/css/CSSValueKeywords.in
+@@ -1452,6 +1452,7 @@
+ contrast
+ blur
+ drop-shadow
++lumon-glass
+ url
+ cubic-bezier
+ spring
+--- a/Source/WebCore/css/CSSProperties.json
++++ b/Source/WebCore/css/CSSProperties.json
+@@ -15131,7 +15131,7 @@
+             }
+         },
+         "<filter-function>": {
+-            "grammar": "<blur()> | <brightness()> | <contrast()> | <drop-shadow()> | <grayscale()> | <hue-rotate()> | <invert()> | <opacity()> | <sepia()> | <saturate()>",
++            "grammar": "<blur()> | <brightness()> | <contrast()> | <drop-shadow()> | <grayscale()> | <hue-rotate()> | <invert()> | <lumon-glass()> | <opacity()> | <sepia()> | <saturate()>",
+             "specification": {
+                 "category": "css-filters",
+                 "url": "https://www.w3.org/TR/filter-effects/#typedef-filter-function"
+@@ -15186,6 +15186,10 @@
+                 "category": "css-filters",
+                 "url": "https://www.w3.org/TR/filter-effects/#funcdef-filter-hue-rotate"
+             }
++        },
++        "<lumon-glass()>": {
++            "grammar": "lumon-glass( <number>{7} )",
++            "status": "non-standard"
+         },
+         "<invert()>": {
+             "grammar": "invert( [ <number [0,inf]> |  <percentage [0,inf]> ]? )",
+--- /dev/null
++++ b/Source/WebCore/css/values/filter-effects/CSSLumonGlassFunction.h
+@@ -0,0 +1,72 @@
++/*
++ * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include "CSSPrimitiveNumericTypes.h"
++
++namespace WebCore {
++namespace CSS {
++
++// lumon-glass() = lumon-glass( <number>{7} )
++// Non-standard. Liquid glass for `backdrop-filter`: the picture behind the element is bent, split and frosted towards the edge of the
++// element, with a flat top inside. The seven numbers are: bezel (share of the shorter side of the element, from the edge to the flat
++// top), strength (shift at the edge, in bezels), dispersion (extra shift of red and blue, as a fraction), frost (blur radius at the
++// flat top, px), frost-edge (blur radius at the edge, in bezels), darken and lift (tint and brightening of the glass, 0 to 1).
++struct LumonGlass {
++    Number<> bezel;
++    Number<> strength;
++    Number<> dispersion;
++    Number<> frost;
++    Number<> frostEdge;
++    Number<> darken;
++    Number<> lift;
++
++    bool operator==(const LumonGlass&) const = default;
++};
++using LumonGlassFunction = FunctionNotation<CSSValueLumonGlass, LumonGlass>;
++
++template<size_t I> const auto& get(const LumonGlass& value)
++{
++    if constexpr (!I)
++        return value.bezel;
++    else if constexpr (I == 1)
++        return value.strength;
++    else if constexpr (I == 2)
++        return value.dispersion;
++    else if constexpr (I == 3)
++        return value.frost;
++    else if constexpr (I == 4)
++        return value.frostEdge;
++    else if constexpr (I == 5)
++        return value.darken;
++    else if constexpr (I == 6)
++        return value.lift;
++}
++
++} // namespace CSS
++} // namespace WebCore
++
++DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::CSS::LumonGlass, 7)
+--- a/Source/WebCore/css/values/filter-effects/CSSFilter.h
++++ b/Source/WebCore/css/values/filter-effects/CSSFilter.h
+@@ -32,6 +32,7 @@
+ #include "CSSGrayscaleFunction.h"
+ #include "CSSHueRotateFunction.h"
+ #include "CSSInvertFunction.h"
++#include "CSSLumonGlassFunction.h"
+ #include "CSSOpacityFunction.h"
+ #include "CSSSaturateFunction.h"
+ #include "CSSSepiaFunction.h"
+@@ -50,6 +51,7 @@
+     GrayscaleFunction,
+     HueRotateFunction,
+     InvertFunction,
++    LumonGlassFunction,
+     OpacityFunction,
+     SaturateFunction,
+     SepiaFunction,
+--- a/Source/WebCore/css/values/filter-effects/CSSFilterFunctionDescriptor.h
++++ b/Source/WebCore/css/values/filter-effects/CSSFilterFunctionDescriptor.h
+@@ -119,6 +119,16 @@
+     static constexpr auto operationType = FilterOperation::Type::Invert;
+ };
+ 
++// Non-standard addition: liquid glass for backdrop-filter. Interpolation starts from a glass that does nothing visible.
++template<> struct CSSFilterFunctionDescriptor<CSSValueLumonGlass> {
++    static constexpr bool isPixelFilterFunction = true;
++    static constexpr bool isColorFilterFunction = false;
++
++    static constexpr auto initialValueForInterpolation = CSS::Literals::number(0);
++
++    static constexpr auto operationType = FilterOperation::Type::LumonGlass;
++};
++
+ // https://drafts.fxtf.org/filter-effects/#funcdef-filter-opacity
+ template<> struct CSSFilterFunctionDescriptor<CSSValueOpacity> {
+     static constexpr bool isPixelFilterFunction = true;
+--- a/Source/WebCore/css/parser/CSSPropertyParserConsumer+Filter.cpp
++++ b/Source/WebCore/css/parser/CSSPropertyParserConsumer+Filter.cpp
+@@ -183,6 +183,35 @@
+     };
+ }
+ 
++static std::optional<CSS::LumonGlassFunction> consumeFilterLumonGlass(CSSParserTokenRange& range, CSS::PropertyParserState& state)
++{
++    // lumon-glass() = lumon-glass( <number>{7} )
++    // Non-standard, see CSSLumonGlassFunction.h.
++
++    auto args = consumeFunction(range);
++
++    std::array<std::optional<CSS::Number<>>, 7> numbers;
++    for (auto& number : numbers) {
++        number = MetaConsumer<CSS::Number<>>::consume(args, state);
++        if (!number)
++            return { };
++    }
++    if (!args.atEnd())
++        return { };
++
++    return CSS::LumonGlassFunction {
++        .parameters = {
++            .bezel = WTF::move(*numbers[0]),
++            .strength = WTF::move(*numbers[1]),
++            .dispersion = WTF::move(*numbers[2]),
++            .frost = WTF::move(*numbers[3]),
++            .frostEdge = WTF::move(*numbers[4]),
++            .darken = WTF::move(*numbers[5]),
++            .lift = WTF::move(*numbers[6])
++        }
++    };
++}
++
+ static std::optional<CSS::GrayscaleFunction> consumeFilterGrayscale(CSSParserTokenRange& range, CSS::PropertyParserState& state)
+ {
+     // grayscale() = grayscale( [ <number [0,1(clamp upper)] > | <percentage [0,100(clamp upper)]> ]? )
+@@ -331,6 +360,10 @@
+             if (!appendOnSuccess(consumeFilterInvert(rangeCopy, state)))
+                 return { };
+             break;
++        case CSSValueLumonGlass:
++            if (!appendOnSuccess(consumeFilterLumonGlass(rangeCopy, state)))
++                return { };
++            break;
+         case CSSValueOpacity:
+             if (!appendOnSuccess(consumeFilterOpacity(rangeCopy, state)))
+                 return { };
+--- /dev/null
++++ b/Source/WebCore/style/values/filter-effects/StyleLumonGlassFunction.h
+@@ -0,0 +1,99 @@
++/*
++ * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#include <WebCore/StylePrimitiveNumericTypes.h>
++
++namespace WebCore {
++
++class FilterEffect;
++class FilterOperation;
++
++namespace CSS {
++struct LumonGlass;
++}
++
++namespace Style {
++
++// lumon-glass() = lumon-glass( <number>{7} )
++// Non-standard, see CSSLumonGlassFunction.h.
++struct LumonGlass {
++    Number<> bezel;
++    Number<> strength;
++    Number<> dispersion;
++    Number<> frost;
++    Number<> frostEdge;
++    Number<> darken;
++    Number<> lift;
++
++    static LumonGlass passthroughForInterpolation();
++
++    constexpr bool requiresRepaintForCurrentColorChange() const { return false; }
++    constexpr bool affectsOpacity() const { return true; }
++    constexpr bool movesPixels() const { return true; }
++    constexpr bool shouldBeRestrictedBySecurityOrigin() const { return false; }
++    bool isIdentity() const { return false; }
++
++    bool operator==(const LumonGlass&) const = default;
++};
++using LumonGlassFunction = FunctionNotation<CSSValueLumonGlass, LumonGlass>;
++
++template<size_t I> const auto& get(const LumonGlass& value)
++{
++    if constexpr (!I)
++        return value.bezel;
++    else if constexpr (I == 1)
++        return value.strength;
++    else if constexpr (I == 2)
++        return value.dispersion;
++    else if constexpr (I == 3)
++        return value.frost;
++    else if constexpr (I == 4)
++        return value.frostEdge;
++    else if constexpr (I == 5)
++        return value.darken;
++    else if constexpr (I == 6)
++        return value.lift;
++}
++
++// MARK: - Conversion
++
++template<> struct ToCSS<LumonGlass> { auto operator()(const LumonGlass&, const Style::ComputedStyle&) -> CSS::LumonGlass; };
++template<> struct ToStyle<CSS::LumonGlass> { auto operator()(const CSS::LumonGlass&, const BuilderState&) -> LumonGlass; };
++
++// MARK: - Evaluation
++
++// The software filter pipeline has no glass: it passes the picture through.
++template<> struct Evaluation<LumonGlass, Ref<FilterEffect>> { auto operator()(const LumonGlass&) -> Ref<FilterEffect>; };
++
++// MARK: - Platform
++
++template<> struct ToPlatform<LumonGlass> { auto operator()(const LumonGlass&) -> Ref<FilterOperation>; };
++
++} // namespace Style
++} // namespace WebCore
++
++DEFINE_SPACE_SEPARATED_TUPLE_LIKE_CONFORMANCE(WebCore::Style::LumonGlass, 7)
+--- /dev/null
++++ b/Source/WebCore/style/values/filter-effects/StyleLumonGlassFunction.cpp
+@@ -0,0 +1,107 @@
++/*
++ * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++
++#include "config.h"
++#include "StyleLumonGlassFunction.h"
++
++#include "CSSFilterFunctionDescriptor.h"
++#include "CSSLumonGlassFunction.h"
++#include "ColorMatrix.h"
++#include "FEColorMatrix.h"
++#include "FilterOperation.h"
++#include "StylePrimitiveNumericTypes+Conversions.h"
++#include "StylePrimitiveNumericTypes+Evaluation.h"
++
++namespace WebCore {
++namespace Style {
++
++LumonGlass LumonGlass::passthroughForInterpolation()
++{
++    using Descriptor = CSSFilterFunctionDescriptor<CSSValueLumonGlass>;
++
++    return {
++        .bezel = Descriptor::initialValueForInterpolation,
++        .strength = Descriptor::initialValueForInterpolation,
++        .dispersion = Descriptor::initialValueForInterpolation,
++        .frost = Descriptor::initialValueForInterpolation,
++        .frostEdge = Descriptor::initialValueForInterpolation,
++        .darken = Descriptor::initialValueForInterpolation,
++        .lift = Descriptor::initialValueForInterpolation
++    };
++}
++
++// MARK: - Conversion
++
++auto ToCSS<LumonGlass>::operator()(const LumonGlass& value, const Style::ComputedStyle& style) -> CSS::LumonGlass
++{
++    return {
++        .bezel = toCSS(value.bezel, style),
++        .strength = toCSS(value.strength, style),
++        .dispersion = toCSS(value.dispersion, style),
++        .frost = toCSS(value.frost, style),
++        .frostEdge = toCSS(value.frostEdge, style),
++        .darken = toCSS(value.darken, style),
++        .lift = toCSS(value.lift, style)
++    };
++}
++
++auto ToStyle<CSS::LumonGlass>::operator()(const CSS::LumonGlass& value, const BuilderState& state) -> LumonGlass
++{
++    return {
++        .bezel = toStyle(value.bezel, state),
++        .strength = toStyle(value.strength, state),
++        .dispersion = toStyle(value.dispersion, state),
++        .frost = toStyle(value.frost, state),
++        .frostEdge = toStyle(value.frostEdge, state),
++        .darken = toStyle(value.darken, state),
++        .lift = toStyle(value.lift, state)
++    };
++}
++
++// MARK: - Evaluation
++
++auto Evaluation<LumonGlass, Ref<FilterEffect>>::operator()(const LumonGlass&) -> Ref<FilterEffect>
++{
++    return FEColorMatrix::create(ColorMatrixType::FECOLORMATRIX_TYPE_MATRIX, brightnessColorMatrix(1.0f));
++}
++
++// MARK: - Platform
++
++auto ToPlatform<LumonGlass>::operator()(const LumonGlass& value) -> Ref<FilterOperation>
++{
++    return LumonGlassFilterOperation::create({
++        .bezel = evaluate<float>(value.bezel),
++        .strength = evaluate<float>(value.strength),
++        .dispersion = evaluate<float>(value.dispersion),
++        .frost = evaluate<float>(value.frost),
++        .frostEdge = evaluate<float>(value.frostEdge),
++        .darken = evaluate<float>(value.darken),
++        .lift = evaluate<float>(value.lift)
++    });
++}
++
++} // namespace Style
++} // namespace WebCore
+--- a/Source/WebCore/style/values/filter-effects/StyleFilter.h
++++ b/Source/WebCore/style/values/filter-effects/StyleFilter.h
+@@ -35,6 +35,7 @@
+ #include <WebCore/StyleGrayscaleFunction.h>
+ #include <WebCore/StyleHueRotateFunction.h>
+ #include <WebCore/StyleInvertFunction.h>
++#include <WebCore/StyleLumonGlassFunction.h>
+ #include <WebCore/StyleOpacityFunction.h>
+ #include <WebCore/StyleSaturateFunction.h>
+ #include <WebCore/StyleSepiaFunction.h>
+@@ -64,6 +65,7 @@
+     GrayscaleFunction,
+     HueRotateFunction,
+     InvertFunction,
++    LumonGlassFunction,
+     OpacityFunction,
+     SaturateFunction,
+     SepiaFunction,
+--- a/Source/WebCore/Headers.cmake
++++ b/Source/WebCore/Headers.cmake
+@@ -3297,6 +3297,7 @@
+     style/values/filter-effects/StyleGrayscaleFunction.h
+     style/values/filter-effects/StyleHueRotateFunction.h
+     style/values/filter-effects/StyleInvertFunction.h
++    style/values/filter-effects/StyleLumonGlassFunction.h
+     style/values/filter-effects/StyleOpacityFunction.h
+     style/values/filter-effects/StyleSaturateFunction.h
+     style/values/filter-effects/StyleSepiaFunction.h
+--- a/Source/WebCore/Sources.txt
++++ b/Source/WebCore/Sources.txt
+@@ -3371,6 +3371,7 @@
+ style/values/filter-effects/StyleGrayscaleFunction.cpp
+ style/values/filter-effects/StyleHueRotateFunction.cpp
+ style/values/filter-effects/StyleInvertFunction.cpp
++style/values/filter-effects/StyleLumonGlassFunction.cpp
+ style/values/filter-effects/StyleOpacityFunction.cpp
+ style/values/filter-effects/StyleSaturateFunction.cpp
+ style/values/filter-effects/StyleSepiaFunction.cpp
