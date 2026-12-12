@@ -148,13 +148,21 @@ for the shell.
   SIGILL; softpipe has no JIT. The closure has no `shared-mime-info`, so a `file://` page has no type; the UI is served over http by
   `lumon-server`.
 - `tools/webkit/nix-on-box-smoke.sh` runs the closure on the box in `/storage/lumon-nix-test` (bind mounts of `/dev`, `/proc`, `/sys` and
-  `/run/udev`, the page served by the box's Python), captures the display plane with `tools/wpe/fb-dump.py` and removes everything again. It
-  refuses to run unless `/api/player` is idle, stops `lumon.service` for the test, because the player owns the display, and starts it again
-  also when it fails. On the box (Mali blob identical to the packaged one, SHA-256 `bbcc35ca...`): the shell from the closure shows its first
-  frame 1 to 2.5 s after the start, the UI process and the web process have `libMali.so` mapped, the plane (1920x1080 XR24) shows the glass
-  with a mean difference of 0.02 of 255 inside the panel against the Skia harness (99th percentile 1.0, flat top identical, area outside
-  identical; `glass-harness/reference/webkit-nix-box.png`). Resident memory: UI process 52 MB, web process 245 MB, network process 51 MB.
-  WebGL reports the renderer "Apple GPU", a name that WebKit gives to every GPU.
+  `/run/udev`, the page served by the box's Python) in two runs: the still page and the page with animated arguments (`?anim=1`). It
+  refuses to run unless `/api/player` is idle, stops `lumon.service` for the test, because the player owns the display, starts it again
+  also when it fails, and prints the state before and after. It finds the processes of the closure by their root directory.
+  Results of the last run (Mali blob identical to the packaged one, SHA-256 `bbcc35ca...`):
+  - `LUMON_LOG_GL=1` makes the shell log the GL renderer it gets: `Mali-G310 OpenGL ES 3.2 v1.r44p0-wayland-drm-g310-dmaheap-aarch64-...`;
+    `libMali.so` is mapped in the shell, the web process and the network process.
+  - Resident memory with the still page: shell 66 MB, web process 250 MB, network process 52 MB; during the animation 57, 232 and 43 MB.
+  - The plane (1920x1080 XR24) against the Skia harness: mean difference 0.03 of 255 in the panel, 99th percentile 1.0, maximum 40
+    (single rim pixels), the area outside the panel 0.02.
+  - The transition: 40 captures over the 16 progress steps of the paused animation and the running CSS transition. The distance of the panel
+    from its state at progress 0 grows with the progress, 3.9, 6.5, 8.2, 9.6, 10.9, 11.5, 12.1, 13.0, 14.1, 14.9 (of 255) at 0.1 to 1.0, and
+    a capture on the way up and on the way down at the same progress is identical; the largest step is the first (2.6 times the mean).
+    The captures of the running transition lie between the two ends. The shell log has no error.
+  The closure's `mali-g310` links `libEGL.so.1` and `libGLESv2.so.2` to the blob; `smoke-in-container.sh` points them at Mesa for its
+  test and puts them back when it ends, because the same store path goes to the box.
 
 ## The video layer as a backdrop
 
