@@ -1,0 +1,12 @@
+[package]
+name = "glass-harness"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+publish = false
+
+# Not a member of the root workspace: it pulls Skia, which the rest of the repository does not need.
+[workspace]
+
+[dependencies]
+skia-safe = "0.158"
