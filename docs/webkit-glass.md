@@ -2,19 +2,18 @@
 
 The liquid glass of the UI (a drop of glass with a flat top, see `ui/src/liquid-glass.ts`) as a CSS effect of WebKit itself:
 `backdrop-filter: lumon-glass(...)` makes any element glass. The patches are C++ because WebKit is; the shader is SkSL, the
-tools around it are shell and Rust. Everything is in `tools/webkit`, `ui/src/shaders/glass.sksl` and this document.
+tools around it are shell, Python and Rust. The patches are applied by Nix when it builds WPE WebKit: `nix/wpewebkit.nix`, the outputs of `flake.nix`,
+`tools/webkit`, `tools/nix` and `ui/src/shaders/glass.sksl` hold everything.
 
 ## The WebKit it patches
 
 | | |
 |---|---|
-| Package | Debian `wpewebkit` 2.54.3-1 (what `/storage/wpe-next` runs: `libwpewebkit-2.0-1 2.54.3-1`, `libWPEWebKit-2.0.so.1.11.6`, 125.6 MB) |
-| Source | `wpewebkit_2.54.3.orig.tar.xz` (49.6 MB, 535 MB unpacked) and `wpewebkit_2.54.3-1.debian.tar.xz` from `deb.debian.org/debian/pool/main/w/wpewebkit`; four Debian patches (riscv64, x32, sh4, `no-must-tail`), none in graphics |
-| Recipe | `debian/rules`: CMake and Ninja, `-DPORT=WPE`, Release, clang, `-g1`, `-DENABLE_MINIBROWSER=ON -DENABLE_WPE_QT_API=OFF -DUSE_LIBBACKTRACE=OFF -DENABLE_BUBBLEWRAP_SANDBOX=ON`, `-DENABLE_DOCUMENTATION=ON` only with the doc package. Skia, the unified build, the WPE Platform API (DRM, headless, Wayland) and GBM are port defaults and on |
+| Source | `wpewebkit-2.54.3.tar.xz` of wpewebkit.org (49.6 MB, 535 MB unpacked; the same bytes as Debian's `wpewebkit_2.54.3.orig.tar.xz`, SHA-256 `eHr9Mq4j6sBhYhRlOQ9EpGLodKnrq6C2VSHXI3+opeQ=`). nixpkgs has `webkitgtk_6_0` 2.54.3 (the GTK port) and no WPE port, so `nix/wpewebkit.nix` is a package of its own. The patches apply to the upstream tarball as they are; Debian's four patches (riscv64, x32, sh4, `no-must-tail`) are for other architectures |
+| Recipe | CMake and Ninja, clang, `-DPORT=WPE`, Release. Skia, the unified build, the WPE Platform API and GBM are port defaults. `nix/wpewebkit.nix` turns off what the shell does not use: the legacy WPE API (libwpe), the Wayland platform, GStreamer and every media feature (the UI has no `<video>` or `<audio>`), accessibility, speech, gamepad, geolocation, the sandbox, the mini browser, introspection, documentation, AVIF, JPEG XL and OpenJPEG. The WPE Platform API with the DRM and headless platforms stays on |
 | Size of the build | 2862 compile steps in a unified build (Skia 840, WebCore about 700 with its style, DOM and bindings targets, ANGLE 294, WebKit 420, JavaScriptCore 212 plus its JIT, WTF 189, bmalloc 168, WPEPlatform 37) and about 9000 ninja steps |
-| Compile time | ten unified bundles of WebCore and JavaScriptCore, compiled one at a time on an Apple silicon core in the container, took 3 to 24 s each (mean 8 s, objects of 0.1 to 1.8 MB); 2862 steps at that rate are about 6 core-hours, so roughly 1 to 1.5 hours of wall time on 4 to 6 cores plus the link of the 125 MB library. The 369 non-unified objects of the `check` build (WTF, bmalloc and the patched files) took about a quarter of an hour on 3 cores |
-| Memory | one compile job needed under 2 GB in the `check` build on the 5.9 GB VM with 3 jobs; the link of `libWPEWebKit` and the unified bundles of the JavaScript bindings have not been measured at more than 4 jobs |
-| Disk | 535 MB of source, `check` build 754 MB, about 25 to 30 GB estimated for a full build with objects, ccache and packages |
+| Build | one build of the reduced package from nothing took 24 minutes on 7 cores of the colima VM (22 GB; with 12 GB the compiler processes were killed for memory at 8 jobs), 8860 ninja steps. The output has `libWPEWebKit-2.0.so.1.11.6` (162 MB), `WPEWebProcess`, `WPENetworkProcess` and `WPEGPUProcess` |
+| Disk | 535 MB of source; the whole store of the Nix container (dependencies from cache.nixos.org, the build tree is removed after the build) is about 6 GB |
 
 Only `libWPEWebKit-2.0.so.1.11.6` carries the change; the web process executables are small and link it.
 
@@ -68,7 +67,7 @@ covers that outset too.
 
 ## The patches
 
-`tools/webkit/patches`, quilt format, added to `debian/patches` by `build.sh` and applied to the exact source (`quilt push -a`):
+`tools/webkit/patches`, unified diffs against the tarball (`patch -p1`):
 
 | Patch | Files | Added lines |
 |---|---|---|
@@ -76,8 +75,7 @@ covers that outset too.
 | `0002-css-lumon-glass-function.patch` | `CSSValueKeywords.in`, `CSSProperties.json` (grammar), `CSSLumonGlassFunction.h`, `CSSFilter.h`, `CSSFilterFunctionDescriptor.h`, parser (`consumeFilterLumonGlass`), `StyleLumonGlassFunction.h/.cpp`, `StyleFilter.h`, `Headers.cmake`, `Sources.txt` | 285 |
 | `0003-skia-lumon-glass-backdrop-filter.patch` | `SkiaCompositingLayerFilters.h/.cpp` (runtime effect, look from the parameters and the rounded rectangle, reach), `SkiaCompositingLayer.h/.cpp` (the filter is built from filters and rect together, surface and damage outset) | 108 |
 
-`LumonGlassShader.h`, the `glass.sksl` text as a C++ raw string, is generated by `tools/webkit/gen-shader-header.sh` when
-`build.sh` prepares the source, so `ui/src/shaders/glass.sksl` stays the one source of the shader. The filter works on the Skia
+`LumonGlassShader.h`, the `glass.sksl` text as a C++ raw string, is generated by `tools/webkit/gen-shader-header.sh` in `postPatch`, so `ui/src/shaders/glass.sksl` stays the one source of the shader. The filter works on the Skia
 compositor only; the TextureMapper path ignores it.
 
 ## The shader
@@ -105,18 +103,53 @@ rounded clip) over a grid-and-circles picture, and `compare.sh` renders the same
 
 ## Building
 
-`tools/webkit/build.sh [prepare | check | build | shell]` runs in the `lumon-webkit-build` image (`Dockerfile`: Debian testing, the
-build dependencies of the `wpewebkit` source package, ccache, quilt) with the sources and ccache in the Docker volume
-`lumon-webkit-work` and the packages in `build/webkit/out`.
+`nix build .#packages.aarch64-linux.wpewebkit-glass` builds the patched library on any aarch64 Linux machine with Nix. The patches are
+`webkitPatches` in `flake.nix`, applied by `nix/wpewebkit.nix` with `patch -p1`; the generated `LumonGlassShader.h` comes from
+`ui/src/shaders/glass.sksl` through `tools/webkit/gen-shader-header.sh`.
 
-- `prepare` downloads the three source files, checks their SHA-256 against the `.dsc`, unpacks, adds and applies the patches and writes
-  `LumonGlassShader.h`.
-- `check` configures with the unified build off and compiles the translation units that the patches touch (`FilterOperation`,
-  `SkiaCompositingLayer`, `SkiaCompositingLayerFilters`, `StyleLumonGlassFunction`, `StyleFilter`, the filter parser and
-  `CSSFilterRenderer`). All of them compile on aarch64 with clang, without a warning.
-- `build` runs `dpkg-buildpackage -B` with `nocheck nodoc` and ccache and copies `libwpewebkit-2.0-1_2.54.3-1+lumon1_arm64.deb` and the
-  other packages to `build/webkit/out`. `libwpewebkit-2.0-1` replaces the Debian package in `/storage/wpe-next` (same soname and
-  version of the library).
+The Mac has no Linux builder that the user can reach (the `linux-builder` of nix-darwin answered `Nix daemon disconnected unexpectedly`),
+so `tools/nix/linux-builder.sh` runs Nix for aarch64 Linux in a Docker container (colima, 8 CPUs, 22 GB) with the store in the volume
+`lumon-nix` and cache.nixos.org as the only substituter:
+
+```sh
+tools/nix/linux-builder.sh add-file libMali.valhall.g310.so   # once: the Mali library of the box, see below
+tools/nix/linux-builder.sh build wpewebkit-glass lumon-shell-nix lumon-wpe-closure
+tools/nix/linux-builder.sh export lumon-wpe-closure build/lumon-wpe.tar.gz
+```
+
+| Output | What it is |
+|---|---|
+| `wpewebkit-glass` | WPE WebKit 2.54.3 with the three patches |
+| `wpewebkit-plain` | the same without the patches |
+| `mali-g310` | the Mali userspace of the box |
+| `lumon-shell-nix` | `lumon-shell` linked against the glibc of the closure, with a wrapper that puts the closure's libraries on `LD_LIBRARY_PATH`, the Mali library first |
+| `lumon-wpe-closure` | the closure of `lumon-shell-nix` as `lumon-wpe.tar.gz`: 77 store paths, 437 MB, 149 MB compressed (`wpewebkit` 159 MB, Mali 49 MB, glibc 48 MB, ICU 40 MB, glib 18 MB) |
+
+## The Mali userspace
+
+`nix/mali-g310.nix` packages `libMali.valhall.g310.so` (r44p0), copied from the box (`/usr/lib/libMali.valhall.g310.so`) and added to the
+store with `nix-store --add-fixed sha256` (a `requireFile`; the blob is not distributed). It provides EGL, GLESv2 and GBM in one file and
+imports `libdrm`, `libwayland-client` and `libwayland-server` 0.26, `libstdc++`, `libgcc_s` and glibc 2.28 symbols only. nixpkgs' `wayland`
+1.26.0 has every `wl_*` symbol that the blob imports, `autoPatchelfHook` finds all five libraries, and glibc 2.44 of the closure is newer than
+the glibc 2.28 that the blob needs. The package links `libEGL.so.1`, `libGLESv2.so.2` and `libgbm.so.1` to the blob.
+
+libepoxy is built to open `libEGL.so.1` in the Mali package (`LIBGL_PATH`); WebKit and the shell reach the vendor library through
+`LD_LIBRARY_PATH`, where it comes before the libglvnd and libgbm that were used to build. The same list is what a NixOS service sets
+for the shell.
+
+## Smoke tests
+
+- `tools/webkit/smoke-in-container.sh <dir under $HOME>` loads `glass-smoke.html` (the panel of the harness as `backdrop-filter:
+  lumon-glass(0.25 1.4167 0.12 2 0.1 0.24 0.03)` over the harness's backdrop picture) in the headless platform of the built library
+  (`headless-smoke.py`, ctypes) with Mesa's softpipe GL in place of the Mali library, and compares the frame with the Skia harness
+  (`compare-capture.py`). The patched compositor draws the glass: the mean difference inside the panel is 0.02 of 255, the 99th percentile
+  1.0, the flat top and the area outside the panel are identical; the picture is `glass-harness/reference/webkit-nix-headless.png`.
+  Mesa's llvmpipe is not usable in the container: its JIT emits SVE/SME instructions for the host CPU (Apple M4) and the process dies with
+  SIGILL; softpipe has no JIT. The closure has no `shared-mime-info`, so a `file://` page has no type; the UI is served over http by
+  `lumon-server`.
+- `tools/webkit/nix-on-box-smoke.sh` runs the closure on the box in `/storage/lumon-nix-test` (bind mounts of `/dev`, `/proc`, `/sys` and
+  `/run/udev`, the page served by the box's Python), captures the display plane with `tools/wpe/fb-dump.py` and removes everything again. It
+  stops `lumon.service` for the minute of the test, because the player owns the display, and starts it again.
 
 ## The video layer as a backdrop
 
