@@ -1,4 +1,4 @@
-//! EGL and GLES2 through dlopen: only what the test needs.
+//! EGL and GLES2 through dlopen: only what the decode pass and the test client need.
 
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -64,6 +64,23 @@ pub const GL_VERSION: u32 = 0x1F02;
 pub const GL_EXTENSIONS: u32 = 0x1F03;
 pub const GL_UNPACK_ALIGNMENT: u32 = 0x0CF5;
 pub const GL_RG: u32 = 0x8227;
+pub const GL_ARRAY_BUFFER: u32 = 0x8892;
+pub const GL_STATIC_DRAW: u32 = 0x88E4;
+pub const GL_FRAMEBUFFER_BINDING: u32 = 0x8CA6;
+pub const GL_VIEWPORT: u32 = 0x0BA2;
+pub const GL_CURRENT_PROGRAM: u32 = 0x8B8D;
+pub const GL_ACTIVE_TEXTURE: u32 = 0x84E0;
+pub const GL_TEXTURE_BINDING_2D: u32 = 0x8069;
+pub const GL_ARRAY_BUFFER_BINDING: u32 = 0x8894;
+pub const GL_VERTEX_ATTRIB_ARRAY_ENABLED: u32 = 0x8622;
+pub const GL_BLEND: u32 = 0x0BE2;
+pub const GL_SCISSOR_TEST: u32 = 0x0C11;
+pub const GL_DEPTH_TEST: u32 = 0x0B71;
+pub const GL_STENCIL_TEST: u32 = 0x0B90;
+pub const GL_CULL_FACE: u32 = 0x0B44;
+pub const GL_DITHER: u32 = 0x0BD0;
+pub const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: i32 = 0x3443;
+pub const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: i32 = 0x3444;
 pub const GL_FLOAT: u32 = 0x1406;
 
 macro_rules! api {
@@ -121,6 +138,18 @@ pub struct Gl {
     pub get_error_gl: unsafe extern "C" fn() -> u32,
     pub read_pixels: unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void),
     pub get_string: unsafe extern "C" fn(u32) -> *const u8,
+    pub get_integerv: unsafe extern "C" fn(u32, *mut i32),
+    pub get_vertex_attribiv: unsafe extern "C" fn(u32, u32, *mut i32),
+    pub is_enabled: unsafe extern "C" fn(u32) -> u8,
+    pub enable: unsafe extern "C" fn(u32),
+    pub disable: unsafe extern "C" fn(u32),
+    pub bind_buffer: unsafe extern "C" fn(u32, u32),
+    pub gen_buffers: unsafe extern "C" fn(i32, *mut u32),
+    pub buffer_data: unsafe extern "C" fn(u32, isize, *const c_void, u32),
+    pub delete_buffers: unsafe extern "C" fn(i32, *const u32),
+    pub delete_framebuffers: unsafe extern "C" fn(i32, *const u32),
+    pub delete_program: unsafe extern "C" fn(u32),
+    pub disable_vertex_attrib_array: unsafe extern "C" fn(u32),
     pub bind_attrib_location: unsafe extern "C" fn(u32, u32, *const c_char),
     pub vertex_attrib_pointer: unsafe extern "C" fn(u32, i32, u32, u8, i32, *const c_void),
     pub enable_vertex_attrib_array: unsafe extern "C" fn(u32),
@@ -199,6 +228,18 @@ impl Gl {
             get_error_gl: api!(gles, "glGetError", unsafe extern "C" fn() -> u32),
             read_pixels: api!(gles, "glReadPixels", unsafe extern "C" fn(i32, i32, i32, i32, u32, u32, *mut c_void)),
             get_string: api!(gles, "glGetString", unsafe extern "C" fn(u32) -> *const u8),
+            get_integerv: api!(gles, "glGetIntegerv", unsafe extern "C" fn(u32, *mut i32)),
+            get_vertex_attribiv: api!(gles, "glGetVertexAttribiv", unsafe extern "C" fn(u32, u32, *mut i32)),
+            is_enabled: api!(gles, "glIsEnabled", unsafe extern "C" fn(u32) -> u8),
+            enable: api!(gles, "glEnable", unsafe extern "C" fn(u32)),
+            disable: api!(gles, "glDisable", unsafe extern "C" fn(u32)),
+            bind_buffer: api!(gles, "glBindBuffer", unsafe extern "C" fn(u32, u32)),
+            gen_buffers: api!(gles, "glGenBuffers", unsafe extern "C" fn(i32, *mut u32)),
+            buffer_data: api!(gles, "glBufferData", unsafe extern "C" fn(u32, isize, *const c_void, u32)),
+            delete_buffers: api!(gles, "glDeleteBuffers", unsafe extern "C" fn(i32, *const u32)),
+            delete_framebuffers: api!(gles, "glDeleteFramebuffers", unsafe extern "C" fn(i32, *const u32)),
+            delete_program: api!(gles, "glDeleteProgram", unsafe extern "C" fn(u32)),
+            disable_vertex_attrib_array: api!(gles, "glDisableVertexAttribArray", unsafe extern "C" fn(u32)),
             bind_attrib_location: api!(gles, "glBindAttribLocation", unsafe extern "C" fn(u32, u32, *const c_char)),
             vertex_attrib_pointer: api!(gles, "glVertexAttribPointer", unsafe extern "C" fn(u32, i32, u32, u8, i32, *const c_void)),
             enable_vertex_attrib_array: api!(gles, "glEnableVertexAttribArray", unsafe extern "C" fn(u32)),

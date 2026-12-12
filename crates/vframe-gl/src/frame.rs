@@ -1,4 +1,7 @@
-//! The interface of /dev/vframe_dmabuf (tools/kernel/dmabuf/vframe_dmabuf.h) and the colour constants of a frame.
+//! The interface of /dev/vframe_dmabuf (tools/kernel/dmabuf/vframe_dmabuf.h): the ioctl and the frame it returns.
+
+use std::fs::File;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 pub const VFD_FORMAT_NV21: u32 = 2;
 
@@ -26,6 +29,12 @@ pub struct GetFrame {
     pub uv_offset: u32,
     pub uv_pitch: u32,
     pub uv_size: u32,
+    pub y_endian: u32,
+    pub y_block_mode: u32,
+    pub y_bit_depth: u32,
+    pub uv_endian: u32,
+    pub uv_block_mode: u32,
+    pub uv_bit_depth: u32,
 }
 
 /// `_IOWR('F', 1, struct vfd_get_frame)` on aarch64.
@@ -33,19 +42,61 @@ pub const VFD_IOC_GET_FRAME: libc::c_ulong = (3 << 30) | ((std::mem::size_of::<G
 
 pub const DRM_FORMAT_NV12: u32 = fourcc(b"NV12");
 pub const DRM_FORMAT_NV21: u32 = fourcc(b"NV21");
-pub const DRM_FORMAT_R8: u32 = fourcc(b"R8  ");
-pub const DRM_FORMAT_GR88: u32 = fourcc(b"GR88");
+pub const DRM_FORMAT_ABGR8888: u32 = fourcc(b"AB24");
+pub const DRM_FORMAT_ARGB8888: u32 = fourcc(b"AR24");
 
 pub const fn fourcc(c: &[u8; 4]) -> u32 {
     c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16 | (c[3] as u32) << 24
 }
 
-/// { r from v, g from u, g from v, b from u } of the full-range matrix; the shader scales limited range itself.
-pub fn matrix_coefficients(matrix: u32) -> [f32; 4] {
-    match matrix {
-        0 => [1.402, 0.344136, 0.714136, 1.772],
-        2 => [1.4746, 0.164553, 0.571353, 1.8814],
-        _ => [1.5748, 0.187324, 0.468124, 1.8556],
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Sdr,
+    Pq,
+    Hlg,
+}
+
+impl Signal {
+    pub fn from_raw(v: u32) -> Signal {
+        match v {
+            1 => Signal::Pq,
+            2 => Signal::Hlg,
+            _ => Signal::Sdr,
+        }
+    }
+}
+
+/// A frame of the video layer: what the ioctl returned and the two planes as owned descriptors, which are closed when
+/// the frame is dropped.
+pub struct Frame {
+    pub info: GetFrame,
+    pub y: OwnedFd,
+    pub uv: OwnedFd,
+}
+
+impl Frame {
+    pub fn signal(&self) -> Signal {
+        Signal::from_raw(self.info.signal)
+    }
+}
+
+pub struct Device(File);
+
+impl Device {
+    pub fn open() -> Result<Device, String> {
+        File::options().read(true).write(true).open("/dev/vframe_dmabuf").map(Device).map_err(|e| format!("/dev/vframe_dmabuf: {e}"))
+    }
+
+    /// Waits up to `timeout_ms` for a frame other than `last_pts` (0: the current frame). The error is the errno:
+    /// ENODATA nothing on the layer, ETIMEDOUT no new frame, EOPNOTSUPP no readable planes, EAGAIN try again.
+    pub fn get(&self, last_pts: u64, timeout_ms: u32) -> Result<Frame, i32> {
+        let mut f = GetFrame { size: std::mem::size_of::<GetFrame>() as u32, timeout_ms, last_pts, ..Default::default() };
+        let r = unsafe { libc::ioctl(self.0.as_raw_fd(), VFD_IOC_GET_FRAME, &mut f) };
+        if r < 0 {
+            return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+        }
+        // SAFETY: the kernel installed both descriptors for this process; nothing else owns them.
+        Ok(Frame { info: f, y: unsafe { OwnedFd::from_raw_fd(f.y_fd) }, uv: unsafe { OwnedFd::from_raw_fd(f.uv_fd) } })
     }
 }
 
@@ -54,26 +105,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_request_is_88_bytes_and_the_ioctl_number_matches_the_kernel_header() {
-        assert_eq!(std::mem::size_of::<GetFrame>(), 88);
-        assert_eq!(VFD_IOC_GET_FRAME, 0xC058_4601);
+    fn the_request_is_112_bytes_and_the_ioctl_number_matches_the_kernel_header() {
+        assert_eq!(std::mem::size_of::<GetFrame>(), 112);
+        assert_eq!(VFD_IOC_GET_FRAME, 0xC070_4601);
     }
 
     #[test]
     fn fourcc_codes_are_those_of_drm_fourcc_h() {
         assert_eq!(DRM_FORMAT_NV12, 0x3231_564E);
         assert_eq!(DRM_FORMAT_NV21, 0x3132_564E);
-        assert_eq!(DRM_FORMAT_R8, 0x2020_3852);
-        assert_eq!(DRM_FORMAT_GR88, 0x3838_5247);
+        assert_eq!(DRM_FORMAT_ABGR8888, 0x3432_4241);
+        assert_eq!(DRM_FORMAT_ARGB8888, 0x3432_5241);
     }
 
     #[test]
-    fn bt709_coefficients_give_red_for_the_red_primary() {
-        let k = matrix_coefficients(1);
-        // full range: Y 54, Cb 99, Cr 255 is (255, 0, 0) in BT.709
-        let (y, u, v) = (54.0f32, 99.0 - 128.0, 255.0 - 128.0);
-        assert!((y + k[0] * v - 255.0).abs() < 2.0);
-        assert!((y - k[1] * u - k[2] * v).abs() < 2.0);
-        assert!((y + k[3] * u).abs() < 2.0);
+    fn the_signal_follows_the_values_of_the_header() {
+        assert_eq!([0, 1, 2, 9].map(Signal::from_raw), [Signal::Sdr, Signal::Pq, Signal::Hlg, Signal::Sdr]);
     }
 }
