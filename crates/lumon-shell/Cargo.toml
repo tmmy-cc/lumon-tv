@@ -8,3 +8,4 @@ description = "Shows the Lumen UI full screen with WPE WebKit's WPE Platform API
 [dependencies]
 libloading = "0.8"
 libc = "0.2"
+serde_json = "1"

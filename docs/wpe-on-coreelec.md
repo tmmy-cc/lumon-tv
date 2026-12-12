@@ -17,12 +17,19 @@ is built without the WPE Platform API, which is why lumon-shell has a root files
 ## lumon-shell
 
 ```
-lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--card /dev/dri/card0]
+lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--glass | --glass-test] [--card /dev/dri/card0]
 ```
 
 - `--mode` sets the display mode before WebKit opens the display (the DRM platform of WPE keeps the mode it finds);
   `--alpha` makes the page background transparent, so that the video plane below shows through the player screen.
   The page buffers are `AR24` (ARGB8888) on plane `osd0`, whose pixel blend mode is Pre-multiplied.
+- `--glass` offers the page liquid glass over the video; `--glass-test` offers it with a procedural picture where the video
+  would be. The page registers its panels through the script message handler `glass` (protocol v1 in
+  `crates/lumon-shell/src/glass.rs`: `{"v":1,"page":{"w","h"},"source":"video"|"none","panels":[{"x","y","w","h","r"}],"look":{...}}`,
+  answered by `window.lumonGlass = {active, reason}` and the event `lumonglass`). While a panel is visible the shell draws the
+  glass of the shared shaders (`ui/src/shaders`) and each page buffer into its own GBM buffers on the GPU and sends those
+  through the view's own `render_buffer`; without panels the page buffers go to the plane as before. A failing frame shows the
+  page buffer as it is and the pass is tried again after 1, 2 s and given up after three failures in a row.
 - No input: the page reads the keys of the remote and the controller from the server (`/api/input`).
 - A refused frame (WebKit logs `Failed to render frame` and stops presenting) makes the view again; six within a minute
   end the shell with status 3, and the supervisor starts it again. A web process that ends is loaded again.

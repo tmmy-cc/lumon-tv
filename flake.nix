@@ -13,10 +13,10 @@
 
       perSystem = { pkgs, system, ... }:
         let
-          # What the Rust build needs: the workspace and the fixture of the demuxer tests.
+          # What the Rust build needs: the workspace, the fixture of the demuxer tests and the GLSL of the glass, which lumon-shell includes.
           rustSource = lib.fileset.toSource {
             root = ./.;
-            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./third_party ];
+            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./third_party ./ui/src/shaders ];
           };
 
           # The box is an aarch64 Linux machine; every other host cross-compiles for it.
