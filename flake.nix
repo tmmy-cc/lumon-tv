@@ -86,7 +86,8 @@
                 inherit mali-g310 rustSource;
                 wpewebkit = wpewebkit-glass;
               };
-              closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix ]; };
+              # coreutils for /usr/bin/env, which the supervisor of the box runs in its root file system
+              closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix pkgsNix.coreutils ]; };
             in
             {
               inherit mali-g310 wpewebkit-glass lumon-shell-nix;
@@ -99,6 +100,7 @@
                   -cf - $(sed 's|^/||' ${closure}/store-paths) | gzip -9n > $out/lumon-wpe.tar.gz
                 cp ${closure}/store-paths $out/store-paths
                 echo ${lumon-shell-nix} > $out/shell
+                echo ${pkgsNix.coreutils} > $out/coreutils
               '';
             }
           );
