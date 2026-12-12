@@ -1,7 +1,8 @@
 # Plan
 
 Open work toward replacing Kodi on the box. Status of the existing parts is in
-[README.md](README.md).
+[README.md](README.md). Rules, box procedure and the current state of the glass and WebKit work
+are in [docs/handover.md](docs/handover.md).
 
 ## 1. UI over the video layer
 
