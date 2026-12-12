@@ -68,3 +68,7 @@ test("the bevel is 15 % of the object's shorter side and the shift follows it", 
   assert.ok(Math.abs((230 - 2 * menu.bezel) / 230 - 0.7) < 1e-9);
   assert.ok(lookFor(40, 40, 48).radius <= 20);
 });
+
+test("the HDR tone mapping converts BT.2020 to BT.709 before the display curve", () => {
+  assert.match(frag, /bt2020_to_709 \* nits/);
+});
