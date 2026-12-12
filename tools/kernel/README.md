@@ -19,7 +19,7 @@ frame has such an uncompressed quarter-size copy; the display keeps the 10-bit A
 ```c
 #include "tools/kernel/dmabuf/vframe_dmabuf.h"
 struct vfd_get_frame a = { .size = sizeof a, .timeout_ms = 100, .last_pts = last };
-ioctl(fd, VFD_IOC_GET_FRAME, &a);   /* _IOWR('F', 1, struct vfd_get_frame), 88 bytes */
+ioctl(fd, VFD_IOC_GET_FRAME, &a);   /* _IOWR('F', 1, struct vfd_get_frame), 112 bytes */
 ```
 
 | Field | Meaning |
@@ -32,6 +32,7 @@ ioctl(fd, VFD_IOC_GET_FRAME, &a);   /* _IOWR('F', 1, struct vfd_get_frame), 88 b
 | out `range`, `matrix`, `signal` | `VFD_RANGE_*` limited or full; `VFD_MATRIX_*` BT.601, BT.709, BT.2020; `VFD_SIGNAL_*` SDR, PQ, HLG |
 | out `y_fd`, `y_offset`, `y_pitch`, `y_size` | luma dma-buf; line n starts at `y_offset + n * y_pitch`; bytes the dma-buf covers |
 | out `uv_fd`, `uv_offset`, `uv_pitch`, `uv_size` | the same for the chroma plane, `height / 2` lines of `width` bytes |
+| out `y_endian`, `y_block_mode`, `y_bit_depth`, `uv_*` | the canvas fields the decoder wrote the plane with. `endian` 7 (HEVC double write) means the 8 bytes of every group are reversed in memory: byte p of a line is at `p ^ (endian & 7)`; a consumer un-swaps like the display does. `block_mode` and `bit_depth` are 0 for every exported plane |
 
 - **Waiting for the next frame.** A thread that blocks in the ioctl with `last_pts` set and a timeout of 100 ms wakes up
   within about 2 ms of a new frame. The device has no `poll`.
@@ -41,12 +42,20 @@ ioctl(fd, VFD_IOC_GET_FRAME, &a);   /* _IOWR('F', 1, struct vfd_get_frame), 88 b
   its pages were taken: ask again. `EBUSY` when 16 dma-bufs are already held.
 - **File descriptors.** Both are close-on-exec and belong to the caller, who closes them after `eglCreateImage` (the
   image keeps its own reference) or after the frame is drawn. The two descriptors of a frame are independent dma-bufs.
-- **Importing.** Two EGL images with `EGL_LINUX_DMA_BUF_EXT`: the luma plane as `DRM_FORMAT_R8` at `width` x `height`
-  and the chroma plane as `DRM_FORMAT_GR88` at `width / 2` x `height / 2`, each with its fd, offset and pitch; bound
-  with `glEGLImageTargetTexture2DOES` to two `sampler2D`. In the shader `.r` of the luma texture is Y, `.rg` of the
-  chroma texture is (U, V) for NV12 and (V, U) for NV21; limited range is `(Y - 16/255) * 255/219` and
-  `(C - 128/255) * 255/224`. One `DRM_FORMAT_NV12` image with `samplerExternalOES` is the other way, if the driver
-  accepts it (`vframe-gl-test` tries both).
+- **Importing.** The R8 and GR88 plane images are rejected by the Mali driver (`EGL_BAD_PARAMETER`). Each plane is
+  imported as `DRM_FORMAT_ABGR8888` (4 bytes per texel, `ceil(width/4)` texels by `height` rows for luma, `height/2`
+  for chroma, pitch as reported); the import accepts only the first variant of ABGR, ABGR with an explicit linear
+  modifier, ARGB, ARGB with modifier that the driver takes. `crates/vframe-gl` does this and the decode pass below.
+  The one-image `DRM_FORMAT_NV12` import with `samplerExternalOES` works but does not un-swap, which shows 8-pixel banding.
+- **Decode pass (`crates/vframe-gl`).** A fragment shader over a `width` x `height` RGBA8 framebuffer texture: for pixel
+  x it takes byte `x ^ endian` of its group of 8 from the RGBA texel (component select), the same for the chroma
+  pair, expands the range, applies the matrix as in `ui/src/shaders/glass.frag` `video_rgb()` and writes R'G'B'. PQ is
+  not tone mapped; `Decoded::signal` tells the glass pass. API, with the EGL context current:
+  `Gl::load()`, `Decoder::new(&gl)`, `Device::open()`, `device.get(last_pts, timeout_ms)` returning a `Frame` that owns
+  the descriptors, `decoder.decode(&gl, display, &frame)` returning `Decoded { texture, width, height, pts,
+  video_width, video_height, signal }`; the texture belongs to the decoder, is `GL_TEXTURE_2D` with LINEAR
+  filtering, row 0 is the top line. `decode` ends with `glFinish`, so the frame can be dropped (descriptors closed)
+  right after. GL state it touches is saved and restored.
 - **Lifetime.** Each dma-buf holds a reference on every page of its plane. The decoder may free or reuse the buffer
   while the GPU still maps it; the pages then stay allocated (they are not given to anyone else) and the GPU reads
   whatever the decoder or its successor wrote there, at worst a torn picture. Only pages that no one else uses are
@@ -62,9 +71,9 @@ ioctl(fd, VFD_IOC_GET_FRAME, &a);   /* _IOWR('F', 1, struct vfd_get_frame), 88 b
 
 `crates/vframe-gl-test` (`vframe-gl-test`) is the test client: `probe` prints the EGL and GL strings and the extensions
 that matter, `fake` renders synthetic planes through the shader, `udmabuf` does the same through real dma-bufs made
-with `/dev/udmabuf`, `grab` imports the frame of the video layer and writes it as a PPM (the only place where pixels are
+with `/dev/udmabuf`, `grab` runs the decode pass on the frame of the video layer (or `--mode external` for the driver's own NV12 conversion) and writes it as a PPM (`--endian N`, `--swap-uv` override the reported values) (the only place where pixels are
 read back), and `soak` imports and renders every new frame and reports the time per import, the frame rate, the CPU
-time and the memory. `--mode planes|external` chooses the import, `--platform default|surfaceless|gbm:/dev/dri/renderD128`
+time and the memory. `--platform default|surfaceless|gbm:/dev/dri/renderD128`
 the EGL platform.
 
 ### Load, use, unload
