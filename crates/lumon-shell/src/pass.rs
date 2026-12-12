@@ -252,6 +252,12 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
                 eprintln!("lumon-shell: debug: composing a page frame with {} panels (backdrop {:?}) at {t:.3}", panels.len(), backdrop_of(&message));
             }
         }
+        if debug() {
+            if let Some(f) = panels.first() {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                eprintln!("lumon-shell: debug: frame t={t:.3} n={} y={} h={} a={:.2}", panels.len(), f.rect.y, f.rect.h, f.alpha);
+            }
+        }
         let frame = compositor.frame(buffer, &panels, backdrop_of(&message));
         let parts = compositor.parts;
         STATS.with(|s| s.borrow_mut().parts(None, parts.layer, Some(parts.blit)));
