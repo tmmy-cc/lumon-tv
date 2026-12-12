@@ -315,20 +315,18 @@ class Layer {
   /** What the canvas shows now; `RESET` after a change of the canvas or the renderer, which differs from the signature of an empty layer so that
    * an empty layer is drawn (cleared) too. */
   private signature = RESET;
+  private failed = false;
   private images = new Map<string, HTMLImageElement | null>();
   private frame: VideoFrame | null = null;
   private unsubscribe: (() => void) | null = null;
 
   attach(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
-    try {
-      this.renderer = new GlassRenderer(canvas);
-      canvas.dataset.drawn = "";
-    } catch (error) {
-      this.renderer = null;
-      canvas.dataset.drawn = "0";
-      console.warn(String(error));
-    }
+    // the renderer (a WebGL context and the glass shader, whose compilation takes the better part of a second on the box) is made when the
+    // page has something to draw itself; while the shell draws the glass it is never needed
+    this.renderer = null;
+    this.failed = false;
+    canvas.dataset.drawn = "";
     this.signature = RESET;
     this.invalidate();
   }
@@ -416,8 +414,8 @@ class Layer {
 
   /** Measures the panels and draws the layer when something changed; true when it did. */
   draw(): boolean {
-    const { renderer, canvas } = this;
-    if (!renderer || !canvas) return false;
+    const { canvas } = this;
+    if (!canvas) return false;
     const order = [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     const items: { panel: Panel; rect: Rect; alpha: number; radius: number; backdrop: Backdrop }[] = [];
     const native = nativeActive();
@@ -442,10 +440,16 @@ class Layer {
     if (signature === this.signature) return false;
     this.signature = signature;
     try {
-      renderer.begin();
-      for (const { rect, alpha, radius, backdrop } of items) renderer.draw(rect, radius, backdrop, alpha);
+      if (!this.renderer && items.length > 0 && !this.failed) this.renderer = new GlassRenderer(canvas);
+      const renderer = this.renderer;
+      if (renderer) {
+        renderer.begin();
+        for (const { rect, alpha, radius, backdrop } of items) renderer.draw(rect, radius, backdrop, alpha);
+      }
       canvas.dataset.drawn = String(items.length);
     } catch (error) {
+      this.renderer = null;
+      this.failed = true;
       canvas.dataset.drawn = "0";
       console.warn(String(error));
     }
