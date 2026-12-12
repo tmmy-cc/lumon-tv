@@ -151,7 +151,8 @@ pub struct PanelPx {
     pub radius: f32,
 }
 
-/// A rectangle in GL window coordinates (origin at the bottom left).
+/// A rectangle in the rows of the shell's buffers. Row 0 is the top of the screen, which is the first row of the dma-buf, and
+/// the glass vertex stage (`FLIP_Y`) draws accordingly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlRect {
     pub x: i32,
@@ -162,8 +163,8 @@ pub struct GlRect {
 
 impl PanelPx {
     /// The viewport that maps the shader's quad (-1..1) onto the panel; it may reach beyond the display.
-    pub fn viewport(&self, screen_h: i32) -> GlRect {
-        GlRect { x: self.x, y: screen_h - self.y - self.h, w: self.w, h: self.h }
+    pub fn viewport(&self) -> GlRect {
+        GlRect { x: self.x, y: self.y, w: self.w, h: self.h }
     }
 
     /// The part of the panel that lies on the display, with `margin` px around it for the soft edge; None when nothing of the
@@ -173,33 +174,55 @@ impl PanelPx {
         let y0 = (self.y - margin).max(0);
         let x1 = (self.x + self.w + margin).min(screen.0);
         let y1 = (self.y + self.h + margin).min(screen.1);
-        (x1 > x0 && y1 > y0).then_some(GlRect { x: x0, y: screen.1 - y1, w: x1 - x0, h: y1 - y0 })
+        (x1 > x0 && y1 > y0).then_some(GlRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
     }
 }
 
+/// The share of a panel's shorter side between its edge and the inner border (`BEZEL_SHARE` in `liquid-glass.ts`).
+pub const BEZEL_SHARE: f32 = 0.15;
+
+impl Look {
+    /// The look for a panel of `w` x `h` px of the page (`lookFor` in `liquid-glass.ts`): the bevel is 15 % of the shorter side,
+    /// and the shift and the frost at the edge grow with it. `self` is the reference look for a bevel of `self.bezel`.
+    pub fn for_panel(&self, w: f32, h: f32) -> Look {
+        let bezel = BEZEL_SHARE * w.min(h);
+        let ratio = bezel / self.bezel;
+        Look { bezel, strength: self.strength * ratio, frost_edge: self.frost.max(self.frost_edge * ratio), ..*self }
+    }
+
+    /// Every length of the look scaled by `s` (page px to display px).
+    pub fn scaled(&self, s: f32) -> Look {
+        Look { bezel: self.bezel * s, strength: self.strength * s, frost: self.frost * s, frost_edge: self.frost_edge * s, ..*self }
+    }
+}
+
+/// A panel as the glass pass draws it: its rectangle on the display and its look, both in px of the display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawPanel {
+    pub rect: PanelPx,
+    pub look: Look,
+}
+
 /// The panels of a message in px of the display, whose size is `screen`. Panels that do not touch the display are left out.
-pub fn to_display(message: &Message, screen: (i32, i32)) -> Vec<PanelPx> {
+pub fn to_display(message: &Message, screen: (i32, i32)) -> Vec<DrawPanel> {
     let sx = screen.0 as f32 / message.page.0;
     let sy = screen.1 as f32 / message.page.1;
     let s = sx.min(sy);
     message
         .panels
         .iter()
-        .map(|p| PanelPx {
-            x: (p.x * sx).round() as i32,
-            y: (p.y * sy).round() as i32,
-            w: ((p.w * sx).round() as i32).max(1),
-            h: ((p.h * sy).round() as i32).max(1),
-            radius: p.r * s,
+        .map(|p| DrawPanel {
+            rect: PanelPx {
+                x: (p.x * sx).round() as i32,
+                y: (p.y * sy).round() as i32,
+                w: ((p.w * sx).round() as i32).max(1),
+                h: ((p.h * sy).round() as i32).max(1),
+                radius: p.r * s,
+            },
+            look: message.look.for_panel(p.w, p.h).scaled(s),
         })
-        .filter(|p| p.scissor(screen, 0).is_some())
+        .filter(|p| p.rect.scissor(screen, 0).is_some())
         .collect()
-}
-
-/// The look scaled to the display (every length of it is in px).
-pub fn look_to_display(look: &Look, message_page: (f32, f32), screen: (i32, i32)) -> Look {
-    let s = (screen.0 as f32 / message_page.0).min(screen.1 as f32 / message_page.1);
-    Look { bezel: look.bezel * s, strength: look.strength * s, frost: look.frost * s, frost_edge: look.frost_edge * s, ..*look }
 }
 
 /// Where a picture lands on the display when it is fitted inside it: scale and offset (`containFit` in `liquid-glass.ts`).
@@ -224,6 +247,10 @@ pub fn status_script(active: bool, reason: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
 
     const GOOD: &str = r#"{"v":1,"page":{"w":1920,"h":1080},"source":"video","panels":[{"x":120,"y":80,"w":600,"h":300,"r":28}]}"#;
 
@@ -278,21 +305,34 @@ mod tests {
     fn panels_are_scaled_to_the_display_and_off_screen_ones_are_dropped() {
         let m = parse(r#"{"v":1,"page":{"w":1280,"h":720},"panels":[{"x":100,"y":50,"w":400,"h":200,"r":20},{"x":1300,"y":0,"w":50,"h":50}]}"#).unwrap();
         let panels = to_display(&m, (1920, 1080));
-        assert_eq!(panels, vec![PanelPx { x: 150, y: 75, w: 600, h: 300, radius: 30.0 }]);
-        let look = look_to_display(&Look::default(), m.page, (1920, 1080));
-        assert_eq!((look.bezel, look.strength, look.dispersion), (180.0, 255.0, 0.12));
+        assert_eq!(panels.len(), 1);
+        assert_eq!(panels[0].rect, PanelPx { x: 150, y: 75, w: 600, h: 300, radius: 30.0 });
+        // bevel 15 % of 200 = 30 page px = 45 display px
+        assert!(near(panels[0].look.bezel, 45.0));
     }
 
     #[test]
-    fn the_viewport_is_flipped_to_gl_and_the_scissor_is_clipped_to_the_display() {
+    fn the_look_follows_the_size_of_the_panel_like_look_for_in_the_page() {
+        let base = Look::default();
+        let l = base.for_panel(400.0, 400.0);
+        assert!(near(l.bezel, 60.0) && near(l.strength, 85.0) && near(l.frost_edge, 6.0) && l.frost == 2.0 && l.dispersion == 0.12);
+        // a small panel: the frost at the edge never falls below the frost inside
+        let small = base.for_panel(40.0, 200.0);
+        assert!(near(small.bezel, 6.0) && near(small.frost_edge, 2.0));
+        let big = base.for_panel(800.0, 800.0).scaled(1.5);
+        assert!(near(big.bezel, 180.0) && near(big.strength, 255.0) && near(big.frost_edge, 18.0));
+    }
+
+    #[test]
+    fn the_viewport_and_scissor_count_rows_from_the_top_and_are_clipped_to_the_display() {
         let p = PanelPx { x: 100, y: 80, w: 600, h: 300, radius: 28.0 };
-        assert_eq!(p.viewport(1080), GlRect { x: 100, y: 700, w: 600, h: 300 });
-        assert_eq!(p.scissor((1920, 1080), 2), Some(GlRect { x: 98, y: 698, w: 604, h: 304 }));
+        assert_eq!(p.viewport(), GlRect { x: 100, y: 80, w: 600, h: 300 });
+        assert_eq!(p.scissor((1920, 1080), 2), Some(GlRect { x: 98, y: 78, w: 604, h: 304 }));
         let edge = PanelPx { x: -50, y: 1000, w: 200, h: 200, radius: 10.0 };
-        assert_eq!(edge.scissor((1920, 1080), 2), Some(GlRect { x: 0, y: 0, w: 152, h: 82 }));
+        assert_eq!(edge.scissor((1920, 1080), 2), Some(GlRect { x: 0, y: 998, w: 152, h: 82 }));
         let outside = PanelPx { x: 1920, y: 0, w: 10, h: 10, radius: 0.0 };
         assert_eq!(outside.scissor((1920, 1080), 0), None);
-        assert_eq!(outside.scissor((1920, 1080), 2), Some(GlRect { x: 1918, y: 1068, w: 2, h: 12 }));
+        assert_eq!(outside.scissor((1920, 1080), 2), Some(GlRect { x: 1918, y: 0, w: 2, h: 12 }));
     }
 
     #[test]
