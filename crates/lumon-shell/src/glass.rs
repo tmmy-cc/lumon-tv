@@ -33,7 +33,9 @@
 //! is false the page draws its panels itself; while it is true the shell draws the glass under the page and the page
 //! draws its panels transparent. The handler exists only when the shell offers the glass.
 
+use crate::anim::{Anim, Ease, Timing};
 use serde_json::Value;
+use std::time::Instant;
 
 /// The most panels one message may carry.
 pub const MAX_PANELS: usize = 16;
@@ -90,10 +92,14 @@ pub struct Panel {
     pub r: f32,
     /// Opacity, 0..1.
     pub a: f32,
+    /// How the panel gets to its place and its opacity, when the page has a transition running.
+    pub anim: Option<Anim>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
+    /// When the message arrived: the clock of the animations of its panels.
+    pub received: Instant,
     pub page: (f32, f32),
     pub source: Source,
     pub scrim: Scrim,
@@ -134,6 +140,35 @@ fn look(value: Option<&Value>) -> Result<Look, String> {
     Ok(look)
 }
 
+fn timing(v: &Value, what: &str) -> Result<Timing, String> {
+    if !v.is_object() {
+        return Err(format!("{what} is not an object"));
+    }
+    let ms = number(v.get("ms").ok_or_else(|| format!("{what} has no ms"))?, &format!("{what}.ms"))?;
+    if !(1.0..=10_000.0).contains(&ms) {
+        return Err(format!("{what}.ms is out of range"));
+    }
+    let delay = optional(v, "delay", 0.0, &format!("{what}.delay"))?.clamp(0.0, 10_000.0);
+    let t = optional(v, "t", 0.0, &format!("{what}.t"))?.clamp(0.0, 20_000.0);
+    let ease = match v.get("ease").and_then(Value::as_str) {
+        None => Ease::parse("ease")?,
+        Some(text) => Ease::parse(text).map_err(|e| format!("{what}: {e}"))?,
+    };
+    Ok(Timing { ms, delay, ease, t })
+}
+
+fn anim(v: &Value, what: &str) -> Result<Anim, String> {
+    if !v.is_object() {
+        return Err(format!("{what} is not an object"));
+    }
+    let dx = optional(v, "dx", 0.0, &format!("{what}.dx"))?.clamp(-2000.0, 2000.0);
+    let dy = optional(v, "dy", 0.0, &format!("{what}.dy"))?.clamp(-2000.0, 2000.0);
+    let a0 = optional(v, "a0", 0.0, &format!("{what}.a0"))?.clamp(0.0, 1.0);
+    let pos = v.get("pos").filter(|t| !t.is_null()).map(|t| timing(t, &format!("{what}.pos"))).transpose()?;
+    let alpha = v.get("alpha").filter(|t| !t.is_null()).map(|t| timing(t, &format!("{what}.alpha"))).transpose()?;
+    Ok(Anim { dx, dy, a0, pos, alpha })
+}
+
 /// Reads a message of the page. The whole message is refused when a field is wrong, so that the shell keeps the panels of
 /// the message before.
 pub fn parse(text: &str) -> Result<Message, String> {
@@ -170,7 +205,11 @@ pub fn parse(text: &str) -> Result<Message, String> {
         }
         let r = optional(p, "r", 0.0, &format!("panel {i}.r"))?.clamp(0.0, 0.5 * w.min(h));
         let a = optional(p, "a", 1.0, &format!("panel {i}.a"))?.clamp(0.0, 1.0);
-        panels.push(Panel { x, y, w, h, r, a });
+        let anim = match p.get("anim").filter(|v| !v.is_null()) {
+            None => None,
+            Some(v) => Some(anim(v, &format!("panel {i}.anim"))?),
+        };
+        panels.push(Panel { x, y, w, h, r, a, anim });
     }
     let scrim = match root.get("scrim").filter(|v| !v.is_null()) {
         None => Scrim::default(),
@@ -187,7 +226,7 @@ pub fn parse(text: &str) -> Result<Message, String> {
         }
         Some(_) => return Err("scrim is not an object".into()),
     };
-    Ok(Message { page, source, scrim, panels, look: look(root.get("look"))? })
+    Ok(Message { received: Instant::now(), page, source, scrim, panels, look: look(root.get("look"))? })
 }
 
 /// What the page sent.
@@ -277,31 +316,56 @@ impl Look {
 pub struct DrawPanel {
     pub rect: PanelPx,
     pub look: Look,
-    /// Opacity, 0..1 (a panel that is not opaque is drawn at full strength into the layer and blended in when the frame is made).
+    /// Opacity, 0..1 now (a panel that is not opaque is drawn at full strength into the layer and blended in when the frame is made).
     pub alpha: f32,
+    /// How far the panel is from its place now, in px of the display: the glass layer is drawn at the place and moved by this when the frame
+    /// is made.
+    pub shift: (f32, f32),
+    /// The opacity the glass layer is drawn for (the gradients of the controls over the video follow it): the larger one of the start and the
+    /// end of a fade.
+    pub osd: f32,
 }
 
-/// The panels of a message in px of the display, whose size is `screen`. Panels that do not touch the display are left out.
-pub fn to_display(message: &Message, screen: (i32, i32)) -> Vec<DrawPanel> {
+/// The panels of a message in px of the display, whose size is `screen`, `now` being the time of the frame (the clock of the animations
+/// started when the message arrived). Panels that do not touch the display or are not visible are left out.
+pub fn to_display(message: &Message, screen: (i32, i32), now: Instant) -> Vec<DrawPanel> {
     let sx = screen.0 as f32 / message.page.0;
     let sy = screen.1 as f32 / message.page.1;
     let s = sx.min(sy);
+    let elapsed = now.saturating_duration_since(message.received).as_secs_f32() * 1000.0;
     message
         .panels
         .iter()
-        .map(|p| DrawPanel {
-            rect: PanelPx {
-                x: (p.x * sx).round() as i32,
-                y: (p.y * sy).round() as i32,
-                w: ((p.w * sx).round() as i32).max(1),
-                h: ((p.h * sy).round() as i32).max(1),
-                radius: p.r * s,
-            },
-            look: message.look.for_panel(p.w, p.h).scaled(s),
-            alpha: p.a,
+        .filter_map(|p| {
+            let ((ox, oy), alpha) = p.anim.map_or(((0.0, 0.0), p.a), |a| a.at(elapsed, p.a));
+            // a panel on its way is kept from the first frame to the last, so that the glass layer keeps the same panels all along
+            let running = p.anim.is_some_and(|a| !a.finished(elapsed));
+            if alpha <= 0.004 && !running {
+                return None;
+            }
+            let osd = p.anim.filter(|a| a.alpha.is_some()).map_or(p.a, |a| p.a.max(a.a0));
+            Some(DrawPanel {
+                rect: PanelPx {
+                    x: (p.x * sx).round() as i32,
+                    y: (p.y * sy).round() as i32,
+                    w: ((p.w * sx).round() as i32).max(1),
+                    h: ((p.h * sy).round() as i32).max(1),
+                    radius: p.r * s,
+                },
+                look: message.look.for_panel(p.w, p.h).scaled(s),
+                alpha,
+                shift: (ox * sx, oy * sy),
+                osd,
+            })
         })
-        .filter(|p| p.alpha > 0.004 && p.rect.scissor(screen, 0).is_some())
+        .filter(|p| p.rect.scissor(screen, 0).is_some())
         .collect()
+}
+
+/// Whether a panel of the message still has an animation to run `now`.
+pub fn animating(message: &Message, now: Instant) -> bool {
+    let elapsed = now.saturating_duration_since(message.received).as_secs_f32() * 1000.0;
+    message.panels.iter().any(|p| p.anim.is_some_and(|a| !a.finished(elapsed)))
 }
 
 /// Where a picture lands on the display when it is fitted inside it: scale and offset (`containFit` in `liquid-glass.ts`).
@@ -338,15 +402,69 @@ mod tests {
         let m = parse(GOOD).unwrap();
         assert_eq!(m.page, (1920.0, 1080.0));
         assert_eq!(m.source, Source::Video);
-        assert_eq!(m.panels, vec![Panel { x: 120.0, y: 80.0, w: 600.0, h: 300.0, r: 28.0, a: 1.0 }]);
+        assert_eq!(m.panels, vec![Panel { x: 120.0, y: 80.0, w: 600.0, h: 300.0, r: 28.0, a: 1.0, anim: None }]);
         assert_eq!(m.look, Look::default());
+    }
+
+    const ANIM: &str = r#"{"v":1,"page":{"w":1920,"h":1080},"source":"video","panels":[{"x":110,"y":768,"w":72,"h":72,"r":36,"a":1,"anim":{"dx":0,"dy":40,"a0":0,"pos":{"ms":380,"ease":"cubic-bezier(0.2, 0.8, 0.2, 1)","t":4},"alpha":{"ms":260,"ease":"ease"}}}]}"#;
+
+    #[test]
+    fn a_panel_may_describe_its_transition_once() {
+        let m = parse(ANIM).unwrap();
+        let a = m.panels[0].anim.unwrap();
+        assert_eq!((a.dx, a.dy, a.a0), (0.0, 40.0, 0.0));
+        let (pos, alpha) = (a.pos.unwrap(), a.alpha.unwrap());
+        assert_eq!((pos.ms, pos.delay, pos.t), (380.0, 0.0, 4.0));
+        assert_eq!((alpha.ms, alpha.t), (260.0, 0.0), "the easing defaults to ease and the clock to 0");
+        assert!(parse(GOOD).unwrap().panels[0].anim.is_none());
+    }
+
+    #[test]
+    fn a_wrong_transition_refuses_the_message() {
+        for (patch, part) in [
+            (r#""anim":{"pos":{"ms":0}}"#, "ms is out of range"),
+            (r#""anim":{"pos":{"ease":"ease"}}"#, "has no ms"),
+            (r#""anim":{"pos":{"ms":100,"ease":"bounce"}}"#, "unknown easing"),
+            (r#""anim":{"alpha":3}"#, "not an object"),
+            (r#""anim":4"#, "not an object"),
+        ] {
+            let text = format!(r#"{{"v":1,"page":{{"w":1920,"h":1080}},"panels":[{{"x":0,"y":0,"w":50,"h":50,{patch}}}]}}"#);
+            assert!(parse(&text).unwrap_err().contains(part), "{patch}");
+        }
+    }
+
+    #[test]
+    fn the_glass_of_a_fading_panel_follows_the_clock_of_its_message_and_stays_where_the_layer_is_drawn() {
+        let m = parse(ANIM).unwrap();
+        let at = |ms: u64| to_display(&m, (1920, 1080), m.received + std::time::Duration::from_millis(ms));
+        let start = at(0);
+        assert_eq!(start.len(), 1);
+        assert!(start[0].alpha < 0.05, "{}", start[0].alpha);
+        assert!((start[0].shift.1 - 40.0 * 0.9).abs() < 5.0, "the offset at the start is about 40 px: {:?}", start[0].shift);
+        let (mid, end) = (at(120), at(500));
+        assert!(mid[0].alpha > start[0].alpha && mid[0].shift.1 < start[0].shift.1);
+        assert_eq!((end[0].alpha, end[0].shift), (1.0, (0.0, 0.0)));
+        // the rectangle of the layer is the place of the panel throughout, so the layer is not drawn again for the animation
+        assert!(start[0].rect == mid[0].rect && mid[0].rect == end[0].rect);
+        assert_eq!(start[0].osd, 1.0);
+        assert!(animating(&m, m.received + std::time::Duration::from_millis(200)) && !animating(&m, m.received + std::time::Duration::from_millis(400)));
+    }
+
+    #[test]
+    fn a_panel_that_fades_out_is_still_there_while_it_fades() {
+        let text = ANIM.replace(r#""a":1,"anim":{"dx":0,"dy":40,"a0":0"#, r#""a":0,"anim":{"dx":0,"dy":-40,"a0":1"#);
+        let m = parse(&text).unwrap();
+        let first = to_display(&m, (1920, 1080), m.received);
+        assert_eq!(first.len(), 1, "a panel on its way out is drawn");
+        assert!(first[0].alpha > 0.9 && first[0].osd == 1.0);
+        assert!(to_display(&m, (1920, 1080), m.received + std::time::Duration::from_millis(600)).is_empty());
     }
 
     #[test]
     fn a_panel_has_an_opacity_and_one_that_is_gone_is_not_drawn() {
         let m = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":100,"h":100,"a":0.5},{"x":200,"y":0,"w":100,"h":100,"a":0},{"x":400,"y":0,"w":100,"h":100,"a":7}]}"#).unwrap();
         assert_eq!(m.panels.iter().map(|p| p.a).collect::<Vec<_>>(), vec![0.5, 0.0, 1.0]);
-        let drawn = to_display(&m, (1920, 1080));
+        let drawn = to_display(&m, (1920, 1080), m.received);
         assert_eq!(drawn.iter().map(|p| p.alpha).collect::<Vec<_>>(), vec![0.5, 1.0]);
         assert!(parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":9,"h":9,"a":"x"}]}"#).is_err());
     }
@@ -416,7 +534,7 @@ mod tests {
     #[test]
     fn panels_are_scaled_to_the_display_and_off_screen_ones_are_dropped() {
         let m = parse(r#"{"v":1,"page":{"w":1280,"h":720},"panels":[{"x":100,"y":50,"w":400,"h":200,"r":20},{"x":1300,"y":0,"w":50,"h":50}]}"#).unwrap();
-        let panels = to_display(&m, (1920, 1080));
+        let panels = to_display(&m, (1920, 1080), m.received);
         assert_eq!(panels.len(), 1);
         assert_eq!(panels[0].rect, PanelPx { x: 150, y: 75, w: 600, h: 300, radius: 30.0 });
         // bevel 25 % of 200 = 50 page px = 75 display px

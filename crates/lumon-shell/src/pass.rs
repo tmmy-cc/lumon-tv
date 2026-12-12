@@ -243,7 +243,7 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
     COMPOSER.with(|c| {
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
-        let panels = glass::to_display(&message, compositor.size());
+        let panels = glass::to_display(&message, compositor.size(), Instant::now());
         if panels.is_empty() {
             // the pass is up but nothing is on the glass: the page buffer goes to the display as it is
             return None;
@@ -354,7 +354,7 @@ unsafe fn refresh_layer() -> Option<Result<bool, String>> {
     COMPOSER.with(|c| {
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
-        let panels = glass::to_display(&message, compositor.size());
+        let panels = glass::to_display(&message, compositor.size(), Instant::now());
         let result = compositor.refresh(&panels, backdrop_of(&message));
         let parts = compositor.refresh_parts;
         if parts.video.is_some() {

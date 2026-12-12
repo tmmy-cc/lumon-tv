@@ -13,6 +13,7 @@
 //! With `--glass` (or `--glass-test`, which shows a procedural picture where the video would be) the page may report panels through the script message handler `glass`, see `glass.rs`; `control.rs`
 //! decides what the shell does with them.
 
+mod anim;
 mod compose;
 mod control;
 mod egl;
