@@ -21,7 +21,9 @@
 #include <linux/delay.h>
 #include <linux/kprobes.h>
 #include <linux/io.h>
+#include <asm/io.h>
 #include <linux/mm.h>
+#include <linux/sizes.h>
 #include <linux/dma-mapping.h>
 #include <linux/ktime.h>
 #include <linux/amlogic/media/vfm/vframe.h>
@@ -104,33 +106,34 @@ static u64 snap_key(const struct snap *s)
 	return k;
 }
 
-/* Maps a plane of the frame; returns a pointer for reading, or NULL. */
-static void *map_plane(phys_addr_t addr, size_t len, bool *cached)
+/*
+ * Maps a plane of the frame for reading. Memory the kernel maps (also reserved ranges) is read through the linear
+ * mapping and its stale cache lines are dropped afterwards; memory it does not map gets a write-combining mapping,
+ * which is not cached.
+ */
+static void *map_plane(phys_addr_t addr, size_t len, bool *linear)
 {
-	void *va;
-
-	if (page_is_ram(PHYS_PFN(addr))) {
-		va = memremap(addr, len, MEMREMAP_WB);
-		*cached = true;
-	} else {
-		va = memremap(addr, len, MEMREMAP_WC);
-		*cached = false;
+	if (pfn_is_map_memory(PHYS_PFN(addr)) && pfn_is_map_memory(PHYS_PFN(addr + len - 1))) {
+		*linear = true;
+		return phys_to_virt(addr);
 	}
-	return va;
+	*linear = false;
+	return ioremap_wc(addr, len);
 }
 
-static void unmap_plane(void *va, size_t len, bool cached)
+static void unmap_plane(void *va, size_t len, bool linear)
 {
 	if (!va)
 		return;
-	if (cached && virt_addr_valid(va)) {
+	if (linear) {
 		/* the decoder wrote the frame behind the cache: drop stale lines */
 		dma_addr_t h = dma_map_single(cap_dev, va, len, DMA_FROM_DEVICE);
 
 		if (!dma_mapping_error(cap_dev, h))
 			dma_unmap_single(cap_dev, h, len, DMA_FROM_DEVICE);
+	} else {
+		iounmap((void __iomem *)va);
 	}
-	memunmap(va);
 }
 
 static int plane_from_canvas(u32 index, struct amcap_plane *p, phys_addr_t *addr)
@@ -152,18 +155,21 @@ static int convert_snap(const struct snap *s, u8 *dst, u32 dw, u32 dh)
 	struct amcap_frame f = { .width = s->width, .height = s->height };
 	phys_addr_t ya, uva;
 	size_t ylen, uvlen;
-	bool ycached = false, uvcached = false;
+	bool ylinear = false, uvlinear = false;
 	void *yv, *uvv;
 	int ret;
 
-	if (s->type & (VIDTYPE_COMPRESS | VIDTYPE_VIU_422 | VIDTYPE_VIU_444 |
-		       VIDTYPE_VIU_SINGLE_PLANE | VIDTYPE_RGB_444))
+	if (s->type & (VIDTYPE_VIU_422 | VIDTYPE_VIU_444 | VIDTYPE_VIU_SINGLE_PLANE | VIDTYPE_RGB_444))
 		return -EOPNOTSUPP;
 	if (!(s->type & (VIDTYPE_VIU_NV12 | VIDTYPE_VIU_NV21 | VIDTYPE_VIU_FIELD)))
 		return -EOPNOTSUPP;
 
 	if (s->canvas0_addr == (u32)-1) {
-		if (s->plane_num < 2)
+		/*
+		 * A compressed (AFBC) frame carries a linear copy in these planes when the decoder double-writes
+		 * (double_write_mode 3 gives a quarter-size copy); without planes it cannot be read.
+		 */
+		if (s->plane_num < 2 || !s->cfg[0].phy_addr || !s->cfg[1].phy_addr)
 			return -EOPNOTSUPP;
 		ya = s->cfg[0].phy_addr;
 		uva = s->cfg[1].phy_addr;
@@ -171,7 +177,7 @@ static int convert_snap(const struct snap *s, u8 *dst, u32 dw, u32 dh)
 		f.y.height = s->cfg[0].height;
 		f.y.blk = s->cfg[0].block_mode;
 		f.uv.stride = s->cfg[1].width;
-		f.uv.height = s->cfg[1].height;
+		f.uv.height = (s->cfg[1].height + 1) / 2;
 		f.uv.blk = s->cfg[1].block_mode;
 		f.p010 = s->cfg[0].bit_depth != 0;
 		/* a P010 canvas that states its width in samples */
@@ -180,6 +186,8 @@ static int convert_snap(const struct snap *s, u8 *dst, u32 dw, u32 dh)
 			f.uv.stride *= 2;
 		}
 	} else {
+		if (s->type & VIDTYPE_COMPRESS)
+			return -EOPNOTSUPP;
 		if ((s->bitdepth & BITDEPTH_YMASK) != BITDEPTH_Y8)
 			return -EOPNOTSUPP;
 		ret = plane_from_canvas(s->canvas0_addr & 0xff, &f.y, &ya);
@@ -212,18 +220,20 @@ static int convert_snap(const struct snap *s, u8 *dst, u32 dw, u32 dh)
 
 	ylen = amcap_plane_bytes(&f.y);
 	uvlen = amcap_plane_bytes(&f.uv);
-	yv = map_plane(ya, ylen, &ycached);
-	uvv = map_plane(uva, uvlen, &uvcached);
+	if (!ylen || ylen > SZ_64M || uvlen > SZ_64M)
+		return -EINVAL;
+	yv = map_plane(ya, ylen, &ylinear);
+	uvv = map_plane(uva, uvlen, &uvlinear);
 	if (!yv || !uvv) {
-		unmap_plane(yv, ylen, ycached);
-		unmap_plane(uvv, uvlen, uvcached);
+		unmap_plane(yv, ylen, ylinear);
+		unmap_plane(uvv, uvlen, uvlinear);
 		return -ENOMEM;
 	}
 	f.y.base = yv;
 	f.uv.base = uvv;
 	ret = amcap_convert(&f, dst, dw, dh);
-	unmap_plane(yv, ylen, ycached);
-	unmap_plane(uvv, uvlen, uvcached);
+	unmap_plane(yv, ylen, ylinear);
+	unmap_plane(uvv, uvlen, uvlinear);
 	return ret;
 }
 
