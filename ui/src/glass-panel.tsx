@@ -201,30 +201,107 @@ export function measure(el: HTMLElement): { rect: Rect; alpha: number; scale: nu
 const ticker = {
   running: false,
   quiet: 0,
-  transitions: 0,
   kick(): void {
     this.quiet = 0;
     if (this.running) return;
     this.running = true;
     requestAnimationFrame(() => this.frame());
   },
+  /** Whether a finite transition or animation is running anywhere on the page. Asked of the browser instead of counted from the events: an
+   * event that never comes (an element removed or hidden in mid-transition) would leave a counter above zero and the ticker drawing every
+   * frame for ever. */
+  busy(): boolean {
+    return document.getAnimations().some((a) => a.playState === "running" && a.effect?.getComputedTiming().iterations !== Infinity);
+  },
   frame(): void {
     let changed = false;
     for (const l of Object.values(layers)) changed = l.draw() || changed;
-    this.quiet = changed || this.transitions > 0 ? 0 : this.quiet + 1;
+    const busy = this.busy();
+    if (!busy && described.running) { described.running = false; described.on = false; postNative(); }
+    this.quiet = changed || busy ? 0 : this.quiet + 1;
     if (this.quiet < 3) requestAnimationFrame(() => this.frame());
     else this.running = false;
   },
 };
 if (typeof document !== "undefined") {
-  const start = () => { ticker.transitions += 1; ticker.kick(); };
-  const end = () => { ticker.transitions = Math.max(0, ticker.transitions - 1); ticker.kick(); };
-  document.addEventListener("transitionrun", start, true);
-  document.addEventListener("transitionend", end, true);
-  document.addEventListener("transitioncancel", end, true);
-  document.addEventListener("animationstart", start, true);
-  document.addEventListener("animationend", end, true);
-  document.addEventListener("animationcancel", end, true);
+  const kick = () => ticker.kick();
+  for (const type of ["transitionrun", "transitionend", "transitioncancel", "animationstart", "animationend", "animationcancel"]) document.addEventListener(type, kick, true);
+  // one description of the transitions that start in this frame, posted to the shell, which then animates the glass itself
+  let batched = false;
+  document.addEventListener("transitionrun", () => {
+    if (batched) return;
+    batched = true;
+    queueMicrotask(() => { batched = false; describeTransitionsAndPost(); });
+  }, true);
+}
+
+type NativeRect = { x: number; y: number; w: number; h: number; r: number; a: number; anim?: object };
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const rounded = (x: number, y: number, w: number, h: number) => ({ x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, w: Math.round(w * 10) / 10, h: Math.round(h * 10) / 10 });
+/** `on`: the shell animates the glass from a description posted at the start of the running transitions; `plain`: all of them could be
+ * described. While `on`, the page does not measure and post the panels every frame. */
+const described = { on: false, running: false, plain: true };
+
+type Eased = { ms: number; delay: number; ease: string; t: number };
+function timingOf(a: Animation): Eased {
+  const effect = a.effect as AnimationEffect;
+  const computed = effect.getComputedTiming();
+  return { ms: Number(computed.duration), delay: Number(computed.delay ?? 0), ease: String(effect.getTiming().easing), t: Number(a.currentTime ?? 0) };
+}
+function offsetOf(value: unknown): { x: number; y: number; plain: boolean } {
+  const text = String(value ?? "none");
+  if (text === "none") return { x: 0, y: 0, plain: true };
+  const m = new DOMMatrixReadOnly(text);
+  return { x: m.m41, y: m.m42, plain: Math.abs(m.a - 1) < 1e-3 && Math.abs(m.d - 1) < 1e-3 && Math.abs(m.b) < 1e-3 && Math.abs(m.c) < 1e-3 };
+}
+/** What the running transitions of an element and its ancestors do: the offset (page px) its box has at their start against their end,
+ * its opacity at the start and the end, and the timing of the move and of the fade. `plain` is false when anything else is animated. */
+function describe(el: HTMLElement): { el: HTMLElement; any: boolean; plain: boolean; dx: number; dy: number; a0: number; a: number; anim: object; alpha?: object } {
+  const stage = document.getElementById("stage");
+  const k = stage ? stage.getBoundingClientRect().width / PAGE.w : 1;
+  let dx = 0, dy = 0, fromA = 1, toA = 1, staticA = 1;
+  let pos: Eased | undefined, alpha: Eased | undefined;
+  let plain = true, any = false;
+  for (let e: HTMLElement | null = el; e && e !== stage; e = e.parentElement) {
+    let fades = false;
+    for (const animation of e.getAnimations()) {
+      if (animation.playState !== "running") continue;
+      if (!(animation instanceof CSSTransition)) { plain = false; continue; }
+      const frames = (animation.effect as KeyframeEffect).getKeyframes();
+      if (frames.length < 2) { plain = false; continue; }
+      const timing = timingOf(animation);
+      if (animation.transitionProperty === "opacity") {
+        if (fades || alpha) { plain = false; continue; }
+        fades = true;
+        fromA = parseFloat(String(frames[0].opacity));
+        toA = parseFloat(String(frames[frames.length - 1].opacity));
+        alpha = timing;
+        any = true;
+      } else if (animation.transitionProperty === "transform") {
+        const from = offsetOf(frames[0].transform), to = offsetOf(frames[frames.length - 1].transform);
+        if (!from.plain || !to.plain) { plain = false; continue; }
+        if (pos && (pos.ms !== timing.ms || pos.ease !== timing.ease || pos.delay !== timing.delay)) plain = false;
+        pos ??= timing;
+        dx += (from.x - to.x) / k;
+        dy += (from.y - to.y) / k;
+        any = true;
+      }
+    }
+    if (!fades) staticA *= parseFloat(getComputedStyle(e).opacity);
+  }
+  const a0 = staticA * fromA, a = staticA * toA;
+  const anim = { dx: Math.round(dx * 10) / 10, dy: Math.round(dy * 10) / 10, a0: round2(a0), ...(pos ? { pos } : {}), ...(alpha ? { alpha } : {}) };
+  return { el, any, plain, dx, dy, a0, a, anim, alpha };
+}
+/** The box of an element in page px, whatever its opacity (a panel that is about to fade in is still invisible when it is measured). */
+function measureBox(el: HTMLElement): { rect: Rect; scale: number } | null {
+  const stage = document.getElementById("stage");
+  if (!stage) return null;
+  const sr = stage.getBoundingClientRect();
+  const k = sr.width / PAGE.w;
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0 && k > 0)) return null;
+  return { rect: { x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k }, scale: el.offsetWidth > 0 ? r.width / k / el.offsetWidth : 1 };
 }
 
 const RESET = "\u0000";
@@ -298,13 +375,25 @@ class Layer {
     this.invalidate();
   }
 
-  /** The panels over the video of this layer, in page px, back to front. */
-  nativeRects(page: boolean): { x: number; y: number; w: number; h: number; r: number; a: number }[] {
-    const out: { x: number; y: number; w: number; h: number; r: number; a: number }[] = [];
+  /** The panels over the video of this layer, in page px, back to front. With `animate` a panel whose element has transitions of its
+   * opacity and its position running is described by its place and opacity at their END and by the transitions (`anim`), measured at
+   * their start; `Described.plain` is false when something else moves (a zoom, a keyframe animation), and the caller then posts
+   * every frame as before. */
+  nativeRects(page: boolean, animate = false): NativeRect[] {
+    const out: NativeRect[] = [];
     for (const panel of [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))) {
+      if (!(page ? panel.page : panel.video)) continue;
+      const d = animate && !page ? describe(panel.el) : null;
+      if (d?.any) {
+        const box = measureBox(d.el);
+        if (!box) continue;
+        out.push({ ...rounded(box.rect.x - d.dx, box.rect.y - d.dy, box.rect.w, box.rect.h), r: panel.radius * box.scale, a: round2(d.a), anim: d.anim });
+        if (!d.plain) described.plain = false;
+        continue;
+      }
       // `a` is the opacity of the element (the fade of the controls); the shell draws the glass at that opacity
-      const m = (page ? panel.page : panel.video) ? measure(panel.el) : null;
-      if (m) out.push({ x: Math.round(m.rect.x * 10) / 10, y: Math.round(m.rect.y * 10) / 10, w: Math.round(m.rect.w * 10) / 10, h: Math.round(m.rect.h * 10) / 10, r: panel.radius * m.scale, a: Math.round(m.alpha * 100) / 100 });
+      const m = measure(panel.el);
+      if (m) out.push({ ...rounded(m.rect.x, m.rect.y, m.rect.w, m.rect.h), r: panel.radius * m.scale, a: round2(m.alpha) });
     }
     return out;
   }
@@ -333,10 +422,10 @@ class Layer {
     const items: { panel: Panel; rect: Rect; alpha: number; radius: number; backdrop: Backdrop }[] = [];
     const native = nativeActive();
     for (const panel of order) {
-      const m = measure(panel.el);
-      if (!m) continue;
       // the shell draws the panels over the video while it is active
       if (native && (panel.video || panel.page)) continue;
+      const m = measure(panel.el);
+      if (!m) continue;
       let backdrop: Backdrop = { kind: "none" };
       if (panel.video) {
         if (this.frame) backdrop = { kind: "video", frame: this.frame };
@@ -348,7 +437,7 @@ class Layer {
     }
     const signature = items.map(({ panel, rect, alpha, radius, backdrop }) =>
       `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.w.toFixed(1)},${rect.h.toFixed(1)},${alpha.toFixed(2)},${radius.toFixed(1)},${backdrop.kind},${backdrop.kind === "art" ? panel.src : backdrop.kind === "video" ? backdrop.frame.pts : ""}`).join("|");
-    postNative();
+    if (!described.running) postNative();
     updateHoles();
     if (signature === this.signature) return false;
     this.signature = signature;
@@ -379,21 +468,45 @@ export function nativeActive(): boolean {
 const NATIVE_MAX = 16;
 let nativeSent = "";
 /** Posts the panels over the video of every layer (base layer first, so that a dialog is in front) when they changed. */
-function postNative(): void {
+function postNative(animate = false): boolean {
   const handler = nativeHandler();
-  if (!handler) return;
+  if (!handler) return false;
   const page = snapshot.mode === "page";
-  const rects: { x: number; y: number; w: number; h: number; r: number; a: number }[] = [];
-  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(page) ?? []) rects.push(r);
+  described.plain = true;
+  const rects: NativeRect[] = [];
+  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(page, animate) ?? []) rects.push(r);
   const list = rects.slice(0, NATIVE_MAX);
   // the dialogs over a screen are drawn over the snapshot of it (the scrim is the one of the dialog layer); the rest over the video
   const message: Record<string, unknown> = { v: 1, page: PAGE, source: page ? "page" : "video", panels: list, look: { darken: dimToDarken(glassDim) } };
   if (page) message.scrim = { r: 6, g: 7, b: 10, a: 0.78 };
+  else { const osd = describeOsd(animate); if (osd) message.osd = osd; }
   const text = JSON.stringify(message);
-  if (text === nativeSent) return;
+  if (text === nativeSent) return list.some((r) => r.anim) && described.plain;
   nativeSent = text;
   send(handler, text);
+  return list.some((r) => r.anim) && described.plain;
 }
+
+/** The transitions that have just started: when every one of them can be described to the shell (only opacity and position of the controls),
+ * the page posts the description once and stops measuring and posting until they are over. */
+function describeTransitionsAndPost(): void {
+  if (!nativeActive()) return;
+  described.on = postNative(true);
+  described.running = described.on;
+}
+
+/** The player controls' two gradients as the shell draws them: their opacity at the end of the transition and how it fades. */
+function describeOsd(animate: boolean): { a: number; anim?: object } | null {
+  const el = document.querySelector<HTMLElement>(".osd");
+  if (!el) return null;
+  const d = animate ? describe(el) : null;
+  if (d?.any && d.alpha) {
+    if (!d.plain) described.plain = false;
+    return { a: round2(d.a), anim: { a0: round2(d.a0), alpha: d.alpha } };
+  }
+  return { a: round2(parseFloat(getComputedStyle(el).opacity)) };
+}
+
 function send(handler: NativeHandler, text: string): void {
   try {
     handler.postMessage(text);
@@ -522,13 +635,16 @@ if (typeof window !== "undefined") {
 
 /** The screen beneath a dialog is cut out of the page where the shell draws the dialog's glass from its snapshot. */
 function updateHoles(): void {
-  if (!nativeActive()) return setHoles([], []);
+  const stage = document.getElementById("stage");
   const page = snapshot.mode === "page";
+  // the shell draws the gradients of the player controls itself while it is active (under its glass, on the clock of the glass), so the page
+  // hides its own instead of cutting holes into them
+  stage?.classList.toggle("shell-osd", nativeActive() && !page && document.querySelector(".osd") !== null);
+  if (!nativeActive() || !page) return setHoles([], []);
   const out: Hole[] = [];
-  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(page) ?? []) out.push({ x: r.x, y: r.y, w: r.w, h: r.h, r: r.r });
-  // the dialogs over a screen cut the screen out; the panels over the video cut the gradients of the controls out
-  if (page) setHoles(out, []);
-  else setHoles([], out);
+  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(true) ?? []) out.push({ x: r.x, y: r.y, w: r.w, h: r.h, r: r.r });
+  // the dialogs over a screen cut the screen out
+  setHoles(out, []);
 }
 
 const layers: Record<string, Layer> = {};
