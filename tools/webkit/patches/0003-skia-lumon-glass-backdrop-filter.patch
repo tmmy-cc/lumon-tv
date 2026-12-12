@@ -1,0 +1,234 @@
+Description: skia: the lumon-glass backdrop filter as a Skia runtime effect
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.h
+@@ -37,12 +37,19 @@
+ 
+ class FilterOperation;
+ class FilterOperations;
++class FloatRoundedRect;
+ 
+ namespace SkiaCompositingLayerFilters {
+ 
+ sk_sp<SkImageFilter> create(const FilterOperation&, sk_sp<SkImageFilter> input, SkTileMode blurTileMode = SkTileMode::kDecal);
+-sk_sp<SkImageFilter> create(const FilterOperations&, SkTileMode blurTileMode = SkTileMode::kDecal);
++// `backdropRect` is the border box of the element, with its corner radii, for the filters that need to know the shape of the element
++// (lumon-glass). Without it those filters pass their input through.
++sk_sp<SkImageFilter> create(const FilterOperations&, SkTileMode blurTileMode = SkTileMode::kDecal, const FloatRoundedRect* backdropRect = nullptr);
+ 
++// How far beyond the element a lumon-glass filter reads the picture behind it, in layer px: the surface that the backdrop is painted into
++// has to reach that far, or the glass would bend in what is outside the surface.
++float backdropReach(const FilterOperations&, const FloatRoundedRect& backdropRect);
++
+ } // namespace SkiaCompositingLayerFilters
+ } // namespace WebCore
+ 
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
+@@ -29,15 +29,81 @@
+ #if USE(COORDINATED_GRAPHICS) && USE(SKIA)
+ #include "ColorMatrix.h"
+ #include "FilterOperations.h"
++#include "FloatRoundedRect.h"
++#include "LumonGlassShader.h"
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorFilter.h>
++#include <skia/core/SkM44.h>
+ #include <skia/effects/SkImageFilters.h>
++#include <skia/effects/SkRuntimeEffect.h>
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/NeverDestroyed.h>
+ 
+ namespace WebCore {
+ 
+ namespace SkiaCompositingLayerFilters {
+ 
++// The look of the glass in layer px for an element of the given shape (lookFor in ui/src/liquid-glass.ts): the bevel is a share of the shorter
++// side of the element, the shift and the frost at the edge scale with it.
++struct GlassLook {
++    float radius;
++    float bezel;
++    float strength;
++    float dispersion;
++    float frost;
++    float frostEdge;
++    float darken;
++    float lift;
++};
++
++static GlassLook glassLook(const LumonGlassFilterOperation::Parameters& parameters, const FloatRoundedRect& rect)
++{
++    auto shorter = std::min(rect.rect().width(), rect.rect().height());
++    auto bezel = std::max(1.0f, parameters.bezel * shorter);
++    return {
++        .radius = std::min(rect.radii().topLeft().width(), shorter / 2),
++        .bezel = bezel,
++        .strength = parameters.strength * bezel,
++        .dispersion = parameters.dispersion,
++        .frost = parameters.frost,
++        .frostEdge = std::max(parameters.frost, parameters.frostEdge * bezel),
++        .darken = parameters.darken,
++        .lift = parameters.lift
++    };
++}
++
++static float glassReach(const GlassLook& look)
++{
++    // The picture is read at a shift of at most `strength` plus the dispersion, with the taps of the frost around it.
++    return std::ceil(look.strength * (1 + std::max(look.dispersion, 0.0f)) + look.frostEdge) + 2;
++}
++
++static sk_sp<SkRuntimeEffect> glassEffect()
++{
++    static NeverDestroyed<sk_sp<SkRuntimeEffect>> effect = [] {
++        auto result = SkRuntimeEffect::MakeForShader(SkString(lumonGlassSkSL));
++        if (!result.effect)
++            WTFLogAlways("lumon-glass: the shader does not compile: %s", result.errorText.c_str());
++        return result.effect;
++    }();
++    return effect.get();
++}
++
++static sk_sp<SkImageFilter> createLumonGlass(const LumonGlassFilterOperation& operation, const FloatRoundedRect& rect, sk_sp<SkImageFilter> input)
++{
++    auto effect = glassEffect();
++    if (!effect || rect.rect().isEmpty())
++        return input;
++
++    auto look = glassLook(operation.parameters(), rect);
++    SkRuntimeShaderBuilder builder(effect);
++    builder.uniform("origin") = SkV2 { rect.rect().x(), rect.rect().y() };
++    builder.uniform("size") = SkV2 { rect.rect().width(), rect.rect().height() };
++    builder.uniform("look") = SkV4 { look.radius, look.bezel, look.strength, look.dispersion };
++    builder.uniform("look2") = SkV4 { look.frost, look.frostEdge, look.darken, look.lift };
++    return SkImageFilters::RuntimeShader(builder, glassReach(look), "backdrop", WTF::move(input));
++}
++
+ sk_sp<SkImageFilter> create(const FilterOperation& filterOperation, sk_sp<SkImageFilter> input, SkTileMode blurTileMode)
+ {
+     switch (filterOperation.type()) {
+@@ -82,6 +148,9 @@
+         auto& dropShadow = downcast<DropShadowFilterOperation>(filterOperation);
+         return SkImageFilters::DropShadow(dropShadow.x(), dropShadow.y(), dropShadow.stdDeviation(), dropShadow.stdDeviation(), dropShadow.color(), input);
+     }
++    case FilterOperation::Type::LumonGlass:
++        // Needs the shape of the element: see create() with a backdrop rect.
++        return input;
+     case FilterOperation::Type::Passthrough:
+     case FilterOperation::Type::Default:
+     case FilterOperation::Type::None:
+@@ -91,14 +160,28 @@
+     return nullptr;
+ }
+ 
+-sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode)
++sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode, const FloatRoundedRect* backdropRect)
+ {
+     sk_sp<SkImageFilter> filter;
+-    for (const auto& filterOperation : filterOperations)
+-        filter = create(filterOperation, filter, blurTileMode);
++    for (const auto& filterOperation : filterOperations) {
++        if (backdropRect && filterOperation->type() == FilterOperation::Type::LumonGlass)
++            filter = createLumonGlass(downcast<LumonGlassFilterOperation>(filterOperation.get()), *backdropRect, filter);
++        else
++            filter = create(filterOperation, filter, blurTileMode);
++    }
+     return filter;
+ }
+ 
++float backdropReach(const FilterOperations& filterOperations, const FloatRoundedRect& backdropRect)
++{
++    float reach = 0;
++    for (const auto& filterOperation : filterOperations) {
++        if (filterOperation->type() == FilterOperation::Type::LumonGlass)
++            reach = std::max(reach, glassReach(glassLook(downcast<LumonGlassFilterOperation>(filterOperation.get()).parameters(), backdropRect)));
++    }
++    return reach;
++}
++
+ } // namespace SkiaCompositingLayerFilters
+ } // namespace WebCore
+ 
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+@@ -33,6 +33,7 @@
+ #include "FloatPoint.h"
+ #include "FloatPoint3D.h"
+ #include "FloatRect.h"
++#include "FilterOperations.h"
+ #include "FloatRoundedRect.h"
+ #include "IntRect.h"
+ #include "IntSize.h"
+@@ -100,6 +101,7 @@
+     void setFilters(const FilterOperations&);
+     void setBackdropFilters(const FilterOperations&);
+     void setBackdropFiltersRect(const FloatRoundedRect&);
++    void updateBackdropFilter();
+     void setIsBackdropRoot(bool isBackdropRoot) { m_isBackdropRoot = isBackdropRoot; }
+     void setChildren(Vector<Ref<SkiaCompositingLayer>>&&);
+ 
+@@ -382,8 +384,11 @@
+ 
+     std::optional<Filter> m_filter;
+     struct {
++        FilterOperations filters;
+         sk_sp<SkImageFilter> filter;
+         FloatRoundedRect clipRect;
++        // How far beyond clipRect the filter reads the backdrop (lumon-glass), layer px.
++        float reach { 0 };
+     } m_backdrop;
+     bool m_isBackdropRoot { false };
+     bool m_shouldBlend { false };
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -243,14 +243,23 @@
+ 
+ void SkiaCompositingLayer::setBackdropFilters(const FilterOperations& filterOperations)
+ {
+-    m_backdrop.filter = SkiaCompositingLayerFilters::create(filterOperations, SkTileMode::kClamp);
++    m_backdrop.filters = filterOperations;
++    updateBackdropFilter();
+ }
+ 
+ void SkiaCompositingLayer::setBackdropFiltersRect(const FloatRoundedRect& clipRect)
+ {
+     m_backdrop.clipRect = clipRect;
++    updateBackdropFilter();
+ }
+ 
++void SkiaCompositingLayer::updateBackdropFilter()
++{
++    // The filters that depend on the shape of the element (lumon-glass) are built from the filter and the rect together.
++    m_backdrop.filter = SkiaCompositingLayerFilters::create(m_backdrop.filters, SkTileMode::kClamp, &m_backdrop.clipRect);
++    m_backdrop.reach = SkiaCompositingLayerFilters::backdropReach(m_backdrop.filters, m_backdrop.clipRect);
++}
++
+ IntOutsets SkiaCompositingLayer::unclippedFilterOutsets() const
+ {
+     auto filter = this->filter();
+@@ -907,7 +916,9 @@
+     // the rect is collected here, because what changed underneath is only known once the walk has finished.
+     // The backdrop root's subtree is walked by the walk itself, so it is not walked again.
+     const auto transform = combinedTransform(context);
+-    context.collectState->backdropRectsInFrame.append(FloatRect(projectedBoundingBox(transform, m_backdrop.clipRect.rect(), canvas.getDeviceClipBounds())));
++    auto damagedRect = m_backdrop.clipRect.rect();
++    damagedRect.inflate(m_backdrop.reach);
++    context.collectState->backdropRectsInFrame.append(FloatRect(projectedBoundingBox(transform, damagedRect, canvas.getDeviceClipBounds())));
+ }
+ 
+ bool SkiaCompositingLayer::hasGroupPropertyDamage() const
+@@ -1278,7 +1289,11 @@
+         paint.setBlendMode(*context.blendMode);
+     // Per spec, a backdrop blur mirrors the image at the border box, and an aligned surface could include pixels from outside it.
+     // https://drafts.csswg.org/filter-effects-2/#BackdropFilterProperty
+-    paintWithFilter(canvas, context, clipTransform, *inverseTransform, m_backdrop.clipRect.rect(), paint, FilterSurfaceAlignment::LocalCoordinates, WTF::move(paintBackdropRootSubtree), ShouldReuseFilteredBackdrop::Yes);
++    // The surface that the backdrop is painted into reaches beyond the element by what the filter reads there (lumon-glass bends the picture
++    // in from outside the edge); the clip above keeps the result inside the element.
++    auto surfaceBounds = m_backdrop.clipRect.rect();
++    surfaceBounds.inflate(m_backdrop.reach);
++    paintWithFilter(canvas, context, clipTransform, *inverseTransform, surfaceBounds, paint, FilterSurfaceAlignment::LocalCoordinates, WTF::move(paintBackdropRootSubtree), ShouldReuseFilteredBackdrop::Yes);
+ }
+ 
+ void SkiaCompositingLayer::paintWithMaskAndBackdrop(SkCanvas& canvas, PaintContext& context)
