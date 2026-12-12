@@ -1,0 +1,14 @@
+[package]
+name = "vframe-gl"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "The frame of the video layer as a GL texture: imports the dma-bufs of /dev/vframe_dmabuf and decodes them on the GPU"
+
+[dependencies]
+libloading = "0.8"
+libc = "0.2"
+
+[[bin]]
+name = "vframe-gl-test"
+path = "src/bin/vframe-gl-test.rs"
