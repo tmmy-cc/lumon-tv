@@ -1,7 +1,7 @@
 //! `lumon-shell`: shows one web page full screen on the display with WPE WebKit's WPE Platform API (WPE WebKit 2.54 or
 //! newer, loaded at run time).
 //!
-//! lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--card /dev/dri/card0]
+//! lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--glass] [--card /dev/dri/card0]
 //!
 //! The buffers of the web process go to the primary plane as they are, without a copy. With `--alpha` the page background
 //! is transparent, so a video plane below the page shows through it. The shell takes no input: the page gets its keys from
@@ -9,6 +9,9 @@
 //! refuses a frame (WebKit then stops presenting), the view is made again; after six refusals within a minute the shell
 //! ends with status 3, so that its supervisor can start it again. Every two seconds of motion it writes a line with the
 //! flips, the missed refreshes and the longest gap.
+//!
+//! With `--glass` the page may report panels through the script message handler `glass`, see `glass.rs`; `control.rs`
+//! decides what the shell does with them.
 
 mod control;
 mod engage;
@@ -18,7 +21,8 @@ mod mode;
 mod options;
 mod wpe;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_uint, c_void, CStr, CString};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +46,8 @@ thread_local! {
     static URL: Cell<*const c_char> = const { Cell::new(std::ptr::null()) };
     static ALPHA: Cell<bool> = const { Cell::new(false) };
     static MAIN_LOOP: Cell<*mut c_void> = const { Cell::new(null_mut()) };
+    static GLASS: Cell<bool> = const { Cell::new(false) };
+    static CONTROL: RefCell<control::Controller> = RefCell::new(control::Controller::new());
 }
 
 fn api() -> &'static Api {
@@ -63,15 +69,32 @@ fn too_many(refusals: &mut Vec<Instant>, now: Instant) -> bool {
 unsafe fn make_view() {
     let api = api();
     let settings = (api.webkit_settings_new)();
-    let view = (api.g_object_new)(
-        (api.webkit_web_view_get_type)(),
-        c"display".as_ptr(),
-        DISPLAY.get(),
-        c"settings".as_ptr(),
-        settings,
-        std::ptr::null::<c_char>(),
-    );
+    let content = if GLASS.get() { glass_content_manager() } else { null_mut() };
+    let view = if content.is_null() {
+        (api.g_object_new)(
+            (api.webkit_web_view_get_type)(),
+            c"display".as_ptr(),
+            DISPLAY.get(),
+            c"settings".as_ptr(),
+            settings,
+            std::ptr::null::<c_char>(),
+        )
+    } else {
+        (api.g_object_new)(
+            (api.webkit_web_view_get_type)(),
+            c"display".as_ptr(),
+            DISPLAY.get(),
+            c"settings".as_ptr(),
+            settings,
+            c"user-content-manager".as_ptr(),
+            content,
+            std::ptr::null::<c_char>(),
+        )
+    };
     (api.g_object_unref)(settings);
+    if !content.is_null() {
+        (api.g_object_unref)(content);
+    }
     let alpha = if ALPHA.get() { 0.0 } else { 1.0 };
     (api.webkit_web_view_set_background_color)(view, &wpe::WebKitColor { red: 0.0, green: 0.0, blue: 0.0, alpha });
     let handler: unsafe extern "C" fn(*mut c_void, c_uint, *mut c_void) = web_process_ended;
@@ -94,6 +117,98 @@ unsafe fn make_view() {
     }
     (api.webkit_web_view_load_uri)(view, URL.get());
     VIEW.set(view);
+    if GLASS.get() {
+        run_effects(CONTROL.with(|c| c.borrow_mut().page_reset(Instant::now())));
+    }
+}
+
+/// The content manager of a view that offers the glass: it has the script message handler `glass`. None when WebKit refuses it.
+unsafe fn glass_content_manager() -> *mut c_void {
+    let api = api();
+    let Some(glass) = api.glass.as_ref() else { return null_mut() };
+    let manager = (glass.webkit_user_content_manager_new)();
+    if (glass.webkit_user_content_manager_register_script_message_handler)(manager, c"glass".as_ptr(), std::ptr::null()) == 0 {
+        eprintln!("lumon-shell: WebKit refused the script message handler glass");
+        (api.g_object_unref)(manager);
+        return null_mut();
+    }
+    let handler: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = glass_message;
+    (api.g_signal_connect_data)(
+        manager,
+        c"script-message-received::glass".as_ptr(),
+        std::mem::transmute::<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void), wpe::GCallback>(handler),
+        null_mut(),
+        null_mut(),
+        0,
+    );
+    manager
+}
+
+/// The size of the display in px, as the view has it.
+unsafe fn screen_size() -> (i32, i32) {
+    let api = api();
+    let view = VIEW.get();
+    if !view.is_null() {
+        let wpe_view = (api.webkit_web_view_get_wpe_view)(view);
+        if !wpe_view.is_null() {
+            let size = ((api.wpe_view_get_width)(wpe_view), (api.wpe_view_get_height)(wpe_view));
+            if size.0 > 0 && size.1 > 0 {
+                return size;
+            }
+        }
+    }
+    (1920, 1080)
+}
+
+/// `script-message-received::glass`: the page reports its panels.
+unsafe extern "C" fn glass_message(_manager: *mut c_void, value: *mut c_void, _data: *mut c_void) {
+    let Some(glass) = api().glass.as_ref() else { return };
+    let text = if (glass.jsc_value_is_string)(value) != 0 { (glass.jsc_value_to_string)(value) } else { (glass.jsc_value_to_json)(value, 0) };
+    if text.is_null() {
+        return;
+    }
+    let message = CStr::from_ptr(text).to_string_lossy().into_owned();
+    (glass.g_free)(text as *mut c_void);
+    let effects = CONTROL.with(|c| c.borrow_mut().message(&message, screen_size(), Instant::now()));
+    run_effects(effects);
+}
+
+unsafe extern "C" fn glass_tick(_data: *mut c_void) -> Gboolean {
+    run_effects(CONTROL.with(|c| c.borrow_mut().tick(Instant::now())));
+    G_SOURCE_CONTINUE
+}
+
+/// Does what the controller asks. The results of setting the pass up go back to it, which may ask for more.
+unsafe fn run_effects(effects: Vec<control::Effect>) {
+    let mut queue: VecDeque<control::Effect> = effects.into();
+    while let Some(effect) = queue.pop_front() {
+        match effect {
+            control::Effect::Engage => {
+                let result = start_pass();
+                if let Err(e) = &result {
+                    eprintln!("lumon-shell: the glass pass did not start: {e}");
+                }
+                queue.extend(CONTROL.with(|c| c.borrow_mut().engage_result(result, Instant::now())));
+            }
+            control::Effect::Disengage => stop_pass(),
+            control::Effect::Script(script) => run_script(&script),
+        }
+    }
+}
+
+/// Sets the glass pass up.
+unsafe fn start_pass() -> Result<(), String> {
+    Err("this build draws no glass".to_string())
+}
+
+unsafe fn stop_pass() {}
+
+unsafe fn run_script(script: &str) {
+    let (Some(glass), Ok(script)) = (api().glass.as_ref(), CString::new(script)) else { return };
+    let view = VIEW.get();
+    if !view.is_null() {
+        (glass.webkit_web_view_evaluate_javascript)(view, script.as_ptr(), -1, std::ptr::null(), std::ptr::null(), null_mut(), null_mut(), null_mut());
+    }
 }
 
 /// `WPEView::buffer-rendered`: the display shows a new frame.
@@ -116,6 +231,9 @@ unsafe extern "C" fn quit(_data: *mut c_void) -> Gboolean {
 unsafe extern "C" fn web_process_ended(view: *mut c_void, reason: c_uint, _data: *mut c_void) {
     eprintln!("lumon-shell: the web process ended ({reason}), loading the page again");
     (api().webkit_web_view_load_uri)(view, URL.get());
+    if GLASS.get() {
+        run_effects(CONTROL.with(|c| c.borrow_mut().page_reset(Instant::now())));
+    }
 }
 
 unsafe extern "C" fn remake(_data: *mut c_void) -> Gboolean {
@@ -202,6 +320,14 @@ fn main() {
         DISPLAY.set(display);
         URL.set(url.as_ptr());
         ALPHA.set(options.alpha);
+        if options.glass {
+            if api.glass.is_some() {
+                GLASS.set(true);
+                (api.g_timeout_add)(250, glass_tick, null_mut());
+            } else {
+                eprintln!("lumon-shell: --glass given, but this WebKit lacks the functions of the protocol");
+            }
+        }
         (api.g_log_set_writer_func)(log_writer, null_mut(), null_mut());
         (api.g_unix_signal_add)(libc::SIGHUP, reload, null_mut());
         let main_loop = (api.g_main_loop_new)(null_mut(), 0);

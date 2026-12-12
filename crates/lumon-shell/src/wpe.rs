@@ -79,7 +79,56 @@ pub struct Api {
     pub wpe_display_connect: unsafe extern "C" fn(display: *mut c_void, error: *mut *mut GError) -> Gboolean,
     pub wpe_view_get_toplevel: unsafe extern "C" fn(view: *mut c_void) -> *mut c_void,
     pub wpe_toplevel_fullscreen: unsafe extern "C" fn(toplevel: *mut c_void) -> Gboolean,
+    pub wpe_view_get_width: unsafe extern "C" fn(view: *mut c_void) -> c_int,
+    pub wpe_view_get_height: unsafe extern "C" fn(view: *mut c_void) -> c_int,
+    /// The functions of the glass protocol; None when this WebKit lacks one, and the shell then does not offer the glass.
+    pub glass: Option<GlassFns>,
     _libraries: [Library; 3],
+}
+
+/// The script message handler and the JavaScriptCore values it receives (`WebKitUserContentManager.h` of the WPE 2.0 API,
+/// `JSCValue.h`).
+pub struct GlassFns {
+    pub g_free: unsafe extern "C" fn(memory: *mut c_void),
+    pub webkit_user_content_manager_new: unsafe extern "C" fn() -> *mut c_void,
+    pub webkit_user_content_manager_register_script_message_handler: unsafe extern "C" fn(manager: *mut c_void, name: *const c_char, world_name: *const c_char) -> Gboolean,
+    pub webkit_web_view_evaluate_javascript: unsafe extern "C" fn(
+        view: *mut c_void,
+        script: *const c_char,
+        length: isize,
+        world_name: *const c_char,
+        source_uri: *const c_char,
+        cancellable: *mut c_void,
+        callback: *mut c_void,
+        user_data: *mut c_void,
+    ),
+    pub jsc_value_is_string: unsafe extern "C" fn(value: *mut c_void) -> Gboolean,
+    pub jsc_value_to_string: unsafe extern "C" fn(value: *mut c_void) -> *mut c_char,
+    pub jsc_value_to_json: unsafe extern "C" fn(value: *mut c_void, indent: c_uint) -> *mut c_char,
+}
+
+impl GlassFns {
+    unsafe fn load(glib: &Library, webkit: &Library) -> Result<GlassFns, String> {
+        symbols!(glib, g_free = "g_free");
+        // the JavaScriptCore library is a dependency of the WebKit library, so its symbols are found through the same handle
+        symbols!(webkit,
+            webkit_user_content_manager_new = "webkit_user_content_manager_new",
+            webkit_user_content_manager_register_script_message_handler = "webkit_user_content_manager_register_script_message_handler",
+            webkit_web_view_evaluate_javascript = "webkit_web_view_evaluate_javascript",
+            jsc_value_is_string = "jsc_value_is_string",
+            jsc_value_to_string = "jsc_value_to_string",
+            jsc_value_to_json = "jsc_value_to_json",
+        );
+        Ok(GlassFns {
+            g_free,
+            webkit_user_content_manager_new,
+            webkit_user_content_manager_register_script_message_handler,
+            webkit_web_view_evaluate_javascript,
+            jsc_value_is_string,
+            jsc_value_to_string,
+            jsc_value_to_json,
+        })
+    }
 }
 
 impl Api {
@@ -114,7 +163,16 @@ impl Api {
                 wpe_display_connect = "wpe_display_connect",
                 wpe_view_get_toplevel = "wpe_view_get_toplevel",
                 wpe_toplevel_fullscreen = "wpe_toplevel_fullscreen",
+                wpe_view_get_width = "wpe_view_get_width",
+                wpe_view_get_height = "wpe_view_get_height",
             );
+            let glass = match GlassFns::load(&glib, &webkit) {
+                Ok(fns) => Some(fns),
+                Err(e) => {
+                    eprintln!("lumon-shell: no glass protocol: {e}");
+                    None
+                }
+            };
             Ok(Api {
                 g_main_loop_new,
                 g_main_loop_run,
@@ -136,6 +194,9 @@ impl Api {
                 wpe_display_connect,
                 wpe_view_get_toplevel,
                 wpe_toplevel_fullscreen,
+                wpe_view_get_width,
+                wpe_view_get_height,
+                glass,
                 _libraries: [glib, gobject, webkit],
             })
         }
