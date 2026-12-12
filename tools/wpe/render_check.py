@@ -208,7 +208,7 @@ class Box:
 
     def free(self):
         """Whether no playback and no other session runs, and the player of the box is up."""
-        out = self.run("curl -s -m 5 http://127.0.0.1:8099/api/player | grep -oE '\"state\":\"[a-z]+\"'; ps | grep '[s]upervise.sh' | grep -vc none.mkv; "
+        out = self.run("curl -s -m 5 http://127.0.0.1:8099/api/player | grep -oE '\"state\":\"[a-z]+\"'; ps | grep '[/]supervise.sh' | grep -vc none.mkv; "
                        "systemctl is-active lumen")
         return out.split() == ['"state":"idle"', "0", "active"]
 
