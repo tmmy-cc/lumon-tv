@@ -548,6 +548,7 @@ dependencies = [
  "libc",
  "libloading",
  "serde_json",
+ "vframe-gl",
 ]
 
 [[package]]

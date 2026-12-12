@@ -111,6 +111,10 @@ pub struct GlassFns {
 
 /// The buffer functions of the WPE Platform API (`WPEBuffer.h`, `WPEBufferDMABuf.h`, `WPEView.h`, `drm/WPEDisplayDRM.h`).
 pub struct ComposeFns {
+    pub g_idle_add: unsafe extern "C" fn(function: GSourceFunc, data: *mut c_void) -> c_uint,
+    pub g_signal_lookup: unsafe extern "C" fn(name: *const c_char, itype: GType) -> c_uint,
+    pub g_signal_handlers_block_matched: unsafe extern "C" fn(instance: *mut c_void, mask: c_uint, signal_id: c_uint, detail: u32, closure: *mut c_void, func: *mut c_void, data: *mut c_void) -> c_uint,
+    pub g_signal_handlers_unblock_matched: unsafe extern "C" fn(instance: *mut c_void, mask: c_uint, signal_id: c_uint, detail: u32, closure: *mut c_void, func: *mut c_void, data: *mut c_void) -> c_uint,
     pub g_object_ref: unsafe extern "C" fn(object: *mut c_void) -> *mut c_void,
     pub g_type_check_instance_is_a: unsafe extern "C" fn(instance: *mut c_void, iface_type: GType) -> Gboolean,
     pub webkit_get_minor_version: unsafe extern "C" fn() -> c_uint,
@@ -141,8 +145,15 @@ pub struct ComposeFns {
 }
 
 impl ComposeFns {
-    unsafe fn load(gobject: &Library, webkit: &Library) -> Result<ComposeFns, String> {
-        symbols!(gobject, g_object_ref = "g_object_ref", g_type_check_instance_is_a = "g_type_check_instance_is_a");
+    unsafe fn load(glib: &Library, gobject: &Library, webkit: &Library) -> Result<ComposeFns, String> {
+        symbols!(glib, g_idle_add = "g_idle_add");
+        symbols!(gobject,
+            g_signal_lookup = "g_signal_lookup",
+            g_signal_handlers_block_matched = "g_signal_handlers_block_matched",
+            g_signal_handlers_unblock_matched = "g_signal_handlers_unblock_matched",
+            g_object_ref = "g_object_ref",
+            g_type_check_instance_is_a = "g_type_check_instance_is_a",
+        );
         symbols!(webkit,
             webkit_get_minor_version = "webkit_get_minor_version",
             wpe_view_get_display = "wpe_view_get_display",
@@ -161,6 +172,10 @@ impl ComposeFns {
             wpe_buffer_dma_buf_get_modifier = "wpe_buffer_dma_buf_get_modifier",
         );
         Ok(ComposeFns {
+            g_idle_add,
+            g_signal_lookup,
+            g_signal_handlers_block_matched,
+            g_signal_handlers_unblock_matched,
             g_object_ref,
             g_type_check_instance_is_a,
             webkit_get_minor_version,
@@ -248,7 +263,7 @@ impl Api {
                     None
                 }
             };
-            let compose = match ComposeFns::load(&gobject, &webkit) {
+            let compose = match ComposeFns::load(&glib, &gobject, &webkit) {
                 Ok(fns) => Some(fns),
                 Err(e) => {
                     eprintln!("lumon-shell: no glass pass: {e}");

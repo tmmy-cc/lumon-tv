@@ -10,9 +10,20 @@
 use crate::egl::*;
 use crate::glass::{contain_fit, DrawPanel};
 use crate::ring::Ring;
-use crate::source::{TestSource, VideoFrame, VideoSource};
+use crate::source::{KernelSource, TestSource, VideoFrame, VideoSource};
 use std::cell::RefCell;
 use std::ffi::{c_int, c_void, CString};
+
+/// What the glass shows behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    /// The glass is translucent.
+    None,
+    /// The procedural test picture.
+    Test,
+    /// The frame on the video layer when /dev/vframe_dmabuf opens, else translucent glass.
+    Video,
+}
 
 pub const GLASS_VERT: &str = include_str!("../../../ui/src/shaders/glass.vert");
 pub const GLASS_FRAG: &str = include_str!("../../../ui/src/shaders/glass.frag");
@@ -95,6 +106,8 @@ pub struct Compositor {
     layer: Target,
     layer_key: Option<LayerKey>,
     source: Option<Box<dyn VideoSource>>,
+    /// The id of the picture the source offered at the last poll (0: none).
+    seen_video: u64,
     slots: Vec<Slot>,
     pages: Vec<PageImage>,
     test_name: String,
@@ -107,7 +120,7 @@ fn api_fns() -> &'static crate::wpe::ComposeFns {
 impl Compositor {
     /// Sets the pass up for a display of `size` px: the GL context on the GBM device of WPE's display, the programs, the layer and
     /// the output buffers. The context is made current only while this runs.
-    pub unsafe fn new(display: *mut c_void, size: (i32, i32), test_source: bool) -> Result<Compositor> {
+    pub unsafe fn new(display: *mut c_void, size: (i32, i32), kind: SourceKind) -> Result<Compositor> {
         let fns = api_fns();
         let device = (fns.wpe_display_drm_get_device)(display);
         let egl = Egl::open(device)?;
@@ -125,10 +138,32 @@ impl Compositor {
         })?;
         let (glass, blit, layer, slots) = setup?;
         RING.with(|r| *r.borrow_mut() = Ring::new(slots.iter().map(|s| s.buffer as usize).collect()));
-        let source: Option<Box<dyn VideoSource>> = if test_source { Some(Box::new(egl.with_current(|| TestSource::new(&egl))??)) } else { None };
+        let source: Option<Box<dyn VideoSource>> = match kind {
+            SourceKind::None => None,
+            SourceKind::Test => Some(Box::new(egl.with_current(|| TestSource::new(&egl))??)),
+            SourceKind::Video => match egl.with_current(|| KernelSource::open(&egl))? {
+                Ok(source) => Some(Box::new(source)),
+                Err(e) => {
+                    eprintln!("lumon-shell: the glass has no video to show: {e}");
+                    None
+                }
+            },
+        };
         let test_name = format!("{}, source: {}", egl.renderer, source.as_ref().map_or("none", |s| s.name()));
         eprintln!("lumon-shell: glass pass on {test_name}, {}x{}, {} output buffers", size.0, size.1, SLOTS);
-        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, source, slots, pages: Vec::new(), test_name })
+        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, source, seen_video: 0, slots, pages: Vec::new(), test_name })
+    }
+
+    /// Polls the source: true when it offers another picture than at the last poll (or lost it).
+    pub fn video_changed(&mut self) -> Result<bool> {
+        let Some(source) = self.source.as_mut() else { return Ok(false) };
+        let saved = self.egl.enter()?;
+        let frame = source.frame(&self.egl);
+        self.egl.leave(saved);
+        let id = frame?.map_or(0, |f| f.id);
+        let changed = id != self.seen_video;
+        self.seen_video = id;
+        Ok(changed)
     }
 
     pub fn size(&self) -> (i32, i32) {
