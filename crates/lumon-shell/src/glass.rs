@@ -1,0 +1,313 @@
+//! The glass protocol between the page and the shell, and the geometry of the panels.
+//!
+//! The page posts one JSON text through the script message handler `glass`
+//! (`window.webkit.messageHandlers.glass.postMessage(JSON.stringify(message))`; a plain object is accepted too) whenever
+//! the panels change:
+//!
+//! ```json
+//! {"v":1,"page":{"w":1920,"h":1080},"source":"video","panels":[{"x":120,"y":80,"w":600,"h":300,"r":28}],
+//!  "look":{"bezel":120,"strength":170,"dispersion":0.12,"frost":2,"frostEdge":12,"darken":0.24,"lift":0.03}}
+//! ```
+//!
+//! - `page` is the size of the page in CSS px; the panels and the look are in the same px and the shell scales them to the
+//!   display. `source` is `"video"` (the picture behind the glass is the frame on the video layer) or `"none"`.
+//! - `panels` lists the rectangles from the back to the front; an empty list takes the glass away. `r` is the corner radius.
+//! - `look` is optional, and so is each of its fields; the defaults are those of `defaultLook` in `liquid-glass.ts`.
+//!
+//! The shell answers on every message and on every change of its state by running a script in the page that sets
+//! `window.lumonGlass = {active, reason}` and dispatches the event `lumonglass` (detail: the same object). While `active`
+//! is false the page draws its panels itself; while it is true the shell draws the glass under the page and the page
+//! draws its panels transparent. The handler exists only when the shell offers the glass.
+
+use serde_json::Value;
+
+/// The most panels one message may carry.
+pub const MAX_PANELS: usize = 8;
+/// The longest message the shell reads.
+pub const MAX_BYTES: usize = 16 * 1024;
+
+/// The look of the glass in px of the page (`GlassLook` in `liquid-glass.ts`, without the radius, which is per panel).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub bezel: f32,
+    pub strength: f32,
+    pub dispersion: f32,
+    pub frost: f32,
+    pub frost_edge: f32,
+    pub darken: f32,
+    pub lift: f32,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look { bezel: 120.0, strength: 170.0, dispersion: 0.12, frost: 2.0, frost_edge: 12.0, darken: 0.24, lift: 0.03 }
+    }
+}
+
+/// What the glass shows behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    None,
+    Video,
+}
+
+/// A panel in px of the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub r: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub page: (f32, f32),
+    pub source: Source,
+    pub panels: Vec<Panel>,
+    pub look: Look,
+}
+
+const LIMIT: f64 = 16384.0;
+
+fn number(value: &Value, what: &str) -> Result<f32, String> {
+    let n = value.as_f64().ok_or_else(|| format!("{what} is not a number"))?;
+    if !n.is_finite() || n.abs() > LIMIT {
+        return Err(format!("{what} is out of range"));
+    }
+    Ok(n as f32)
+}
+
+fn optional(object: &Value, key: &str, default: f32, what: &str) -> Result<f32, String> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => number(v, what),
+    }
+}
+
+fn look(value: Option<&Value>) -> Result<Look, String> {
+    let mut look = Look::default();
+    let Some(object) = value.filter(|v| !v.is_null()) else { return Ok(look) };
+    if !object.is_object() {
+        return Err("look is not an object".into());
+    }
+    look.bezel = optional(object, "bezel", look.bezel, "look.bezel")?.max(1.0);
+    look.strength = optional(object, "strength", look.strength, "look.strength")?;
+    look.dispersion = optional(object, "dispersion", look.dispersion, "look.dispersion")?;
+    look.frost = optional(object, "frost", look.frost, "look.frost")?.max(0.0);
+    look.frost_edge = optional(object, "frostEdge", look.frost_edge, "look.frostEdge")?.max(0.0);
+    look.darken = optional(object, "darken", look.darken, "look.darken")?.clamp(0.0, 1.0);
+    look.lift = optional(object, "lift", look.lift, "look.lift")?.clamp(0.0, 1.0);
+    Ok(look)
+}
+
+/// Reads a message of the page. The whole message is refused when a field is wrong, so that the shell keeps the panels of
+/// the message before.
+pub fn parse(text: &str) -> Result<Message, String> {
+    if text.len() > MAX_BYTES {
+        return Err(format!("the message has {} bytes", text.len()));
+    }
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    match root.get("v").and_then(Value::as_u64) {
+        Some(1) => {}
+        Some(v) => return Err(format!("protocol version {v} is not supported")),
+        None => return Err("no protocol version".into()),
+    }
+    let page = root.get("page").ok_or("no page size")?;
+    let page = (number(page.get("w").ok_or("no page.w")?, "page.w")?, number(page.get("h").ok_or("no page.h")?, "page.h")?);
+    if page.0 < 64.0 || page.1 < 64.0 {
+        return Err("page size is too small".into());
+    }
+    let source = match root.get("source").and_then(Value::as_str) {
+        None | Some("none") => Source::None,
+        Some("video") => Source::Video,
+        Some(other) => return Err(format!("unknown source {other}")),
+    };
+    let list = root.get("panels").and_then(Value::as_array).ok_or("no panels list")?;
+    if list.len() > MAX_PANELS {
+        return Err(format!("more than {MAX_PANELS} panels"));
+    }
+    let mut panels = Vec::with_capacity(list.len());
+    for (i, p) in list.iter().enumerate() {
+        let field = |key: &str| number(p.get(key).ok_or_else(|| format!("panel {i} has no {key}"))?, &format!("panel {i}.{key}"));
+        let (x, y, w, h) = (field("x")?, field("y")?, field("w")?, field("h")?);
+        if w < 1.0 || h < 1.0 {
+            return Err(format!("panel {i} has no size"));
+        }
+        let r = optional(p, "r", 0.0, &format!("panel {i}.r"))?.clamp(0.0, 0.5 * w.min(h));
+        panels.push(Panel { x, y, w, h, r });
+    }
+    Ok(Message { page, source, panels, look: look(root.get("look"))? })
+}
+
+/// A panel in px of the display. `x` and `y` count from the top left corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PanelPx {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub radius: f32,
+}
+
+/// A rectangle in GL window coordinates (origin at the bottom left).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl PanelPx {
+    /// The viewport that maps the shader's quad (-1..1) onto the panel; it may reach beyond the display.
+    pub fn viewport(&self, screen_h: i32) -> GlRect {
+        GlRect { x: self.x, y: screen_h - self.y - self.h, w: self.w, h: self.h }
+    }
+
+    /// The part of the panel that lies on the display, with `margin` px around it for the soft edge; None when nothing of the
+    /// panel is on the display.
+    pub fn scissor(&self, screen: (i32, i32), margin: i32) -> Option<GlRect> {
+        let x0 = (self.x - margin).max(0);
+        let y0 = (self.y - margin).max(0);
+        let x1 = (self.x + self.w + margin).min(screen.0);
+        let y1 = (self.y + self.h + margin).min(screen.1);
+        (x1 > x0 && y1 > y0).then_some(GlRect { x: x0, y: screen.1 - y1, w: x1 - x0, h: y1 - y0 })
+    }
+}
+
+/// The panels of a message in px of the display, whose size is `screen`. Panels that do not touch the display are left out.
+pub fn to_display(message: &Message, screen: (i32, i32)) -> Vec<PanelPx> {
+    let sx = screen.0 as f32 / message.page.0;
+    let sy = screen.1 as f32 / message.page.1;
+    let s = sx.min(sy);
+    message
+        .panels
+        .iter()
+        .map(|p| PanelPx {
+            x: (p.x * sx).round() as i32,
+            y: (p.y * sy).round() as i32,
+            w: ((p.w * sx).round() as i32).max(1),
+            h: ((p.h * sy).round() as i32).max(1),
+            radius: p.r * s,
+        })
+        .filter(|p| p.scissor(screen, 0).is_some())
+        .collect()
+}
+
+/// The look scaled to the display (every length of it is in px).
+pub fn look_to_display(look: &Look, message_page: (f32, f32), screen: (i32, i32)) -> Look {
+    let s = (screen.0 as f32 / message_page.0).min(screen.1 as f32 / message_page.1);
+    Look { bezel: look.bezel * s, strength: look.strength * s, frost: look.frost * s, frost_edge: look.frost_edge * s, ..*look }
+}
+
+/// Where a picture lands on the display when it is fitted inside it: scale and offset (`containFit` in `liquid-glass.ts`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    pub scale: f32,
+    pub x: f32,
+    pub y: f32,
+}
+
+pub fn contain_fit(image: (f32, f32), page: (f32, f32)) -> Fit {
+    let scale = (page.0 / image.0).min(page.1 / image.1);
+    Fit { scale, x: (page.0 - image.0 * scale) / 2.0, y: (page.1 - image.1 * scale) / 2.0 }
+}
+
+/// The script that tells the page what the glass is doing. `reason` is plain text of the shell and goes into a JSON string.
+pub fn status_script(active: bool, reason: Option<&str>) -> String {
+    let reason = reason.map_or("null".to_string(), |r| Value::String(r.to_string()).to_string());
+    format!("window.lumonGlass={{active:{active},reason:{reason}}};window.dispatchEvent(new CustomEvent(\"lumonglass\",{{detail:window.lumonGlass}}));")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = r#"{"v":1,"page":{"w":1920,"h":1080},"source":"video","panels":[{"x":120,"y":80,"w":600,"h":300,"r":28}]}"#;
+
+    #[test]
+    fn a_message_is_read_with_the_default_look() {
+        let m = parse(GOOD).unwrap();
+        assert_eq!(m.page, (1920.0, 1080.0));
+        assert_eq!(m.source, Source::Video);
+        assert_eq!(m.panels, vec![Panel { x: 120.0, y: 80.0, w: 600.0, h: 300.0, r: 28.0 }]);
+        assert_eq!(m.look, Look::default());
+    }
+
+    #[test]
+    fn the_look_is_overridden_field_by_field_and_clamped() {
+        let m = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[],"look":{"strength":90,"darken":3,"bezel":0,"frostEdge":20}}"#).unwrap();
+        assert_eq!(m.source, Source::None);
+        assert!(m.panels.is_empty());
+        assert_eq!((m.look.strength, m.look.darken, m.look.bezel, m.look.frost_edge, m.look.dispersion), (90.0, 1.0, 1.0, 20.0, 0.12));
+    }
+
+    #[test]
+    fn the_radius_is_limited_to_half_the_short_side_and_may_be_missing() {
+        let m = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":100,"h":40,"r":90},{"x":0,"y":0,"w":10,"h":10}]}"#).unwrap();
+        assert_eq!((m.panels[0].r, m.panels[1].r), (20.0, 0.0));
+    }
+
+    #[test]
+    fn wrong_messages_are_refused_with_a_reason() {
+        for (text, part) in [
+            ("nope", "not JSON"),
+            (r#"{"page":{"w":1920,"h":1080},"panels":[]}"#, "no protocol version"),
+            (r#"{"v":2,"page":{"w":1920,"h":1080},"panels":[]}"#, "version 2"),
+            (r#"{"v":1,"panels":[]}"#, "no page size"),
+            (r#"{"v":1,"page":{"w":10,"h":10},"panels":[]}"#, "too small"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080}}"#, "no panels list"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080},"source":"art","panels":[]}"#, "unknown source art"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":5}]}"#, "panel 0 has no h"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":0,"h":5}]}"#, "panel 0 has no size"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":"1","y":0,"w":5,"h":5}]}"#, "panel 0.x is not a number"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":1e9,"y":0,"w":5,"h":5}]}"#, "out of range"),
+            (r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[],"look":3}"#, "look is not an object"),
+        ] {
+            let e = parse(text).unwrap_err();
+            assert!(e.contains(part), "{text}: {e}");
+        }
+        assert!(parse(&" ".repeat(MAX_BYTES + 1)).unwrap_err().contains("bytes"));
+        let many = format!(r#"{{"v":1,"page":{{"w":1920,"h":1080}},"panels":[{}]}}"#, vec![r#"{"x":0,"y":0,"w":5,"h":5}"#; MAX_PANELS + 1].join(","));
+        assert!(parse(&many).unwrap_err().contains("more than 8"));
+    }
+
+    #[test]
+    fn panels_are_scaled_to_the_display_and_off_screen_ones_are_dropped() {
+        let m = parse(r#"{"v":1,"page":{"w":1280,"h":720},"panels":[{"x":100,"y":50,"w":400,"h":200,"r":20},{"x":1300,"y":0,"w":50,"h":50}]}"#).unwrap();
+        let panels = to_display(&m, (1920, 1080));
+        assert_eq!(panels, vec![PanelPx { x: 150, y: 75, w: 600, h: 300, radius: 30.0 }]);
+        let look = look_to_display(&Look::default(), m.page, (1920, 1080));
+        assert_eq!((look.bezel, look.strength, look.dispersion), (180.0, 255.0, 0.12));
+    }
+
+    #[test]
+    fn the_viewport_is_flipped_to_gl_and_the_scissor_is_clipped_to_the_display() {
+        let p = PanelPx { x: 100, y: 80, w: 600, h: 300, radius: 28.0 };
+        assert_eq!(p.viewport(1080), GlRect { x: 100, y: 700, w: 600, h: 300 });
+        assert_eq!(p.scissor((1920, 1080), 2), Some(GlRect { x: 98, y: 698, w: 604, h: 304 }));
+        let edge = PanelPx { x: -50, y: 1000, w: 200, h: 200, radius: 10.0 };
+        assert_eq!(edge.scissor((1920, 1080), 2), Some(GlRect { x: 0, y: 0, w: 152, h: 82 }));
+        let outside = PanelPx { x: 1920, y: 0, w: 10, h: 10, radius: 0.0 };
+        assert_eq!(outside.scissor((1920, 1080), 0), None);
+        assert_eq!(outside.scissor((1920, 1080), 2), Some(GlRect { x: 1918, y: 1068, w: 2, h: 12 }));
+    }
+
+    #[test]
+    fn the_video_is_fitted_inside_the_display() {
+        let wide = contain_fit((3840.0, 1600.0), (1920.0, 1080.0));
+        assert_eq!((wide.scale, wide.x, wide.y), (0.5, 0.0, 140.0));
+        let narrow = contain_fit((1440.0, 1080.0), (1920.0, 1080.0));
+        assert_eq!((narrow.scale, narrow.x, narrow.y), (1.0, 240.0, 0.0));
+    }
+
+    #[test]
+    fn the_status_script_sets_the_state_and_dispatches_the_event() {
+        let on = status_script(true, None);
+        assert!(on.starts_with("window.lumonGlass={active:true,reason:null};"));
+        assert!(on.contains("new CustomEvent(\"lumonglass\""));
+        assert!(status_script(false, Some("a \"b\"\n")).contains("reason:\"a \\\"b\\\"\\n\"}"));
+    }
+}

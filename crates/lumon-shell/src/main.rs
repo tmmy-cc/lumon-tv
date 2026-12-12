@@ -10,7 +10,10 @@
 //! ends with status 3, so that its supervisor can start it again. Every two seconds of motion it writes a line with the
 //! flips, the missed refreshes and the longest gap.
 
+mod control;
+mod engage;
 mod flips;
+mod glass;
 mod mode;
 mod options;
 mod wpe;
