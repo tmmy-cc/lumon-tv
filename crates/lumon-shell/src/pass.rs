@@ -1,0 +1,292 @@
+//! The glass pass in the presentation path of the view: takes over `render_buffer` of the view class, composes the frames
+//! while panels are visible, and recomposes with the held page buffer when a new video picture arrives while the page is still.
+//!
+//! The page buffer of the last composed frame is held (not released to the web process) until the next composed frame
+//! replaces it, the way the display holds the buffer of the normal path until the next flip. The extra commit of a new
+//! video picture draws that buffer again; its flip must not look like a frame of the page to WebKit, so the handlers of
+//! `buffer-rendered` are blocked from the commit until the idle after its flip (`gate.rs` keeps page frames out meanwhile).
+
+use crate::compose::{self, Compositor, SourceKind};
+use crate::gate::Gate;
+use crate::{api, glass, run_effects, CONTROL, GLASS_SOURCE, REMAKE_PENDING, VIEW};
+use crate::wpe::{GError, Gboolean, G_SOURCE_CONTINUE, G_SOURCE_REMOVE};
+use std::cell::{Cell, RefCell};
+use std::ffi::{c_uint, c_void};
+use std::ptr::null_mut;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// The `render_buffer` of the view class before the shell took it over (0 until then).
+static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+type RenderBuffer = unsafe extern "C" fn(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut GError) -> Gboolean;
+
+/// How often the shell looks for a new video picture while the pass runs.
+const TICK_MS: c_uint = 12;
+/// An extra commit whose flip is not seen within this time is taken as done.
+const EXTRA_TIMEOUT: Duration = Duration::from_millis(250);
+const SIGNAL_MATCH_ID: c_uint = 1;
+
+thread_local! {
+    static COMPOSER: RefCell<Option<Compositor>> = const { RefCell::new(None) };
+    static GATE: RefCell<Gate> = RefCell::new(Gate::new());
+    static FAILURE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The view and the page buffer of the last composed frame.
+    static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static EXTRA_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    static BLOCKED_SIGNAL: Cell<c_uint> = const { Cell::new(0) };
+    static TICKING: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe fn original() -> RenderBuffer {
+    std::mem::transmute::<usize, RenderBuffer>(ORIGINAL.load(Ordering::SeqCst))
+}
+
+/// Sets the pass up, takes over `render_buffer` of the view class once and starts the look for video pictures.
+pub unsafe fn start() -> Result<(), String> {
+    let api = api();
+    let fns = api.compose.as_ref().ok_or("this WebKit lacks the buffer functions")?;
+    if (fns.webkit_get_minor_version)() < 54 {
+        return Err("the glass pass needs WPE WebKit 2.54".into());
+    }
+    let view = VIEW.get();
+    let wpe_view = if view.is_null() { null_mut() } else { (api.webkit_web_view_get_wpe_view)(view) };
+    if wpe_view.is_null() {
+        return Err("the view has no WPE view yet".into());
+    }
+    let compositor = Compositor::new((fns.wpe_view_get_display)(wpe_view), crate::screen_size(), GLASS_SOURCE.get())?;
+    let slot = (*(wpe_view as *const *mut u8)).add(compose::RENDER_BUFFER_OFFSET) as *mut usize;
+    let hook = hooked_render_buffer as RenderBuffer as usize;
+    if *slot != hook {
+        if *slot == 0 {
+            return Err("the view class has no render_buffer".into());
+        }
+        ORIGINAL.store(*slot, Ordering::SeqCst);
+        *slot = hook;
+    }
+    GATE.with(|g| g.borrow_mut().reset());
+    COMPOSER.with(|c| *c.borrow_mut() = Some(compositor));
+    if !TICKING.replace(true) && GLASS_SOURCE.get() != SourceKind::None {
+        (api.g_timeout_add)(TICK_MS, video_tick, null_mut());
+    }
+    Ok(())
+}
+
+/// Takes the pass down: the held page buffer goes back to the web process and frames reach the display as they come.
+pub unsafe fn stop() {
+    unblock();
+    GATE.with(|g| g.borrow_mut().reset());
+    release_held();
+    COMPOSER.with(|c| *c.borrow_mut() = None);
+}
+
+/// The view is going away: its held buffer is not released into it.
+pub fn forget_held() {
+    HELD.set((0, 0));
+}
+
+unsafe fn release_held() {
+    let (view, buffer) = HELD.replace((0, 0));
+    if view != 0 {
+        if let Some(fns) = api().compose.as_ref() {
+            (fns.wpe_view_buffer_released)(view as *mut c_void, buffer as *mut c_void);
+        }
+    }
+}
+
+/// The page buffer of a composed frame is held and the one before it is given back.
+unsafe fn hold(view: *mut c_void, buffer: *mut c_void) {
+    let (old_view, old) = HELD.replace((view as usize, buffer as usize));
+    if old != 0 && old != buffer as usize {
+        if let Some(fns) = api().compose.as_ref() {
+            (fns.wpe_view_buffer_released)(old_view as *mut c_void, old as *mut c_void);
+        }
+    }
+}
+
+/// `WPEView::buffer-rendered` (not blocked): the display flipped to the commit of the page.
+pub unsafe fn flipped() {
+    GATE.with(|g| g.borrow_mut().flipped());
+}
+
+/// `WPEView::buffer-released`: the display lets go of a buffer. An output buffer of the pass is free again, and while an extra
+/// commit runs this is its flip (WPE emits the release before the rendered signal), which ends in an idle call.
+pub unsafe extern "C" fn released(_view: *mut c_void, buffer: *mut c_void, _data: *mut c_void) {
+    compose::buffer_released(buffer as usize);
+    if GATE.with(|g| g.borrow().extra_running()) {
+        if let Some(fns) = api().compose.as_ref() {
+            (fns.g_idle_add)(finish_extra, null_mut());
+        }
+    }
+}
+
+unsafe fn rendered_signal(view: *mut c_void) -> c_uint {
+    let fns = api().compose.as_ref().expect("the pass runs with the buffer functions");
+    let view_type = **(view as *const *const usize);
+    (fns.g_signal_lookup)(c"buffer-rendered".as_ptr(), view_type)
+}
+
+unsafe fn block(view: *mut c_void) {
+    let fns = api().compose.as_ref().expect("the pass runs with the buffer functions");
+    let id = rendered_signal(view);
+    (fns.g_signal_handlers_block_matched)(view, SIGNAL_MATCH_ID, id, 0, null_mut(), null_mut(), null_mut());
+    BLOCKED_SIGNAL.set(id);
+}
+
+unsafe fn unblock() {
+    let id = BLOCKED_SIGNAL.replace(0);
+    let view = VIEW.get();
+    if id != 0 && !view.is_null() {
+        let wpe_view = (api().webkit_web_view_get_wpe_view)(view);
+        if !wpe_view.is_null() {
+            let fns = api().compose.as_ref().expect("the pass runs with the buffer functions");
+            (fns.g_signal_handlers_unblock_matched)(wpe_view, SIGNAL_MATCH_ID, id, 0, null_mut(), null_mut(), null_mut());
+        }
+    }
+}
+
+/// The idle after the flip of an extra commit: the rendered signal has gone by, the handlers listen again, and a page frame
+/// that arrived meanwhile is presented.
+unsafe extern "C" fn finish_extra(_data: *mut c_void) -> Gboolean {
+    if !GATE.with(|g| g.borrow().extra_running()) {
+        return G_SOURCE_REMOVE;
+    }
+    unblock();
+    EXTRA_SINCE.set(None);
+    if let Some(buffer) = GATE.with(|g| g.borrow_mut().extra_done()) {
+        let wpe_view = (api().webkit_web_view_get_wpe_view)(VIEW.get());
+        if !wpe_view.is_null() && present(wpe_view, buffer as *mut c_void, std::ptr::null(), 0, null_mut()) == 0 {
+            // WebKit was told this frame went to the display and waits for its flip: the view is made again
+            eprintln!("lumon-shell: a deferred page frame was refused");
+            if !REMAKE_PENDING.swap(true, Ordering::SeqCst) {
+                (api().g_timeout_add)(200, crate::remake, null_mut());
+            }
+        }
+    }
+    G_SOURCE_REMOVE
+}
+
+/// The frame of the glass pass for a page buffer; None while no pass runs or no panel is on the scene.
+unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_void), String>> {
+    let message = CONTROL.with(|c| c.borrow().scene().cloned())?;
+    COMPOSER.with(|c| {
+        let mut guard = c.try_borrow_mut().ok()?;
+        let compositor = guard.as_mut()?;
+        let panels = glass::to_display(&message, compositor.size());
+        Some(compositor.frame(buffer, &panels, message.source == glass::Source::Video))
+    })
+}
+
+/// Presents one page buffer: composed when the pass runs, as it is otherwise or when the pass fails.
+unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut GError) -> Gboolean {
+    let original = original();
+    match compose_frame(buffer) {
+        Some(Ok((slot, out))) => {
+            let shown = original(view, out, std::ptr::null(), 0, error);
+            if shown != 0 {
+                GATE.with(|g| g.borrow_mut().committed());
+                hold(view, buffer);
+            } else {
+                COMPOSER.with(|c| {
+                    if let Ok(c) = c.try_borrow() {
+                        if let Some(c) = c.as_ref() {
+                            c.abandon(slot);
+                        }
+                    }
+                });
+            }
+            shown
+        }
+        Some(Err(reason)) => {
+            eprintln!("lumon-shell: the glass frame failed: {reason}; the page goes to the display as it is");
+            FAILURE.with(|f| *f.borrow_mut() = Some(reason));
+            (api().g_timeout_add)(0, pass_failed, null_mut());
+            let shown = original(view, buffer, damage, n_damage, error);
+            if shown != 0 {
+                GATE.with(|g| g.borrow_mut().committed());
+            }
+            shown
+        }
+        None => {
+            let shown = original(view, buffer, damage, n_damage, error);
+            if shown != 0 {
+                GATE.with(|g| g.borrow_mut().committed());
+            }
+            shown
+        }
+    }
+}
+
+/// `render_buffer` of the view while the shell has taken it over.
+unsafe extern "C" fn hooked_render_buffer(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut GError) -> Gboolean {
+    if !GATE.with(|g| g.borrow_mut().page_frame(buffer as usize)) {
+        return 1;
+    }
+    present(view, buffer, damage, n_damage, error)
+}
+
+unsafe extern "C" fn pass_failed(_data: *mut c_void) -> Gboolean {
+    if let Some(reason) = FAILURE.with(|f| f.borrow_mut().take()) {
+        run_effects(CONTROL.with(|c| c.borrow_mut().pass_failed(&reason, Instant::now())));
+    }
+    G_SOURCE_REMOVE
+}
+
+/// Every few milliseconds: a new video picture while the page is still gets a commit of its own.
+unsafe extern "C" fn video_tick(_data: *mut c_void) -> Gboolean {
+    if COMPOSER.with(|c| c.try_borrow().map_or(true, |c| c.is_none())) {
+        TICKING.set(false);
+        return G_SOURCE_REMOVE;
+    }
+    if let Some(since) = EXTRA_SINCE.get() {
+        if since.elapsed() > EXTRA_TIMEOUT {
+            eprintln!("lumon-shell: the flip of an extra glass commit was not seen; going on");
+            finish_extra(null_mut());
+        }
+        return G_SOURCE_CONTINUE;
+    }
+    let (view, held) = HELD.get();
+    if held == 0 || !GATE.with(|g| g.borrow().can_extra()) {
+        return G_SOURCE_CONTINUE;
+    }
+    if CONTROL.with(|c| c.borrow().scene().is_none()) {
+        return G_SOURCE_CONTINUE;
+    }
+    let changed = COMPOSER.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(|c| c.video_changed())));
+    match changed {
+        Some(Ok(true)) => {}
+        Some(Err(e)) => {
+            eprintln!("lumon-shell: polling the video failed: {e}");
+            return G_SOURCE_CONTINUE;
+        }
+        _ => return G_SOURCE_CONTINUE,
+    }
+    match compose_frame(held as *mut c_void) {
+        Some(Ok((slot, out))) => {
+            block(view as *mut c_void);
+            GATE.with(|g| g.borrow_mut().begin_extra());
+            EXTRA_SINCE.set(Some(Instant::now()));
+            let shown = original()(view as *mut c_void, out, std::ptr::null(), 0, null_mut());
+            if shown == 0 {
+                unblock();
+                GATE.with(|g| g.borrow_mut().reset());
+                EXTRA_SINCE.set(None);
+                COMPOSER.with(|c| {
+                    if let Ok(c) = c.try_borrow() {
+                        if let Some(c) = c.as_ref() {
+                            c.abandon(slot);
+                        }
+                    }
+                });
+                eprintln!("lumon-shell: the display refused an extra glass commit");
+            }
+        }
+        Some(Err(reason)) => {
+            eprintln!("lumon-shell: the glass frame failed: {reason}");
+            FAILURE.with(|f| *f.borrow_mut() = Some(reason));
+            (api().g_timeout_add)(0, pass_failed, null_mut());
+        }
+        None => {}
+    }
+    G_SOURCE_CONTINUE
+}
