@@ -37,6 +37,8 @@ import urllib.request
 import numpy as np
 from PIL import Image, ImageDraw
 
+from soak_logic import frozen as picture_frozen, holes_judged, visible
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CHROOT = "/storage/wpe"
 STORE = CHROOT + "/storage"
@@ -601,33 +603,38 @@ def part_soak(box, args, out, scratch, run):
     try:
         session.wait_for(lambda: box.probe() is not None, 60)
         start = time.time()
-        last_check, last_flips, last_probe = time.time(), flips_logged(box), (box.probe() or {}).get("probe", 0)
+        last_check, last_flips = time.time(), flips_logged(box)
         last_capture = 0
+        last_visible, visible_changes = visible((box.probe() or {}).get("state", {})), 0
         while time.time() - start < seconds:
             state = (box.probe() or {}).get("state", {})
+            if visible(state) != last_visible:
+                last_visible, visible_changes = visible(state), visible_changes + 1
             box.key(safe_key(state))
             time.sleep(random.uniform(0.6, 1.8))
             now = time.time()
             if now - last_check >= 15:
-                # frozen: the page reported new states (it changed what it shows) and no frame reached the display;
-                # a key at the end of a row changes nothing and is not counted
-                flips, probe = flips_logged(box), (box.probe() or {}).get("probe", 0)
-                if probe >= last_probe + 2 and flips == last_flips:
+                # frozen: the page changed what it shows (focus, screen, menu; not the playback position, which changes under a
+                # video with nothing drawn) at least twice and no frame reached the display
+                flips = flips_logged(box)
+                if picture_frozen(visible_changes, last_flips, flips):
                     frozen.append(round(now - start))
-                last_check, last_flips, last_probe = now, flips, probe
+                last_check, last_flips, visible_changes = now, flips, 0
             if now - last_capture >= 60:
                 last_capture = now
+                before = (box.probe() or {}).get("state", {})
                 geometry = box.capture("/tmp/rc-soak")
                 local = os.path.join(folder, "capture-%02d.raw.gz" % captures)
                 box.copy_from("/tmp/rc-soak.raw.gz", local)
                 pixels = load_capture(local, *geometry)
                 state = (box.probe() or {}).get("state", {})
-                holes = int((pixels[:, :, 3] < 200).sum()) if state.get("route") != "player" else None
+                # a count belongs to the screen only when the screen did not change while the plane was read
+                holes = int((pixels[:, :, 3] < 200).sum()) if holes_judged(before, state) else None
                 to_png(pixels, os.path.join(folder, "capture-%02d.png" % captures), 4)
                 os.remove(local)
                 captures += 1
                 samples.append({"minute": round((now - start) / 60, 1), "pss": box.pss(), "flips": flips_logged(box), "refusals": refusals(box),
-                                "screen": describe(state), "transparent_pixels_off_player": holes})
+                                "screen": describe(before), "transparent_pixels_off_player": holes})
                 log("soak %d: minute %.0f, %s" % (run, (now - start) / 60, samples[-1]["pss"]))
     finally:
         session_log = session.stop()
@@ -747,7 +754,7 @@ def report(out, args, results, display):
                 lines.append("Display: %s flips, %s refreshes missed, %s fps while moving, longest gap %s ms." % k)
             lines += ["Page: mean %s fps; home transitions %s fps." % ((n.get("page") or ["?"])[0], (n.get("home") or ["?"])[0]), ""]
         elif part == "soak":
-            lines += ["%s minutes. Frozen picture (the page changed its state twice, no flips for 15 s) at: %s. Refused frames: %s. Browser restarts: %d." % (
+            lines += ["%s minutes. Frozen picture (the page changed what it shows twice, no flips for 15 s) at: %s. Refused frames: %s. Browser restarts: %d." % (
                 result["minutes"], result["frozen_at_s"] or "never", result["refusals"], result["restarts"]),
                 "Memory (PSS of the browser processes): %s MB at the first capture, %s MB at the last, trend %+.2f MB per minute." % (
                     result["pss_first"], result["pss_last"], result["pss_slope_mb_per_min"]), "",
