@@ -217,7 +217,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .logo-dolby .words b { font: 800 13px/13px Inter; letter-spacing: 0.22em; }
 .logo-dolby .words i { font: 600 20px/22px Inter; letter-spacing: 0.12em; font-style: normal; }
 
-/* ---------- text entry: a row of characters under a fixed focus point ---------- */
+/* ---------- text entry (Apple TV style): a row of characters under a fixed focus point ---------- */
 .entry { position: absolute; inset: 0; background: rgb(6, 7, 10); z-index: 20; }
 .entry .entry-label { position: absolute; left: 0; right: 0; top: 210px; text-align: center; font: 600 34px/44px Inter; color: var(--text-dim); }
 .entry .entry-field { position: absolute; left: 260px; right: 260px; top: 290px; height: 110px; border-radius: 24px; background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.16); padding: 0 36px; box-sizing: border-box; font: 500 52px/110px Inter; white-space: nowrap; overflow: hidden; text-align: center; }
