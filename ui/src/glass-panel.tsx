@@ -225,6 +225,22 @@ class Layer {
     }
   }
 
+  /** Draws again whatever the signature says. */
+  redraw(): void {
+    this.signature = "";
+    this.invalidate();
+  }
+
+  /** The panels over the video of this layer, in page px, back to front. */
+  videoRects(): { x: number; y: number; w: number; h: number; r: number }[] {
+    const out: { x: number; y: number; w: number; h: number; r: number }[] = [];
+    for (const panel of [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))) {
+      const rect = panel.video ? layoutRect(panel.el) : null;
+      if (rect) out.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, r: panel.radius });
+    }
+    return out;
+  }
+
   invalidate(): void {
     if (this.scheduled) return;
     this.scheduled = true;
@@ -247,9 +263,12 @@ class Layer {
     if (!renderer || !canvas) return;
     const order = [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     const items: { panel: Panel; rect: Rect; backdrop: Backdrop }[] = [];
+    const native = nativeActive();
     for (const panel of order) {
       const rect = layoutRect(panel.el);
       if (!rect) continue;
+      // the shell draws the panels over the video while it is active
+      if (native && panel.video) continue;
       let backdrop: Backdrop = { kind: "none" };
       if (panel.video) {
         if (this.frame) backdrop = { kind: "video", frame: this.frame };
@@ -261,6 +280,7 @@ class Layer {
     }
     const signature = items.map(({ panel, rect, backdrop }) =>
       `${rect.x},${rect.y},${rect.w},${rect.h},${panel.radius},${backdrop.kind},${backdrop.kind === "art" ? panel.src : backdrop.kind === "video" ? backdrop.frame.pts : ""}`).join("|");
+    postNative();
     if (signature === this.signature) return;
     this.signature = signature;
     try {
@@ -272,6 +292,44 @@ class Layer {
       console.warn(String(error));
     }
   }
+}
+
+/** The shell of the box draws the glass over the video itself, under the page (docs/wpe-on-coreelec.md, "The glass layer of the
+ * shell"): it offers a script message handler `glass`, receives the rectangles of the panels over the video and answers with
+ * `window.lumonGlass = {active, reason}` and the event `lumonglass`. While it is active the page does not draw those panels. */
+type NativeHandler = { postMessage(message: string): void };
+function nativeHandler(): NativeHandler | null {
+  const w = window as unknown as { webkit?: { messageHandlers?: { glass?: NativeHandler } } };
+  return w.webkit?.messageHandlers?.glass ?? null;
+}
+export function nativeActive(): boolean {
+  return Boolean((window as unknown as { lumonGlass?: { active?: boolean } }).lumonGlass?.active);
+}
+/** The most panels one message of the shell's protocol may carry. */
+const NATIVE_MAX = 16;
+let nativeSent = "";
+/** Posts the panels over the video of every layer (base layer first, so that a dialog is in front) when they changed. */
+function postNative(): void {
+  const handler = nativeHandler();
+  if (!handler) return;
+  const rects: { x: number; y: number; w: number; h: number; r: number }[] = [];
+  for (const name of ["base", "top"]) for (const r of layers[name]?.videoRects() ?? []) rects.push(r);
+  const list = rects.slice(0, NATIVE_MAX);
+  const text = JSON.stringify({ v: 1, page: PAGE, source: "video", panels: list });
+  if (text === nativeSent) return;
+  nativeSent = text;
+  try {
+    handler.postMessage(text);
+  } catch (error) {
+    console.warn(String(error));
+  }
+}
+if (typeof window !== "undefined") {
+  // the shell answers every message and every change of its state with this event: the layers draw again (or stop drawing the
+  // panels over the video)
+  window.addEventListener("lumonglass", () => { for (const l of Object.values(layers)) l.redraw(); });
+  // the first message asks for the current state
+  setTimeout(postNative, 0);
 }
 
 const layers: Record<string, Layer> = {};
