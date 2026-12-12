@@ -76,24 +76,29 @@ been tried against it.
 
 ## 9. Glass inside WebKit
 
-The feasibility is settled in [docs/webkit-glass.md](docs/webkit-glass.md): the patches compile, the SkSL matches the WebGL render.
-Open, in this order:
+The patched WebKit is built by Nix (`packages.aarch64-linux.wpewebkit-glass`) and runs from a Nix closure that carries its own glibc and
+libraries and takes only the kernel and the Mali blob from the box; the same closure becomes the service of the NixOS image of the
+section below. The details are in [docs/webkit-glass.md](docs/webkit-glass.md): the patches compile into a working library, and the
+headless smoke test draws the glass like the Skia harness. Open, in this order:
 
-1. Build and try (about 2 days): one full build of the patched `libWPEWebKit` on an aarch64 host with 8 or more cores and 12 GB
-   (about 1 to 2 hours the first time, minutes for a change of the patches with a warm ccache), a test page with `backdrop-filter:
-   lumon-glass()` on the box, the SkSL against the Skia of the web process (m154), the frame cost of the 1540x940 panel on the Mali G310.
-2. The page glass in CSS (about 3 days): `GlassPanel` and the snapshot of dialogs give way to the filter; the shell draws glass only
-   over the video until step 4.
-3. Packaging (about 1.5 days): `build-rootfs-next.sh` installs the built `libwpewebkit-2.0-1` instead of the Debian one, a pinned
-   rebuild when Debian updates `wpewebkit`.
+1. The test on the box (about 1 day): `tools/webkit/nix-on-box-smoke.sh` runs the closure in a throw-away directory with the glass
+   test page and captures the display plane (it stops `lumon.service` for a minute). Then the frame cost of the 1540x940 panel on the
+   Mali G310 and the SkSL against the Skia of the web process (m154).
+2. The page glass in CSS (about 3 days): `GlassPanel` and the snapshot of dialogs give way to the filter, selected by an argument of
+   `lumon-shell` until it has proved itself; the shell keeps drawing glass over the video.
+3. The closure as the player (about 1.5 days): `supervise.sh` starts `lumon-shell` from the closure in place of the Debian root filesystem
+   `/storage/wpe-next`, the Mali blob comes from the box into the closure's package (`tools/nix/linux-builder.sh add-file`), fonts and
+   the types of files are in the closure. A pinned rebuild when nixpkgs updates WebKit.
 4. The video as the root backdrop of the glass (about 7 days, the risk of the plan): the shell hands the plane descriptors of
    `/dev/vframe_dmabuf` to the web process over a Unix socket; the compositor imports them as 4-byte-texel images, runs `vframe.sksl`
    once per picture into an RGBA8 image and paints it under the backdrop subtree of the glass layers, a `CompositionReason::VideoFrame`
-   per picture damages those layers. The alternative of splitting the page into layer buffers for a glass pass in the shell touches the web
-   process, the IPC, the WPE Platform API and the shell, and gives up the direct scanout of the page buffer; it is not planned.
+   per picture damages those layers. Splitting the page into layer buffers for a glass pass in the shell touches the web process, the
+   IPC, the WPE Platform API and the shell, and gives up the direct scanout of the page buffer; it is not planned.
 
-Decisions: a patched WebKit to maintain (about 550 added lines in 18 files, conflicts to expect in `SkiaCompositingLayer*` at every
-update of Debian's package), a build host, and whether the video glass goes this way or stays with the shell.
+Decisions: a patched WebKit to maintain (about 460 added lines in 18 files; `SkiaCompositingLayer*` is new code that changes with
+every release, so expect conflicts at each update of nixpkgs' WebKit), and whether the video glass goes this way or stays with the shell.
+Main risk of the NixOS image: the Mali blob (r44p0 for the vendor 5.15 kernel with `mali_kbase`) has to stay a package of its own that
+provides EGL, GLESv2 and GBM, with libwayland 0.26.
 
 ## Naming and a system of its own
 
