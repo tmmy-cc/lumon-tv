@@ -149,7 +149,12 @@ for the shell.
   `lumon-server`.
 - `tools/webkit/nix-on-box-smoke.sh` runs the closure on the box in `/storage/lumon-nix-test` (bind mounts of `/dev`, `/proc`, `/sys` and
   `/run/udev`, the page served by the box's Python), captures the display plane with `tools/wpe/fb-dump.py` and removes everything again. It
-  stops `lumon.service` for the minute of the test, because the player owns the display, and starts it again.
+  refuses to run unless `/api/player` is idle, stops `lumon.service` for the test, because the player owns the display, and starts it again
+  also when it fails. On the box (Mali blob identical to the packaged one, SHA-256 `bbcc35ca...`): the shell from the closure shows its first
+  frame 1 to 2.5 s after the start, the UI process and the web process have `libMali.so` mapped, the plane (1920x1080 XR24) shows the glass
+  with a mean difference of 0.02 of 255 inside the panel against the Skia harness (99th percentile 1.0, flat top identical, area outside
+  identical; `glass-harness/reference/webkit-nix-box.png`). Resident memory: UI process 52 MB, web process 245 MB, network process 51 MB.
+  WebGL reports the renderer "Apple GPU", a name that WebKit gives to every GPU.
 
 ## The video layer as a backdrop
 
