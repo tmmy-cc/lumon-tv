@@ -1,5 +1,5 @@
 /**
- * Text entry in the style of the Apple TV: one row of characters that scrolls under a fixed focus point.
+ * Text entry in one row of characters that scrolls under a fixed focus point.
  * Left and right choose, up and down switch between lowercase, uppercase, digits and symbols, select adds
  * the character. The first items of the row are the actions (done, delete, space), and fields that take an
  * address start with shortcuts for its scheme. Pure functions; the component is in keyboard.tsx.
