@@ -1,8 +1,84 @@
-# Reading the video layer of 10-bit HEVC
+# The frame of the video layer
 
-`/dev/amvideocap0` returns a scrambled picture for HEVC on the S7D box. This directory holds the evidence, a userspace
-reader (`crates/vframe-cap`) and a loadable kernel module (`amvideocap_cpu.ko`) that read the frame correctly. Neither
+`/dev/amvideocap0` returns a scrambled picture for HEVC on the S7D box. This directory holds the evidence for that, two
+readers that copy the frame into user space (`crates/vframe-cap` and `amvideocap_cpu.ko`; both are debugging and
+fallback tools), and `vframe_dmabuf.ko`, which hands the planes of the frame to the GPU without a copy. None of them
 needs a kernel image change or a flash.
+
+- [vframe_dmabuf: the planes as dma-bufs for the GPU](#vframe_dmabuf)
+- [Why `/dev/amvideocap0` fails](#why-devamvideocap0-fails)
+- [The two readers that copy](#the-two-readers)
+
+## vframe_dmabuf
+
+`vframe_dmabuf.ko` creates `/dev/vframe_dmabuf` (mode 0600). An ioctl returns two read-only dma-bufs over the 8-bit
+planes the decoder wrote for the frame on the video layer, the luma plane and the interleaved chroma plane, with what a
+shader needs: no pixel passes through the CPU. With `double_write_mode` 3 (set before the playback starts) every HEVC
+frame has such an uncompressed quarter-size copy; the display keeps the 10-bit AFBC picture.
+
+```c
+#include "tools/kernel/dmabuf/vframe_dmabuf.h"
+struct vfd_get_frame a = { .size = sizeof a, .timeout_ms = 100, .last_pts = last };
+ioctl(fd, VFD_IOC_GET_FRAME, &a);   /* _IOWR('F', 1, struct vfd_get_frame), 88 bytes */
+```
+
+| Field | Meaning |
+|-------|---------|
+| in `size`, `timeout_ms`, `last_pts` | `sizeof` of the struct; how long to wait (at most 1000 ms; 0 does not wait); the `pts` of the frame the caller has, so that the call returns the next one (0 returns the current frame) |
+| out `pts` | `pts_us64` of the frame |
+| out `width`, `height` | size of the plane in luma samples (960x540 for a 4K film with `double_write_mode` 3) |
+| out `video_width`, `video_height` | the picture size on the video layer (3840x2160), for the aspect fit |
+| out `format` | `VFD_FORMAT_NV12` or `VFD_FORMAT_NV21` (the order of the chroma pair) |
+| out `range`, `matrix`, `signal` | `VFD_RANGE_*` limited or full; `VFD_MATRIX_*` BT.601, BT.709, BT.2020; `VFD_SIGNAL_*` SDR, PQ, HLG |
+| out `y_fd`, `y_offset`, `y_pitch`, `y_size` | luma dma-buf; line n starts at `y_offset + n * y_pitch`; bytes the dma-buf covers |
+| out `uv_fd`, `uv_offset`, `uv_pitch`, `uv_size` | the same for the chroma plane, `height / 2` lines of `width` bytes |
+
+- **Waiting for the next frame.** A thread that blocks in the ioctl with `last_pts` set and a timeout of 100 ms wakes up
+  within about 2 ms of a new frame. The device has no `poll`.
+- **No frame.** `ENODATA` when nothing is on the video layer, `ETIMEDOUT` when no new frame came in time. `EOPNOTSUPP`
+  when the frame has no readable planes (compressed without a double-write copy, 10-bit, blocked layout, 4:2:2,
+  larger than 1920x1088); the page then does without the video behind the glass. `EAGAIN` when the frame changed while
+  its pages were taken: ask again. `EBUSY` when 16 dma-bufs are already held.
+- **File descriptors.** Both are close-on-exec and belong to the caller, who closes them after `eglCreateImage` (the
+  image keeps its own reference) or after the frame is drawn. The two descriptors of a frame are independent dma-bufs.
+- **Importing.** Two EGL images with `EGL_LINUX_DMA_BUF_EXT`: the luma plane as `DRM_FORMAT_R8` at `width` x `height`
+  and the chroma plane as `DRM_FORMAT_GR88` at `width / 2` x `height / 2`, each with its fd, offset and pitch; bound
+  with `glEGLImageTargetTexture2DOES` to two `sampler2D`. In the shader `.r` of the luma texture is Y, `.rg` of the
+  chroma texture is (U, V) for NV12 and (V, U) for NV21; limited range is `(Y - 16/255) * 255/219` and
+  `(C - 128/255) * 255/224`. One `DRM_FORMAT_NV12` image with `samplerExternalOES` is the other way, if the driver
+  accepts it (`vframe-gl-test` tries both).
+- **Lifetime.** Each dma-buf holds a reference on every page of its plane. The decoder may free or reuse the buffer
+  while the GPU still maps it; the pages then stay allocated (they are not given to anyone else) and the GPU reads
+  whatever the decoder or its successor wrote there, at worst a torn picture. Only pages that no one else uses are
+  accepted: a page that is mapped, anonymous, in the page cache, on an LRU list or a slab object makes the ioctl fail,
+  and the check runs after the references are taken and again after the frame is confirmed as still on the layer.
+  The module cannot be removed while a dma-buf exists (`rmmod` fails with "in use"). A client that holds a frame
+  after the playback ended keeps the pages of a freed decoder buffer pinned until it closes the descriptors; the next
+  decoder start can then fail to get that memory, so a client closes its frames within a frame or two.
+- **Cache.** The decoder writes through its own DMA and the CPU never touches the planes, so the mapping for the GPU
+  skips cache maintenance (`DMA_ATTR_SKIP_CPU_SYNC`).
+- **Read only.** The dma-bufs are exported read-only, but the GPU's import decides what it maps; a client only
+  samples them.
+
+`crates/vframe-gl-test` (`vframe-gl-test`) is the test client: `probe` prints the EGL and GL strings and the extensions
+that matter, `fake` renders synthetic planes through the shader, `udmabuf` does the same through real dma-bufs made
+with `/dev/udmabuf`, `grab` imports the frame of the video layer and writes it as a PPM (the only place where pixels are
+read back), and `soak` imports and renders every new frame and reports the time per import, the frame rate, the CPU
+time and the memory. `--mode planes|external` chooses the import, `--platform default|surfaceless|gbm:/dev/dri/renderD128`
+the EGL platform.
+
+### Load, use, unload
+
+```
+insmod /storage/vframe_dmabuf.ko        # silent on success: ls -l /dev/vframe_dmabuf
+...                                     # a client calls VFD_IOC_GET_FRAME
+rmmod vframe_dmabuf                     # fails while a dma-buf of the module exists; close the clients first
+```
+
+The module stays loaded until `rmmod` or a reboot; nothing is written to `/flash` or `/storage` by it. A refused load
+names the symbol whose CRC disagrees ("disagrees about version of symbol") and changes nothing. If the kernel logs an
+oops, `reboot` clears everything. The CRCs of 18 of the 33 imported symbols are confirmed against the box; the others
+come from the offline build of the same sources.
 
 ## Why `/dev/amvideocap0` fails
 
@@ -35,7 +111,9 @@ plane addresses go to the `VD1_IF0_BADDR_*` registers and `get_layer_display_can
 names other canvases (the capture read 0x58/0x59, the layer used 0x5e/0x5f). The HEVC decoder gives `canvas0Addr = -1`
 and the planes only in `canvas0_config[]`. GE2D also has no 10-bit input.
 
-## The two readers
+## The two readers that copy
+
+Both readers copy the planes into user space; the GPU path above does not.
 
 Both read the frame on the layer from the `vframe_s` in `cur_dispbuf[0]` and convert the linear planes on the CPU with
 the same algorithm: 8-bit and P010 NV12/NV21, linear, 32x32 and 64x32 layouts, BT.601/709/2020 and limited or full
