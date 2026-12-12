@@ -362,3 +362,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* elements that are a drop of glass drawn by the shader: their own tint and rim go away, their text and focus colours stay */
 .tab.cur.gl:not(.focus), .pill.gl:not(.f) { background: transparent; box-shadow: none; }
 .gb.gl .glass { background: none; box-shadow: none; }
+
+/* the screen under the dialogs: one box, so that a hole can be cut out of all of it (the glass of a dialog drawn by the shell) */
+.scene { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+#stage.holed { background: transparent; }

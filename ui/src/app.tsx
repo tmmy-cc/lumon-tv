@@ -7,7 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
-import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassEnabled } from "./glass-panel";
+import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassEnabled, useSnapshotGate } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
@@ -1325,17 +1325,22 @@ export function App() {
   // the setting of the liquid glass is read by the elements while they render
   setGlassEnabled((s.settings ?? defaultSettings).liquidGlass);
   const backdrop = backdropId(s);
+  // a dialog over the home or details screen opens when the shell has taken a snapshot of the screen beneath it
+  const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "power" || (s.dialog === "item" && s.itemMenu !== null));
+  const dialogReady = useSnapshotGate(dialogOpen);
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
-      {backdrop && <Backdrop id={backdrop} />}
-      {glassSupported() && <GlassCanvas layer="base" />}
-      {s.route === "home" && <Home s={s} />}
-      {s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
-      {s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
-      {s.dialog === "item" && s.itemMenu && <ItemMenuDialog s={s} />}
-      {s.route === "home" && s.dialog === null && s.kb && <Keyboard kb={s.kb} />}
-      {s.route === "detail" && <Detail s={s} />}
-      {s.route === "player" && <Player s={s} />}
+      <div className="scene">
+        {backdrop && <Backdrop id={backdrop} />}
+        {glassSupported() && <GlassCanvas layer="base" />}
+        {s.route === "home" && <Home s={s} />}
+        {s.route === "home" && s.dialog === null && s.kb && <Keyboard kb={s.kb} />}
+        {s.route === "detail" && <Detail s={s} />}
+        {s.route === "player" && <Player s={s} />}
+      </div>
+      {dialogReady && s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
+      {dialogReady && s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
+      {dialogReady && s.dialog === "item" && s.itemMenu && <ItemMenuDialog s={s} />}
       {splash && <Splash onDone={() => setSplash(false)} />}
     </div>
   );

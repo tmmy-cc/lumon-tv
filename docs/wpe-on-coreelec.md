@@ -190,3 +190,13 @@ channels and a wider frost the nearer the edge; the profile is `edgeProfile` (ze
   8-bit NV21 frame (the display becomes 8-bit); `3` keeps the 10-bit AFBC picture on the display and adds an
   uncompressed 960x540 NV21 copy in `canvas0_config`. `tools/kernel/README.md` describes the two readers that take the
   frame from there (`vframe-cap` and the `amvideocap_cpu` module).
+
+### The page side of the dialogs over a screen
+
+With the shell's glass (`window.webkit.messageHandlers.glass`) a dialog on the home or details screen opens in four steps
+(`useSnapshotGate` in `ui/src/glass-panel.tsx`): the page renders a frame without the dialog, waits two animation frames, posts
+`{op:"snapshot", id}` and waits up to 600 ms for `window.lumonGlass.snapshot === id`; then it shows the dialog and posts the
+dialog's panels with `source:"page"` and the scrim of the dialog layer. The shell draws the glass of those panels from the
+snapshot under the page, so the page cuts the screen beneath the dialog and the scrim out where the glass is (a `clip-path` hole
+on `.scene` and `.dialog-scrim`, with the stage background transparent). When the dialog closes the page posts `snapshot` id 0.
+Without an answer the dialog keeps the artwork glass of the page. `?mockshell=1` stands in for the shell on a desktop.
