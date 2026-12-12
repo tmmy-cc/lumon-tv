@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>lumon-glass bench</title>
+<!-- The cost of a backdrop-filter: lumon-glass() over a backdrop that moves on every frame. Query: w, h (the panel, px; 1540x940 is the settings
+     dialog, 800x600 the power dialog), n (stacked panels, each a layer of its own), look (the seven arguments), mode (glass | blur | custom (look is the whole filter) | none; blur is backdrop-filter: blur(20px) as a
+     reference), seconds. The page measures the intervals of requestAnimationFrame and posts one line to /telemetry when it is done. -->
+<style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #20242c; }
+  #track { position: absolute; left: 0; top: 0; width: 6000px; height: 1080px; animation: slide 4s linear infinite; will-change: transform; }
+  .card { position: absolute; top: 0; width: 300px; height: 1080px; }
+  @keyframes slide { from { transform: translateX(0); } to { transform: translateX(-600px); } }
+  .glass { position: absolute; will-change: transform; border-radius: 48px; }
+</style>
+<div id="track"></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const w = +(q.get("w") || 1540), h = +(q.get("h") || 940), n = +(q.get("n") || 1), mode = q.get("mode") || "glass", seconds = +(q.get("seconds") || 8);
+  const track = document.getElementById("track");
+  for (let i = 0; i < 20; i++) {
+    const c = document.createElement("div");
+    c.className = "card";
+    c.style.left = i * 300 + "px";
+    c.style.background = `linear-gradient(${i * 37 % 360}deg, hsl(${i * 47 % 360} 60% 40%), hsl(${i * 47 % 360 + 60} 60% 20%))`;
+    track.appendChild(c);
+  }
+  const bezel = 0.25 * Math.min(w, h);
+  const look = mode === "glass" ? `lumon-glass(${q.get("look") || "0.25 1.4167 0.12 2 0.1 0.24 0.03"})` : mode === "blur" ? "blur(20px)" : mode === "custom" ? q.get("look") : "none";
+  for (let i = 0; i < n && mode !== "none"; i++) {
+    const g = document.createElement("div");
+    g.className = "glass";
+    g.style.cssText = `left:${(1920 - w) / 2}px;top:${(1080 - h) / 2}px;width:${w}px;height:${h}px;backdrop-filter:${look}`;
+    document.body.appendChild(g);
+  }
+  const times = [];
+  let last = 0, start = 0;
+  const frame = (t) => {
+    if (!start) start = t;
+    if (last) times.push(t - last);
+    last = t;
+    if (t - start < seconds * 1000) requestAnimationFrame(frame);
+    else {
+      const s = times.slice(5).sort((a, b) => a - b);
+      const pct = (p) => s[Math.min(s.length - 1, Math.floor(p * s.length))].toFixed(1);
+      fetch("/telemetry", { method: "POST", body: `bench w=${w} h=${h} n=${n} mode=${mode} look=${q.get("look") || "default"} frames=${s.length} median=${pct(0.5)} p95=${pct(0.95)} p99=${pct(0.99)} over20=${s.filter((x) => x > 20).length} max=${s[s.length - 1].toFixed(1)}` });
+    }
+  };
+  requestAnimationFrame(frame);
+</script>
