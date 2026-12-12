@@ -714,13 +714,15 @@ function Splash({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** The artwork behind a dialog on the home or details screen: what the liquid glass bends. `null` on the player, where the
- * video lies behind (the page is transparent there and there is nothing to sample), and without WebGL. */
+/** The artwork behind a dialog on the home or details screen: what the liquid glass bends. On the player the video lies behind
+ * (the page is transparent there and there is nothing to sample) and the result is "", the translucent glass. `null` without
+ * WebGL, where the CSS glass stays. */
 function glassArt(s: State): string | null {
-  if (!glassSupported() || s.route === "player") return null;
+  if (!glassSupported()) return null;
+  if (s.route === "player") return "";
   const row = s.zone === "tabs" ? 0 : s.row;
   const item = s.route === "detail" ? itemById(s.detailId) : s.rows[row]?.items[s.cols[row] ?? 0];
-  return item ? art(artOwner(item), "backdrop.jpg") : null;
+  return item ? art(artOwner(item), "backdrop.jpg") : "";
 }
 
 /** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
@@ -734,8 +736,8 @@ function SettingsDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      <div className={cx("dialog settings", Boolean(glass) && "gl")}>
-        {glass && <LiquidGlass src={glass} />}
+      <div className={cx("dialog settings", glass !== null && "gl")}>
+        {glass !== null && <LiquidGlass src={glass} />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
@@ -775,8 +777,8 @@ function ItemMenuDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      <div className={cx("dialog power", Boolean(glass) && "gl")}>
-        {glass && <LiquidGlass src={glass} />}
+      <div className={cx("dialog power", glass !== null && "gl")}>
+        {glass !== null && <LiquidGlass src={glass} />}
         <div className="stitle">{menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
@@ -801,8 +803,8 @@ function PowerDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      <div className={cx("dialog power", Boolean(glass) && "gl")}>
-        {glass && <LiquidGlass src={glass} />}
+      <div className={cx("dialog power", glass !== null && "gl")}>
+        {glass !== null && <LiquidGlass src={glass} />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
@@ -999,7 +1001,8 @@ function Player({ s }: { s: State }) {
         </div>
         {s.menu === "info" && <InfoWindow rows={menuList} top={s.menuIdx} />}
         {s.menu && s.menu !== "info" && (
-          <div className="menu" key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
+          <div className={cx("menu", glassSupported() && "gl")} key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
+            {glassSupported() && <LiquidGlass src="" radius={28} tick={shownRows} />}
             <div className="head">{menuTitle(s.menu)}</div>
             {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
             <div className="menu-view" style={{ top: 84, height: shownRows * 76 }}>

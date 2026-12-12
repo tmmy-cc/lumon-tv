@@ -102,6 +102,23 @@ void main() {
   // the lens: nothing in the middle, a steep bend at the rim (a circular bevel profile)
   float bend = 1.0 - sqrt(1.0 - pow(1.0 - depth, 2.0));
   vec2 shift = -n * bend * strength;                     // the background is seen from further inside
+  // light from the top left: a bright thin rim, a soft one on the far side, a glow in the bevel
+  vec2 light = normalize(vec2(-0.55, -0.83));
+  float toward = dot(n, light);
+  float rim = 1.0 - smoothstep(0.0, 3.2, -d);
+  float rim2 = 1.0 - smoothstep(0.0, 9.0, -d);
+  if (u_cover.w < 0.5) {
+    // no artwork behind (the video lies there and the page cannot read it): a translucent dark panel that the video shows
+    // through, with the same lit rim, bevel glow and top highlight as the lens
+    float body = 0.70 + 0.12 * pow(1.0 - depth, 2.0);
+    float glow = rim * (0.30 + 0.75 * max(toward, 0.0)) + rim * 0.20 * max(-toward, 0.0) + rim2 * 0.10 * max(toward, 0.0)
+               + pow(1.0 - depth, 3.0) * (0.06 + 0.12 * max(toward, 0.0))
+               + 0.05 * (1.0 - smoothstep(0.0, 160.0, p.y)) * smoothstep(0.0, 6.0, -d);
+    float alpha = clamp(body + glow, 0.0, 1.0);
+    vec3 pre = min(vec3(0.05, 0.06, 0.09) * body + vec3(glow), vec3(alpha));
+    gl_FragColor = vec4(pre, alpha) * aa;
+    return;
+  }
   vec2 at = u_origin + p;
   vec3 col;
   col.r = frosted(at + shift * (1.0 + disp), u_look2.x).r;
@@ -110,11 +127,6 @@ void main() {
   // tint: darker for the text, a lift towards white
   col = mix(col, vec3(0.05, 0.06, 0.09), u_look2.y);
   col += u_look2.z;
-  // light from the top left: a bright thin rim, a soft one on the far side, a glow in the bevel
-  vec2 light = normalize(vec2(-0.55, -0.83));
-  float toward = dot(n, light);
-  float rim = 1.0 - smoothstep(0.0, 3.2, -d);
-  float rim2 = 1.0 - smoothstep(0.0, 9.0, -d);
   col += rim * (0.30 + 0.75 * max(toward, 0.0)) + rim * 0.20 * max(-toward, 0.0) + rim2 * 0.10 * max(toward, 0.0);
   // the bevel: the lens gathers light, so the band along the edge is brighter, more on the lit side
   col += pow(1.0 - depth, 3.0) * (0.10 + 0.16 * max(toward, 0.0));
