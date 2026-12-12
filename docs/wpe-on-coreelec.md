@@ -114,7 +114,9 @@ pure sRGB swatches under it; `GET /api/player` returns it as `note`. With the st
 follows the video (20 reads of any size take 0.83 s for a 24 fps film) and one read takes about a millisecond.
 
 - H.264 at 1920x1080 returns the exact picture (colour bars, frame counter and time stamp are readable).
-- HEVC returns a scrambled picture at every size, also with `double_write_mode` set to `0x10` on `amvdec_h265` and
-  `amvdec_h265_fb`. The decoded 10-bit frames come out of `amvideocap` unreadable: GE2D has no 10-bit NV21 input and the
-  driver reads the canvas numbers from the VD1 register, which for HEVC frames (`canvas0Addr = -1`, planes in
-  `canvas0_config`) do not describe the frame on screen. A fix needs a change in the kernel's `amvideocap.c`.
+- HEVC returns a scrambled picture at every size. The S7D video layer has a linear MIF, so `VD1_IF0_CANVAS0`, which
+  `amvideocap` reads, does not name the canvases of the frame, and the HEVC decoder gives the planes only in
+  `canvas0_config`. With `double_write_mode` 0 the frame is AFBC compressed and has no planes; `0x10` gives a full-size
+  8-bit NV21 frame (the display becomes 8-bit); `3` keeps the 10-bit AFBC picture on the display and adds an
+  uncompressed 960x540 NV21 copy in `canvas0_config`. `tools/kernel/README.md` describes the two readers that take the
+  frame from there (`vframe-cap` and the `amvideocap_cpu` module).
