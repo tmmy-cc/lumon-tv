@@ -7,7 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
-import { glassSupported, LiquidGlass } from "./glass-panel";
+import { GlassCanvas, glassSupported, LiquidGlass } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
@@ -635,7 +635,8 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
   const off = (size - iconSize) / 2;
   const mask = `url(/glass/${icon}.png)`;
   return (
-    <div className={cx("gb", focused && "f", on && "on")} style={{ left, top, width: size, height: size }}>
+    <div className={cx("gb", focused && "f", on && "on", glassSupported() && "gl")} style={{ left, top, width: size, height: size }}>
+      {glassSupported() && <LiquidGlass src="" video radius={size / 2} />}
       <div className="glass" />
       <div className="white" />
       <div className="icon" style={{ left: off, top: off, width: iconSize, height: iconSize, WebkitMaskImage: mask, maskImage: mask }} />
@@ -655,7 +656,8 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
   const max = infoScrollMax(rows.length);
   const thumb = max === 0 ? track : Math.max(40, Math.round((track * INFO_LINES) / rows.length));
   return (
-    <div className="menu info" key="info" style={{ height: 84 + shown * line + 20 }}>
+    <div className={cx("menu info", glassSupported() && "gl")} key="info" style={{ height: 84 + shown * line + 20 }}>
+      {glassSupported() && <LiquidGlass src="" video radius={28} tick={shown} />}
       <div className="head">{menuTitle("info")}</div>
       <div className="menu-view" style={{ top: 84, height: shown * line }}>
         <div className="menu-list" style={{ transform: `translate3d(0, ${-top * line}px, 0)` }}>
@@ -738,8 +740,9 @@ function SettingsDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
+      {glass !== null && <GlassCanvas layer="top" />}
       <div className={cx("dialog settings", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} layer="top" />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
@@ -779,8 +782,9 @@ function ItemMenuDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
+      {glass !== null && <GlassCanvas layer="top" />}
       <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} layer="top" />}
         <div className="stitle">{menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
@@ -805,8 +809,9 @@ function PowerDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
+      {glass !== null && <GlassCanvas layer="top" />}
       <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} layer="top" />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
@@ -840,13 +845,14 @@ function backdropId(s: State): string | null {
 }
 
 function Home({ s }: { s: State }) {
+  const glass = glassArt(s);
   const rows = s.rows;
   const focusItem = homeFocus(s);
   const rowPitch = 440;
   return (
     <div className="page">
       <div className="tabs">
-        {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", s.zone === "tabs" && s.tab === i && "focus")}>{t(name)}</div>)}
+        {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", i === s.activeTab && glass !== null && "gl", s.zone === "tabs" && s.tab === i && "focus")}>{i === s.activeTab && glass !== null && <LiquidGlass src={glass} radius={30} />}{t(name)}</div>)}
       </div>
       <div className={cx("power-btn", s.zone === "tabs" && s.tab === powerTab && "focus")} aria-label="Power">
         <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
@@ -884,6 +890,7 @@ function Home({ s }: { s: State }) {
 }
 
 function Detail({ s }: { s: State }) {
+  const glass = glassArt(s);
   const base = itemById(s.detailId);
   if (!base) return <div className="page detail" />;
   const item = s.detail?.item ?? base;
@@ -910,8 +917,8 @@ function Detail({ s }: { s: State }) {
         </div>
         <div className="plot">{item.plot}</div>
         <div className="pills" style={{ left: 110, top: 516 }}>
-          <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 0 && "f")}><span className="tri" />{label}</div>
-          {restartTarget(s) && <div className={cx("pill", s.detailZone === "button" && s.detailBtn === 1 && "f")}><span className="tri" />{t("Play from the beginning")}</div>}
+          <div className={cx("pill", glass !== null && "gl", s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glass !== null && <LiquidGlass src={glass} radius={40} />}<span className="tri" />{label}</div>
+          {restartTarget(s) && <div className={cx("pill", glass !== null && "gl", s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glass !== null && <LiquidGlass src={glass} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
         </div>
         {isSeries && (
           <>
@@ -1316,6 +1323,7 @@ export function App() {
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
       {backdrop && <Backdrop id={backdrop} />}
+      {glassSupported() && <GlassCanvas layer="base" />}
       {s.route === "home" && <Home s={s} />}
       {s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
       {s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}

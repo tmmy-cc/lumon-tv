@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { FRAGMENT, VERTEX } from "./glass-shaders.ts";
-import { containFit, coverFit, lookFor, SOURCE, type GlassLook } from "./liquid-glass.ts";
+import { containFit, coverFit, lookFor, SOURCE } from "./liquid-glass.ts";
 import { subscribeFrames, type VideoFrame } from "./video-frame.ts";
 
 /** Whether the page can run the shader: a WebGL context is there (the CPU renderer of the Ultralight shell has none). */
@@ -16,6 +16,8 @@ export function glassSupported(): boolean {
   return glSupport;
 }
 
+const PAGE = { w: 1920, h: 1080 };
+
 function compile(gl: WebGLRenderingContext, kind: number, source: string): WebGLShader {
   const shader = gl.createShader(kind)!;
   gl.shaderSource(shader, source);
@@ -24,17 +26,22 @@ function compile(gl: WebGLRenderingContext, kind: number, source: string): WebGL
   return shader;
 }
 
-/** What the glass bends: the artwork of a screen, a frame of the video layer, or nothing (translucent). */
+/** What one panel shows behind it: the artwork of a screen, a frame of the video layer, or nothing (translucent). */
 export type Backdrop = { kind: "none" } | { kind: "art"; image: HTMLImageElement } | { kind: "video"; frame: VideoFrame };
 
-/** A glass panel on a canvas: the program and the texture live as long as the panel, so a new frame is one upload and a draw. */
+export type Rect = { x: number; y: number; w: number; h: number };
+
+/** One GL context for a whole layer of the page: its program and textures live as long as the layer, and every panel of the layer
+ * is one draw into its own part of the canvas. */
 export class GlassRenderer {
   private gl: WebGLRenderingContext;
   private program: WebGLProgram;
-  private texture: WebGLTexture;
-  private chroma: WebGLTexture;
   private buffer: WebGLBuffer;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
+  private art = new Map<HTMLImageElement, WebGLTexture>();
+  private luma: WebGLTexture;
+  private chroma: WebGLTexture;
+  private uploaded: VideoFrame | null = null;
 
   constructor(private canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl", { premultipliedAlpha: true, alpha: true, antialias: false, preserveDrawingBuffer: true });
@@ -53,120 +60,251 @@ export class GlassRenderer {
     const pos = gl.getAttribLocation(program, "a_pos");
     gl.enableVertexAttribArray(pos);
     gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
-    const unit = (n: number): WebGLTexture => {
-      const t = gl.createTexture()!;
-      gl.activeTexture(gl.TEXTURE0 + n);
-      gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      return t;
-    };
-    this.texture = unit(0);
-    this.chroma = unit(1);
+    this.luma = this.texture();
+    this.chroma = this.texture();
     for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv"]) this.uniforms[name] = gl.getUniformLocation(program, name);
     gl.uniform1i(this.uniforms.u_tex, 0);
     gl.uniform1i(this.uniforms.u_uv, 1);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  /** Draws the panel at `origin` on a page of 1920x1080 over `backdrop`. */
-  draw(backdrop: Backdrop, origin: { x: number; y: number }, look: GlassLook): void {
+  private texture(): WebGLTexture {
+    const { gl } = this;
+    const t = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
+
+  /** Clears the layer for a new set of panels. */
+  begin(): void {
+    const { gl } = this;
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+
+  /** Draws one panel (a rectangle of the 1920x1080 page, corner radius `radius`) over `backdrop`. */
+  draw(rect: Rect, radius: number, backdrop: Backdrop): void {
     const { gl, uniforms: u } = this;
     let source: number = SOURCE.none;
     let fit = { scale: 1, x: 0, y: 0 };
     let image = { w: 1, h: 1 };
     let pq = 0;
     let yuv: [number, number, number] = [0, 0, 1];
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     if (backdrop.kind === "art") {
       source = SOURCE.art;
       image = { w: backdrop.image.naturalWidth, h: backdrop.image.naturalHeight };
-      fit = coverFit(image, { w: 1920, h: 1080 });
+      fit = coverFit(image, PAGE);
+      let tex = this.art.get(backdrop.image);
       gl.activeTexture(gl.TEXTURE0);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, backdrop.image);
+      if (!tex) {
+        tex = this.texture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, backdrop.image);
+        this.art.set(backdrop.image, tex);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
     } else if (backdrop.kind === "video") {
       const f = backdrop.frame;
       source = SOURCE.video;
       image = { w: f.videoW, h: f.videoH };
-      fit = containFit(image, { w: 1920, h: 1080 });
+      fit = containFit(image, PAGE);
       pq = f.pq ? 1 : 0;
       yuv = [f.nv21 ? 1 : 0, f.fullRange ? 1 : 0, f.matrix];
-      // the planes go to the GPU as they are; the conversion to RGB happens in the shader
       gl.activeTexture(gl.TEXTURE0);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, f.w, f.h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, f.y);
+      gl.bindTexture(gl.TEXTURE_2D, this.luma);
       gl.activeTexture(gl.TEXTURE1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, f.w / 2, f.h / 2, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, f.uv);
+      gl.bindTexture(gl.TEXTURE_2D, this.chroma);
+      if (this.uploaded !== f) {
+        // the planes go to the GPU as they are; the conversion to RGB happens in the shader
+        gl.activeTexture(gl.TEXTURE0);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, f.w, f.h, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, f.y);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, f.w / 2, f.h / 2, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, f.uv);
+        this.uploaded = f;
+      }
+      gl.activeTexture(gl.TEXTURE0);
     }
-    gl.uniform2f(u.u_size, this.canvas.width, this.canvas.height);
-    gl.uniform2f(u.u_origin, origin.x, origin.y);
+    const look = lookFor(rect.w, rect.h, radius);
+    gl.uniform2f(u.u_size, rect.w, rect.h);
+    gl.uniform2f(u.u_origin, rect.x, rect.y);
     gl.uniform4f(u.u_cover, fit.scale, fit.x, fit.y, 1);
     gl.uniform2f(u.u_image, image.w, image.h);
     gl.uniform4f(u.u_look, look.radius, look.bezel, look.strength, look.dispersion);
     gl.uniform4f(u.u_look2, look.frost, look.frostEdge, look.darken, look.lift);
     gl.uniform2f(u.u_mode, source, pq);
     gl.uniform3f(u.u_yuv, yuv[0], yuv[1], yuv[2]);
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    // the viewport is the panel: GL counts rows from the bottom
+    gl.viewport(Math.round(rect.x), Math.round(this.canvas.height - rect.y - rect.h), Math.round(rect.w), Math.round(rect.h));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
   dispose(): void {
     const { gl } = this;
-    gl.deleteTexture(this.texture);
+    for (const t of this.art.values()) gl.deleteTexture(t);
+    gl.deleteTexture(this.luma);
     gl.deleteTexture(this.chroma);
     gl.deleteBuffer(this.buffer);
     gl.deleteProgram(this.program);
   }
 }
 
-/** The glass behind the content of a dialog or menu: the first child of the panel, filling it. With `src` it bends the artwork
- * behind a screen; with `video` it bends the live frame of the video layer, and is translucent while there is no frame.
- * `tick` makes it measure the panel again (the height of a menu changes with its rows). */
-export function LiquidGlass({ src, video = false, radius = 48, tick = 0 }: { src: string; video?: boolean; radius?: number; tick?: number }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [size, setSize] = useState<{ w: number; h: number; x: number; y: number } | null>(null);
-  // the panel's own box on the page: the layers of the stage are not scaled, so offsets are page pixels
-  useLayoutEffect(() => {
-    const parent = canvas.current?.parentElement;
-    if (parent) setSize({ w: parent.offsetWidth, h: parent.offsetHeight, x: parent.offsetLeft, y: parent.offsetTop });
-  }, [tick]);
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el || !size) return;
-    let renderer: GlassRenderer;
+/** An element of the page that is a drop of glass: its box, its corner radius and what is behind it. */
+type Panel = { el: HTMLElement; radius: number; src: string; video: boolean };
+
+/** The box of an element in page pixels, from its layout (offsets), so that a transform on it or on an ancestor (the focus zoom,
+ * a sliding list) does not move the glass. */
+export function layoutRect(el: HTMLElement): Rect | null {
+  let x = 0, y = 0;
+  for (let e: HTMLElement | null = el; e && e.id !== "stage"; e = e.offsetParent as HTMLElement | null) {
+    x += e.offsetLeft;
+    y += e.offsetTop;
+  }
+  const w = el.offsetWidth, h = el.offsetHeight;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+/** A canvas of the page, below the content of its layer, and the panels that draw into it. A layer redraws, at most once per
+ * animation frame, when a panel comes, goes or moves, or when an image or a video frame it needs arrives. */
+class Layer {
+  private panels = new Set<Panel>();
+  private canvas: HTMLCanvasElement | null = null;
+  private renderer: GlassRenderer | null = null;
+  private scheduled = false;
+  private signature = "";
+  private images = new Map<string, HTMLImageElement | null>();
+  private frame: VideoFrame | null = null;
+  private unsubscribe: (() => void) | null = null;
+
+  attach(canvas: HTMLCanvasElement): void {
+    this.canvas = canvas;
     try {
-      renderer = new GlassRenderer(el);
+      this.renderer = new GlassRenderer(canvas);
+      canvas.dataset.drawn = "";
     } catch (error) {
-      el.dataset.drawn = "0";
+      this.renderer = null;
+      canvas.dataset.drawn = "0";
       console.warn(String(error));
-      return;
     }
-    const look = lookFor(size.w, size.h, radius);
-    const origin = { x: size.x, y: size.y };
-    const draw = (backdrop: Backdrop) => {
-      try {
-        renderer.draw(backdrop, origin, look);
-        el.dataset.drawn = backdrop.kind;
-      } catch (error) {
-        el.dataset.drawn = "0";
-        console.warn(String(error));
-      }
-    };
-    let cancelled = false;
-    let stop = () => {};
-    if (video) {
-      draw({ kind: "none" });
-      stop = subscribeFrames((frame) => { if (!cancelled) draw(frame ? { kind: "video", frame } : { kind: "none" }); });
-    } else if (src) {
+    this.signature = "";
+    this.invalidate();
+  }
+
+  detach(): void {
+    this.renderer?.dispose();
+    this.renderer = null;
+    this.canvas = null;
+  }
+
+  add(panel: Panel): void {
+    this.panels.add(panel);
+    this.syncFrames();
+    this.invalidate();
+  }
+
+  remove(panel: Panel): void {
+    this.panels.delete(panel);
+    this.syncFrames();
+    this.invalidate();
+  }
+
+  private syncFrames(): void {
+    const wanted = [...this.panels].some((p) => p.video);
+    if (wanted && !this.unsubscribe) {
+      this.unsubscribe = subscribeFrames((frame) => { this.frame = frame; this.invalidate(); });
+    } else if (!wanted && this.unsubscribe) {
+      this.unsubscribe();
+      this.unsubscribe = null;
+      this.frame = null;
+    }
+  }
+
+  invalidate(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    requestAnimationFrame(() => this.draw());
+  }
+
+  private image(src: string): HTMLImageElement | null {
+    if (!this.images.has(src)) {
+      this.images.set(src, null);
       const image = new Image();
-      image.onload = () => { if (!cancelled) draw({ kind: "art", image }); };
+      image.onload = () => { this.images.set(src, image); this.signature = ""; this.invalidate(); };
       image.src = src;
-    } else {
-      draw({ kind: "none" });
     }
-    return () => { cancelled = true; stop(); renderer.dispose(); };
-  }, [src, video, size, radius]);
-  return <canvas ref={canvas} className="lg" width={size?.w ?? 1} height={size?.h ?? 1} />;
+    return this.images.get(src) ?? null;
+  }
+
+  private draw(): void {
+    this.scheduled = false;
+    const { renderer, canvas } = this;
+    if (!renderer || !canvas) return;
+    const order = [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    const items: { panel: Panel; rect: Rect; backdrop: Backdrop }[] = [];
+    for (const panel of order) {
+      const rect = layoutRect(panel.el);
+      if (!rect) continue;
+      let backdrop: Backdrop = { kind: "none" };
+      if (panel.video) {
+        if (this.frame) backdrop = { kind: "video", frame: this.frame };
+      } else if (panel.src) {
+        const image = this.image(panel.src);
+        if (image) backdrop = { kind: "art", image };
+      }
+      items.push({ panel, rect, backdrop });
+    }
+    const signature = items.map(({ panel, rect, backdrop }) =>
+      `${rect.x},${rect.y},${rect.w},${rect.h},${panel.radius},${backdrop.kind},${backdrop.kind === "art" ? panel.src : backdrop.kind === "video" ? backdrop.frame.pts : ""}`).join("|");
+    if (signature === this.signature) return;
+    this.signature = signature;
+    try {
+      renderer.begin();
+      for (const { panel, rect, backdrop } of items) renderer.draw(rect, panel.radius, backdrop);
+      canvas.dataset.drawn = String(items.length);
+    } catch (error) {
+      canvas.dataset.drawn = "0";
+      console.warn(String(error));
+    }
+  }
+}
+
+const layers: Record<string, Layer> = {};
+function layerOf(name: string): Layer {
+  return (layers[name] ??= new Layer());
+}
+
+/** The canvas of a layer of glass. Put it below the content of the layer: the base layer after the backdrop of the stage, the top
+ * layer after the scrim of a dialog. */
+export function GlassCanvas({ layer }: { layer: "base" | "top" }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const l = layerOf(layer);
+    l.attach(canvas.current!);
+    return () => l.detach();
+  }, [layer]);
+  return <canvas ref={canvas} className="lg-layer" width={PAGE.w} height={PAGE.h} />;
+}
+
+/** Makes its parent element a drop of glass on the given layer: it bends the artwork behind a screen (`src`) or the live frame of
+ * the video layer (`video`; translucent while there is no frame). The parent keeps its box, its text and its focus colours; its own
+ * background has to be transparent (the class `gl` does that). `tick` is kept for callers that resize the parent. */
+export function LiquidGlass({ src, video = false, radius = 48, layer = "base" }: { src: string; video?: boolean; radius?: number; layer?: "base" | "top"; tick?: number }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = anchor.current?.parentElement;
+    if (!el) return;
+    const l = layerOf(layer);
+    const panel: Panel = { el, radius, src, video };
+    l.add(panel);
+    return () => l.remove(panel);
+  }, [src, video, radius, layer]);
+  // the parent may have changed its size or place with this render
+  useLayoutEffect(() => { layerOf(layer).invalidate(); });
+  return <span ref={anchor} hidden />;
 }
