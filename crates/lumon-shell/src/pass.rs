@@ -36,6 +36,9 @@ thread_local! {
     static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     static EXTRA_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
     static BLOCKED_SIGNAL: Cell<c_uint> = const { Cell::new(0) };
+    static ON_COMMIT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static DETECTED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LAST_SAMPLE: Cell<Option<Instant>> = const { Cell::new(None) };
     static LAST_COMMIT: Cell<Option<Instant>> = const { Cell::new(None) };
     static STATS: RefCell<Stats> = RefCell::new(Stats::default());
     static TICKING: Cell<bool> = const { Cell::new(false) };
@@ -110,24 +113,7 @@ pub unsafe fn stop() {
     unblock();
     EXTRA_SINCE.set(None);
     GATE.with(|g| g.borrow_mut().reset());
-    // the display shows the last composed frame, glass included, and a still page sends no frame to replace it: the held page
-    // buffer goes to the display as it is. WPE then owns that buffer again and releases it when the next frame replaces it.
-    let (view, held) = HELD.get();
-    if held != 0 && view != 0 {
-        block(view as *mut c_void);
-        GATE.with(|g| g.borrow_mut().begin_extra());
-        EXTRA_SINCE.set(Some(Instant::now()));
-        if original()(view as *mut c_void, held as *mut c_void, std::ptr::null(), 0, null_mut()) != 0 {
-            HELD.set((0, 0));
-        } else {
-            unblock();
-            GATE.with(|g| g.borrow_mut().reset());
-            EXTRA_SINCE.set(None);
-            release_held();
-        }
-    } else {
-        release_held();
-    }
+    release_held();
     COMPOSER.with(|c| *c.borrow_mut() = None);
 }
 
@@ -155,13 +141,26 @@ unsafe fn hold(view: *mut c_void, buffer: *mut c_void) {
     }
 }
 
+fn commit_made_extra() {
+    if let Some(t) = DETECTED.take() {
+        ON_COMMIT.set(Some(t));
+    }
+    LAST_COMMIT.set(Some(Instant::now()));
+}
+
 fn commit_made() {
+    if let Some(t) = DETECTED.take() {
+        ON_COMMIT.set(Some(t));
+    }
     GATE.with(|g| g.borrow_mut().committed());
     LAST_COMMIT.set(Some(Instant::now()));
 }
 
 /// `WPEView::buffer-rendered` (not blocked): the display flipped to the commit of the page.
 pub unsafe fn flipped() {
+    if let Some(t) = ON_COMMIT.take() {
+        STATS.with(|s| s.borrow_mut().picture_to_flip(t.elapsed()));
+    }
     if debug() {
         eprintln!("lumon-shell: debug: rendered (unblocked)");
     }
@@ -216,6 +215,12 @@ unsafe extern "C" fn finish_extra(_data: *mut c_void) -> Gboolean {
     }
     unblock();
     EXTRA_SINCE.set(None);
+    if debug() {
+        eprintln!("lumon-shell: debug: extra commit finished");
+    }
+    if let Some(t) = ON_COMMIT.take() {
+        STATS.with(|s| s.borrow_mut().picture_to_flip(t.elapsed()));
+    }
     if let Some(buffer) = GATE.with(|g| g.borrow_mut().extra_done()) {
         let wpe_view = (api().webkit_web_view_get_wpe_view)(VIEW.get());
         if !wpe_view.is_null() && present(wpe_view, buffer as *mut c_void, std::ptr::null(), 0, null_mut()) == 0 {
@@ -307,6 +312,9 @@ unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void,
 /// `render_buffer` of the view while the shell has taken it over.
 unsafe extern "C" fn hooked_render_buffer(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut GError) -> Gboolean {
     if !GATE.with(|g| g.borrow_mut().page_frame(buffer as usize)) {
+        if debug() {
+            eprintln!("lumon-shell: debug: page frame {:p} deferred", buffer);
+        }
         STATS.with(|s| s.borrow_mut().deferred());
         return 1;
     }
@@ -330,9 +338,23 @@ unsafe fn refresh_layer() -> Option<Result<bool, String>> {
         let panels = glass::to_display(&message, compositor.size());
         let result = compositor.refresh(&panels, backdrop_of(&message));
         let parts = compositor.refresh_parts;
+        if parts.video.is_some() {
+            DETECTED.set(Some(Instant::now()));
+        }
         STATS.with(|s| s.borrow_mut().parts(parts.video, parts.layer, None));
         Some(result)
     })
+}
+
+/// Every 50 ms while a scene is up: how far the picture of the glass is behind the video layer.
+fn sample_lag() {
+    if LAST_SAMPLE.get().is_some_and(|t| t.elapsed() < Duration::from_millis(50)) || CONTROL.with(|c| c.borrow().scene().is_none()) {
+        return;
+    }
+    LAST_SAMPLE.set(Some(Instant::now()));
+    if let Some(us) = COMPOSER.with(|c| c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|c| c.behind_us()))) {
+        STATS.with(|s| s.borrow_mut().behind(us));
+    }
 }
 
 /// Every two seconds while the pass runs: the counters of the pass.
@@ -352,6 +374,7 @@ unsafe extern "C" fn video_tick(_data: *mut c_void) -> Gboolean {
         TICKING.set(false);
         return G_SOURCE_REMOVE;
     }
+    sample_lag();
     if let Some(since) = EXTRA_SINCE.get() {
         if since.elapsed() > EXTRA_TIMEOUT {
             eprintln!("lumon-shell: the flip of an extra glass commit was not seen; going on");
@@ -382,7 +405,7 @@ unsafe extern "C" fn video_tick(_data: *mut c_void) -> Gboolean {
         Some(Ok((slot, out))) => {
             block(view as *mut c_void);
             GATE.with(|g| g.borrow_mut().begin_extra());
-            LAST_COMMIT.set(Some(Instant::now()));
+            commit_made_extra();
             EXTRA_SINCE.set(Some(Instant::now()));
             let shown = original()(view as *mut c_void, out, std::ptr::null(), 0, null_mut());
             if debug() {

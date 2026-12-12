@@ -32,8 +32,12 @@ vec3 pq_to_sdr(vec3 c) {
   // HDR10 is BT.2020: to the primaries of the SDR display (BT.709), in linear light
   const mat3 bt2020_to_709 = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
   nits = max(bt2020_to_709 * nits, 0.0);
+  // 203 nits (the HDR reference white of BT.2408) is SDR white. Up to a knee at 0.7 of it the picture is linear, above it the highlights
+  // roll off smoothly towards 1.0, so that the middle tones and the skin keep the brightness of the SDR picture
   vec3 x = nits / 203.0;
-  vec3 mapped = x * (1.0 + x / 24.0) / (1.0 + x);
+  const float knee = 0.7;
+  vec3 over = max(x - knee, 0.0) / (1.0 - knee);
+  vec3 mapped = mix(x, knee + (1.0 - knee) * (1.0 - exp(-over)), step(vec3(knee), x));
   return pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 // the video frame as the decoder wrote it (8-bit NV12 or NV21 planes) to R'G'B': range expansion and the matrix of the stream

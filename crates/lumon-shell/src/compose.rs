@@ -301,6 +301,11 @@ impl Compositor {
         Ok(true)
     }
 
+    /// How far the glass picture is behind the video layer (see `VideoSource::behind_us`).
+    pub fn behind_us(&self) -> Option<i64> {
+        self.source.as_ref().and_then(|s| s.behind_us())
+    }
+
     pub fn size(&self) -> (i32, i32) {
         self.size
     }

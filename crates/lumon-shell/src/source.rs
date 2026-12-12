@@ -23,6 +23,10 @@ pub trait VideoSource {
     fn frame(&mut self, egl: &Egl) -> Result<Option<VideoFrame>>;
     /// The picture the last `frame` returned, without asking again.
     fn current(&self) -> Option<VideoFrame>;
+    /// How far the picture the source last decoded is behind the one on the video layer, in microseconds of presentation time.
+    fn behind_us(&self) -> Option<i64> {
+        None
+    }
 }
 
 /// The pixels of the test picture, RGBA, `w` x `h`: a colour gradient with a grid, bars along the top and a bright disc, so
@@ -145,6 +149,13 @@ impl VideoSource for KernelSource {
 
     fn current(&self) -> Option<VideoFrame> {
         self.last
+    }
+
+    fn behind_us(&self) -> Option<i64> {
+        self.last?;
+        // the frame is asked for without a wait and dropped at once, which closes its descriptors
+        let now = self.device.get(0, 0).ok()?;
+        Some(now.info.pts as i64 - self.last_pts as i64)
     }
 }
 
