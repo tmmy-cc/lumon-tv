@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>lumon-glass smoke test</title>
+<!-- The panel of tools/webkit/glass-harness (800x420 at 560,300, radius 48) as a CSS backdrop filter over the harness's backdrop picture,
+     at 1920x1080. The picture on the display is compared with glass-harness/reference/skia.png (tools/webkit/compare-capture.py). -->
+<style>
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #20242c; }
+  #backdrop { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
+  #glass { position: absolute; left: 560px; top: 300px; width: 800px; height: 420px; border-radius: 48px; backdrop-filter: lumon-glass(0.25 1.4167 0.12 2 0.1 0.24 0.03); }
+</style>
+<img id="backdrop" src="backdrop.png">
+<div id="glass"></div>
