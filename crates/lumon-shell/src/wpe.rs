@@ -17,6 +17,16 @@ pub struct WebKitColor {
     pub alpha: f64,
 }
 
+/// `GTypeQuery`.
+#[repr(C)]
+#[derive(Default)]
+pub struct GTypeQuery {
+    pub type_: GType,
+    pub type_name: usize,
+    pub class_size: c_uint,
+    pub instance_size: c_uint,
+}
+
 /// `GLogField`.
 #[repr(C)]
 pub struct GLogField {
@@ -115,6 +125,8 @@ pub struct ComposeFns {
     pub g_signal_lookup: unsafe extern "C" fn(name: *const c_char, itype: GType) -> c_uint,
     pub g_signal_handlers_block_matched: unsafe extern "C" fn(instance: *mut c_void, mask: c_uint, signal_id: c_uint, detail: u32, closure: *mut c_void, func: *mut c_void, data: *mut c_void) -> c_uint,
     pub g_signal_handlers_unblock_matched: unsafe extern "C" fn(instance: *mut c_void, mask: c_uint, signal_id: c_uint, detail: u32, closure: *mut c_void, func: *mut c_void, data: *mut c_void) -> c_uint,
+    pub g_type_query: unsafe extern "C" fn(type_: GType, query: *mut GTypeQuery),
+    pub g_type_parent: unsafe extern "C" fn(type_: GType) -> GType,
     pub g_object_ref: unsafe extern "C" fn(object: *mut c_void) -> *mut c_void,
     pub g_type_check_instance_is_a: unsafe extern "C" fn(instance: *mut c_void, iface_type: GType) -> Gboolean,
     pub webkit_get_minor_version: unsafe extern "C" fn() -> c_uint,
@@ -151,6 +163,8 @@ impl ComposeFns {
             g_signal_lookup = "g_signal_lookup",
             g_signal_handlers_block_matched = "g_signal_handlers_block_matched",
             g_signal_handlers_unblock_matched = "g_signal_handlers_unblock_matched",
+            g_type_query = "g_type_query",
+            g_type_parent = "g_type_parent",
             g_object_ref = "g_object_ref",
             g_type_check_instance_is_a = "g_type_check_instance_is_a",
         );
@@ -176,6 +190,8 @@ impl ComposeFns {
             g_signal_lookup,
             g_signal_handlers_block_matched,
             g_signal_handlers_unblock_matched,
+            g_type_query,
+            g_type_parent,
             g_object_ref,
             g_type_check_instance_is_a,
             webkit_get_minor_version,

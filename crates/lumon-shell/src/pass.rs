@@ -55,7 +55,7 @@ pub unsafe fn start() -> Result<(), String> {
         return Err("the view has no WPE view yet".into());
     }
     let compositor = Compositor::new((fns.wpe_view_get_display)(wpe_view), crate::screen_size(), GLASS_SOURCE.get())?;
-    let slot = (*(wpe_view as *const *mut u8)).add(compose::RENDER_BUFFER_OFFSET) as *mut usize;
+    let slot = render_buffer_slot(wpe_view)?;
     let hook = hooked_render_buffer as RenderBuffer as usize;
     if *slot != hook {
         if *slot == 0 {
@@ -70,6 +70,27 @@ pub unsafe fn start() -> Result<(), String> {
         (api.g_timeout_add)(TICK_MS, video_tick, null_mut());
     }
     Ok(())
+}
+
+/// The address of `render_buffer` in the class of the view. The offset follows from the size of `GObjectClass` and is checked
+/// against the size of `WPEViewClass` that GLib reports, so a different layout is refused.
+unsafe fn render_buffer_slot(wpe_view: *mut c_void) -> Result<*mut usize, String> {
+    let fns = api().compose.as_ref().expect("checked by the caller");
+    let size_of = |type_: usize| {
+        let mut q = crate::wpe::GTypeQuery::default();
+        (fns.g_type_query)(type_, &mut q);
+        q.class_size as usize
+    };
+    let class = *(wpe_view as *const *mut u8);
+    let view_type = *(class as *const usize);
+    let object_class = size_of(80); // G_TYPE_OBJECT, the fundamental type 20 << 2
+    let wpe_view_type = (fns.g_type_parent)(view_type);
+    let offset = compose::render_buffer_offset(object_class);
+    let expected = compose::view_class_size(offset);
+    if object_class == 0 || wpe_view_type == 0 || size_of(wpe_view_type) != expected {
+        return Err(format!("the layout of WPEViewClass is not the known one (GObjectClass {object_class} bytes, WPEViewClass {} bytes, expected {expected})", size_of(wpe_view_type)));
+    }
+    Ok(class.add(offset) as *mut usize)
 }
 
 /// Takes the pass down: the held page buffer goes back to the web process and frames reach the display as they come.

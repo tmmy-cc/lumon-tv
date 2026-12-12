@@ -31,8 +31,19 @@ pub const GLASS_FRAG: &str = include_str!("../../../ui/src/shaders/glass.frag");
 const BLIT_VERT: &str = "attribute vec2 a_pos;\nvarying vec2 v_uv;\nvoid main() {\n  v_uv = a_pos * 0.5 + 0.5;\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n";
 const BLIT_FRAG: &str = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nvoid main() {\n  gl_FragColor = texture2D(u_tex, v_uv);\n}\n";
 
-/// The byte offset of `render_buffer` in `WPEViewClass`: the 128 bytes of `GObjectClass` and `buffers_changed` come first.
-pub const RENDER_BUFFER_OFFSET: usize = 136;
+/// The vfuncs of `WPEViewClass` after `GObjectClass`: `buffers_changed`, then `render_buffer`, then seven more, then 32 padding pointers.
+pub const VIEW_VFUNCS_AFTER_RENDER_BUFFER: usize = 7;
+pub const VIEW_PADDING: usize = 32;
+
+/// The byte offset of `render_buffer` in `WPEViewClass`, from the size of `GObjectClass` (which GLib has grown over time).
+pub fn render_buffer_offset(object_class_size: usize) -> usize {
+    object_class_size + 8
+}
+
+/// The size `WPEViewClass` must have when `render_buffer` is at `offset`; a mismatch means the layout is not the one assumed.
+pub fn view_class_size(offset: usize) -> usize {
+    offset + 8 * (1 + VIEW_VFUNCS_AFTER_RENDER_BUFFER + VIEW_PADDING)
+}
 /// The buffers of the output ring.
 const SLOTS: usize = 3;
 /// The page buffers that stay imported (WebKit cycles through a few).
@@ -488,11 +499,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_buffer_is_after_the_gobject_class_and_buffers_changed() {
-        // GObjectClass: GTypeClass, construct_properties, eight function pointers, two gsize, pspecs, three padding pointers
-        let g_object_class = 8 + 8 + 8 * 8 + 8 + 8 + 8 + 3 * 8;
-        assert_eq!(g_object_class, 128);
-        assert_eq!(RENDER_BUFFER_OFFSET, g_object_class + 8);
+    fn render_buffer_follows_buffers_changed_after_the_gobject_class() {
+        // GLib 2.8x: GTypeClass, construct_properties, eight function pointers, flags, n_construct_properties, pspecs, n_pspecs, three padding pointers
+        let g_object_class = 8 + 8 + 8 * 8 + 8 + 8 + 8 + 8 + 3 * 8;
+        assert_eq!(g_object_class, 136);
+        assert_eq!(render_buffer_offset(g_object_class), 144);
+        // render_buffer, lock, unlock, two cursor functions, opaque rectangles, can_be_mapped, get_accessible, 32 pointers of padding
+        assert_eq!(view_class_size(144), 144 + 8 * 40);
     }
 
     #[test]
