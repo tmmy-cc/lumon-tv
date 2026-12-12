@@ -164,6 +164,51 @@ for the shell.
   The closure's `mali-g310` links `libEGL.so.1` and `libGLESv2.so.2` to the blob; `smoke-in-container.sh` points them at Mesa for its
   test and puts them back when it ends, because the same store path goes to the box.
 
+## The glass of the page as a CSS filter
+
+`ui/src/css-glass.ts` turns it on with the query parameter `cssglass=1` where `CSS.supports("backdrop-filter", "lumon-glass(...)")` is true, that
+is in the patched WebKit only; otherwise the page keeps its glass layers (`glass-panel.tsx`) and the snapshot handshake. `lumonGlassArgs` in
+`liquid-glass.ts` derives the seven arguments from `BEZEL_SHARE` and `defaultLook`; the setting "Glass dimming" is the argument `darken`
+(`dimToDarken`), set as the custom property `--lumon-glass` on the root. The elements over the page get the class `cg` instead of `gl`: the active
+tab, the pills of the details and the dialogs (settings, power, context menu). They need no glass layer, no snapshot of the screen and no holes in
+`.scene` and `.dialog-scrim`; a dialog is shown at once. What lies over the video (the player's buttons, menus, info window and the dialogs over the
+player) stays with the shell. With "Liquid glass" off the frosted CSS look stays.
+
+The backdrop of a glass is the page below it up to the nearest ancestor that is a backdrop root (opacity below 1, filter, mask, clip path,
+`will-change` of those). The screens animate their opacity (`.page-in`, `.hero-in`) while they come in, so a tab or pill glass inside sees only its
+screen for those 460 ms and is translucent; the dialogs sit outside the animated wrappers and see the scene and the scrim.
+
+### Measured on the box (Mali G310, 1920x1080, WebKit 2.54.3 with the patches)
+
+Cost of the filter, `tools/webkit/glass-bench.html` through `nix-on-box-run.sh`: panels stacked over a backdrop that moves on every frame, the
+frames the shell presents per second give the cost per panel (a panel under 16.7 ms does not show):
+
+| Panel | per frame |
+|---|---|
+| 1540x940 (the settings dialog), `lumon-glass()` | about 19 ms (50, 26 and 18 frames per second with 1, 2 and 3 panels) |
+| 1540x940, `brightness(1.1)` and `blur(20px)` | about 7 and 10 ms |
+| 800x600 (the power dialog), `lumon-glass()` | about 8 ms |
+
+Of the 19 ms about 7 are the filter mechanism (painting the backdrop into a surface and drawing it back), 5 the geometry and lighting of the
+shader, 5 the frost rings; the size of the surface does not matter (the reach of 400 px against 5 px changes nothing). A cost shows only on the frames
+in which something under the glass changes (damage tracking): the clock under a dialog costs one such frame a second. `LUMON_GLASS_SKSL=<file>`
+makes the patched WebKit load the SkSL from a file, for trying a shader on the box without a build; a version with the gradient of the field in
+place of the differences and without `pow` is 8 % cheaper and equal to the shader within 7 levels (`build/bench-web/s4.sksl`, not adopted).
+
+Looks and latency, `tools/webkit/compare_glass.py` (three sessions of the box's own supervisor: its own root file system, the closure with the old
+path, the closure with `cssglass=1`; the UI driven by keys, the display plane captured in each state, six open and close cycles of each dialog):
+
+| | old path (stock WebKit) | old path (closure) | CSS glass |
+|---|---|---|---|
+| settings dialog, key to second frame | 255 ms median | 256 | 100 |
+| context menu | 205 ms | 222 | 76 |
+| refreshes missed in the session | 20 | 21 | 6 |
+| web process PSS | 255 MB | 263 | 227 |
+
+Pictures against the old path, mean absolute difference per channel and share of pixels that differ by more than 16: home 0.04 (0.06 %), details
+0.07 (0.11 %), context menu 0.57 (0.36 %), settings 2.0 (1.6 %). The differences are the clock (it ticks) and the bend: the old path bends the
+artwork with a stand-in for the page, the filter bends the page itself, scrim and all, so the screen behind the dialog is live.
+
 ## The video layer as a backdrop
 
 What the 2.54 source offers for putting the frame of `/dev/vframe_dmabuf` under the page as the root backdrop of the glass:

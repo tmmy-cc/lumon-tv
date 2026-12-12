@@ -85,8 +85,10 @@ headless smoke test draws the glass like the Skia harness. Open, in this order:
 1. The test on the box (about 1 day): `tools/webkit/nix-on-box-smoke.sh` runs the closure in a throw-away directory with the glass
    test page and captures the display plane (it stops `lumon.service` for a minute). Then the frame cost of the 1540x940 panel on the
    Mali G310 and the SkSL against the Skia of the web process (m154).
-2. The page glass in CSS (about 3 days): `GlassPanel` and the snapshot of dialogs give way to the filter, selected by an argument of
-   `lumon-shell` until it has proved itself; the shell keeps drawing glass over the video.
+2. The page glass in CSS is done behind `?cssglass=1` for the tab, the pills and the dialogs (see docs/webkit-glass.md for the measurements:
+   dialogs open in 100 ms instead of 255, fewer missed refreshes, less memory; a 1540x940 glass costs about 19 ms on the frames in which its
+   backdrop changes). Open: the choice of the default (the page switches to the CSS glass when the closure is the player), a cheaper large
+   panel (the frost rings and the geometry are 10 of the 19 ms), the player's glass with variant A.
 3. The closure as the player (about 1.5 days): `supervise.sh` starts `lumon-shell` from the closure in place of the Debian root filesystem
    `/storage/wpe-next`, the Mali blob comes from the box into the closure's package (`tools/nix/linux-builder.sh add-file`), fonts and
    the types of files are in the closure. A pinned rebuild when nixpkgs updates WebKit.
