@@ -1,0 +1,133 @@
+Description: webcore: a FilterOperation for lumon-glass()
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebCore/platform/graphics/filters/FilterOperation.h
++++ b/Source/WebCore/platform/graphics/filters/FilterOperation.h
+@@ -52,6 +52,7 @@
+         Contrast,
+         Blur,
+         DropShadow,
++        LumonGlass,
+         Passthrough,
+         Default,
+         None
+@@ -288,7 +289,50 @@
+     IntPoint m_location; // FIXME: Should m_location be a FloatPoint?
+     int m_stdDeviation; // FIXME: Should m_stdDeviation be a float?
+ };
++
++// Non-standard: liquid glass for backdrop-filter, see CSSLumonGlassFunction.h for the meaning of the parameters.
++class WEBCORE_EXPORT LumonGlassFilterOperation : public FilterOperation {
++public:
++    struct Parameters {
++        float bezel { 0 };
++        float strength { 0 };
++        float dispersion { 0 };
++        float frost { 0 };
++        float frostEdge { 0 };
++        float darken { 0 };
++        float lift { 0 };
+ 
++        bool operator==(const Parameters&) const = default;
++    };
++
++    static Ref<LumonGlassFilterOperation> create(const Parameters& parameters)
++    {
++        return adoptRef(*new LumonGlassFilterOperation(parameters));
++    }
++
++    Ref<FilterOperation> clone() const override
++    {
++        return adoptRef(*new LumonGlassFilterOperation(m_parameters));
++    }
++
++    const Parameters& parameters() const LIFETIME_BOUND { return m_parameters; }
++
++    bool affectsOpacity() const override { return true; }
++
++    RefPtr<FilterOperation> blend(const FilterOperation* from, const BlendingContext&, bool blendToPassthrough = false) override;
++
++private:
++    bool operator==(const FilterOperation&) const override;
++
++    explicit LumonGlassFilterOperation(const Parameters& parameters)
++        : FilterOperation(Type::LumonGlass)
++        , m_parameters(parameters)
++    {
++    }
++
++    Parameters m_parameters;
++};
++
+ WEBCORE_EXPORT WTF::TextStream& operator<<(WTF::TextStream&, const FilterOperation&);
+ 
+ } // namespace WebCore
+@@ -304,3 +348,4 @@
+ SPECIALIZE_TYPE_TRAITS_FILTEROPERATION(BasicComponentTransferFilterOperation, isBasicComponentTransferFilterOperation())
+ SPECIALIZE_TYPE_TRAITS_FILTEROPERATION(BlurFilterOperation, type() == WebCore::FilterOperation::Type::Blur)
+ SPECIALIZE_TYPE_TRAITS_FILTEROPERATION(DropShadowFilterOperation, type() == WebCore::FilterOperation::Type::DropShadow)
++SPECIALIZE_TYPE_TRAITS_FILTEROPERATION(LumonGlassFilterOperation, type() == WebCore::FilterOperation::Type::LumonGlass)
+--- a/Source/WebCore/platform/graphics/filters/FilterOperation.cpp
++++ b/Source/WebCore/platform/graphics/filters/FilterOperation.cpp
+@@ -218,6 +218,38 @@
+     );
+ }
+ 
++RefPtr<FilterOperation> LumonGlassFilterOperation::blend(const FilterOperation* from, const BlendingContext& context, bool blendToPassthrough)
++{
++    if (from && !from->isSameType(*this))
++        return this;
++
++    // The passthrough is a glass with all parameters at 0: it bends and tints nothing.
++    Parameters fromParameters;
++    Parameters toParameters = m_parameters;
++    if (blendToPassthrough) {
++        fromParameters = m_parameters;
++        toParameters = { };
++    } else if (const auto* fromOperation = downcast<LumonGlassFilterOperation>(from))
++        fromParameters = fromOperation->m_parameters;
++
++    return LumonGlassFilterOperation::create({
++        .bezel = WebCore::blend(fromParameters.bezel, toParameters.bezel, context),
++        .strength = WebCore::blend(fromParameters.strength, toParameters.strength, context),
++        .dispersion = WebCore::blend(fromParameters.dispersion, toParameters.dispersion, context),
++        .frost = WebCore::blend(fromParameters.frost, toParameters.frost, context),
++        .frostEdge = WebCore::blend(fromParameters.frostEdge, toParameters.frostEdge, context),
++        .darken = WebCore::blend(fromParameters.darken, toParameters.darken, context),
++        .lift = WebCore::blend(fromParameters.lift, toParameters.lift, context)
++    });
++}
++
++bool LumonGlassFilterOperation::operator==(const FilterOperation& operation) const
++{
++    if (!isSameType(operation))
++        return false;
++    return m_parameters == downcast<LumonGlassFilterOperation>(operation).m_parameters;
++}
++
+ TextStream& operator<<(TextStream& ts, const FilterOperation& filter)
+ {
+     switch (filter.type()) {
+@@ -271,6 +303,11 @@
+         ts << "drop-shadow("_s << dropShadowFilter.x() << ' ' << dropShadowFilter.y() << ' ' << dropShadowFilter.location() << ' ' << dropShadowFilter.color() << ')';
+         break;
+     }
++    case FilterOperation::Type::LumonGlass: {
++        const auto& parameters = downcast<LumonGlassFilterOperation>(filter).parameters();
++        ts << "lumon-glass("_s << parameters.bezel << ' ' << parameters.strength << ' ' << parameters.dispersion << ' ' << parameters.frost << ' ' << parameters.frostEdge << ' ' << parameters.darken << ' ' << parameters.lift << ')';
++        break;
++    }
+     case FilterOperation::Type::Passthrough:
+         ts << "passthrough"_s;
+         break;
+--- a/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
++++ b/Source/WebKit/Shared/WebCoreArgumentCoders.serialization.in
+@@ -6566,6 +6566,7 @@
+     Contrast,
+     Blur,
+     DropShadow,
++    LumonGlass,
+     Passthrough,
+     Default,
+     None
