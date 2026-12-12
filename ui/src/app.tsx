@@ -997,7 +997,7 @@ function Player({ s }: { s: State }) {
             return <GlassButton key={b} size={g.size} left={g.left} top={g.top} icon={iconOf[b]} iconSize={b === "play" ? 48 : 40}
               focused={s.pzone === "transport" && s.pidx === i} />;
           })}
-          <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
+          <div className="state"><span className="tri" style={{ width: 38, height: 38, margin: "0 -8px", background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
           <div className="badges">
             {playerMarks(live, s.playItem ?? item, item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"]).map((m, i) => <MarkView key={i} mark={m} />)}
             <span className="badge">EN</span>
