@@ -170,6 +170,12 @@ export function layoutRect(el: HTMLElement): Rect | null {
   return w > 0 && h > 0 ? { x, y, w, h } : null;
 }
 
+/** Whether the content of a panel can be seen: the glass is drawn on a canvas of its own, so it does not fade with the element, and
+ * a panel inside the player's hidden controls has to count as absent. */
+export function shown(el: HTMLElement): boolean {
+  return !el.closest(".osd.hidden");
+}
+
 /** A canvas of the page, below the content of its layer, and the panels that draw into it. A layer redraws, at most once per
  * animation frame, when a panel comes, goes or moves, or when an image or a video frame it needs arrives. */
 class Layer {
@@ -235,7 +241,7 @@ class Layer {
   videoRects(): { x: number; y: number; w: number; h: number; r: number }[] {
     const out: { x: number; y: number; w: number; h: number; r: number }[] = [];
     for (const panel of [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))) {
-      const rect = panel.video ? layoutRect(panel.el) : null;
+      const rect = panel.video && shown(panel.el) ? layoutRect(panel.el) : null;
       if (rect) out.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, r: panel.radius });
     }
     return out;
@@ -265,7 +271,7 @@ class Layer {
     const items: { panel: Panel; rect: Rect; backdrop: Backdrop }[] = [];
     const native = nativeActive();
     for (const panel of order) {
-      const rect = layoutRect(panel.el);
+      const rect = shown(panel.el) ? layoutRect(panel.el) : null;
       if (!rect) continue;
       // the shell draws the panels over the video while it is active
       if (native && panel.video) continue;
