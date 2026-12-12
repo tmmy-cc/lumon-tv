@@ -82,3 +82,11 @@ export function lookFor(w: number, h: number, radius: number, base: GlassLook = 
   const ratio = bezel / base.bezel;
   return { ...base, radius: Math.min(radius, Math.min(w, h) / 2), bezel, strength: base.strength * ratio, frostEdge: Math.max(base.frost, base.frostEdge * ratio) };
 }
+
+/** The arguments of the CSS function `lumon-glass()` (WebKit patch 0002, docs/webkit-glass.md) for the look of `base`: bezel as a share of the
+ * shorter side, strength and frost at the edge in bezels, then dispersion, frost at the flat top, darken and lift. WebKit derives from them and
+ * from the box and the border radius of the element what `lookFor` gives for the same object, so the arguments do not depend on its size. */
+export function lumonGlassArgs(darken: number, base: GlassLook = defaultLook): string {
+  const n = (v: number) => String(Math.round(v * 10000) / 10000);
+  return [BEZEL_SHARE, base.strength / base.bezel, base.dispersion, base.frost, base.frostEdge / base.bezel, darken, base.lift].map(n).join(" ");
+}
