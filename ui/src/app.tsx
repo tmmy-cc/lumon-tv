@@ -7,6 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
+import { cssGlassOn, setCssGlassDim } from "./css-glass";
 import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassDim, setGlassEnabled, useSnapshotGate } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
@@ -731,9 +732,20 @@ function glassArt(s: State): string | null {
   return item ? art(artOwner(item), "backdrop.jpg") : "";
 }
 
+/** How an element that lies over the page is made glass: with the CSS filter `lumon-glass()` ("css", css-glass.ts) when the page is set to it and
+ * the WebKit knows it, with the glass layers of the page and of the shell ("shell") otherwise; null where the simple frosted look stays. What lies
+ * over the video is always the shell's. */
+function glassKind(glass: string | null, video = false): "css" | "shell" | null {
+  if (glass === null) return null;
+  return cssGlassOn() && !video ? "css" : "shell";
+}
+const kindClass = (kind: "css" | "shell" | null) => (kind === "css" ? "cg" : kind === "shell" ? "gl" : undefined);
+const dialogOverVideo = (s: State) => s.route === "player" || Boolean(params.get("videoframe"));
+
 /** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
 function SettingsDialog({ s }: { s: State }) {
   const glass = glassArt(s);
+  const kind = glassKind(glass, dialogOverVideo(s));
   const list = settingRows(s);
   const title = pageTitles[s.settingsPage];
   const pitch = 104;
@@ -742,9 +754,9 @@ function SettingsDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      {glass !== null && <GlassCanvas layer="top" />}
-      <div className={cx("dialog settings", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player" || Boolean(params.get("videoframe"))} layer="top" />}
+      {kind === "shell" && <GlassCanvas layer="top" />}
+      <div className={cx("dialog settings", kindClass(kind))}>
+        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
@@ -779,14 +791,15 @@ function SettingsDialog({ s }: { s: State }) {
 /** The context menu of a movie or an episode. */
 function ItemMenuDialog({ s }: { s: State }) {
   const glass = glassArt(s);
+  const kind = glassKind(glass, dialogOverVideo(s));
   const menu = s.itemMenu!;
   const rows = itemMenuRows(menu.item);
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      {glass !== null && <GlassCanvas layer="top" />}
-      <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player" || Boolean(params.get("videoframe"))} layer="top" />}
+      {kind === "shell" && <GlassCanvas layer="top" />}
+      <div className={cx("dialog power", kindClass(kind))}>
+        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
@@ -804,6 +817,7 @@ function ItemMenuDialog({ s }: { s: State }) {
 /** Power off, restart or leave for Kodi. */
 function PowerDialog({ s }: { s: State }) {
   const glass = glassArt(s);
+  const kind = glassKind(glass, dialogOverVideo(s));
   const list = powerRows(s);
   const cancel = list.length;
   const busy = s.powerChosen ? powerChoices.find((c) => c.id === s.powerChosen) : undefined;
@@ -811,9 +825,9 @@ function PowerDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      {glass !== null && <GlassCanvas layer="top" />}
-      <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player" || Boolean(params.get("videoframe"))} layer="top" />}
+      {kind === "shell" && <GlassCanvas layer="top" />}
+      <div className={cx("dialog power", kindClass(kind))}>
+        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
@@ -855,7 +869,7 @@ function Home({ s }: { s: State }) {
   return (
     <div className="page">
       <div className="tabs">
-        {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", i === s.activeTab && glass !== null && "gl", s.zone === "tabs" && s.tab === i && "focus")}>{i === s.activeTab && glass !== null && <LiquidGlass src={glass} radius={30} />}{t(name)}</div>)}
+        {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", i === s.activeTab && kindClass(glassKind(glass)), s.zone === "tabs" && s.tab === i && "focus")}>{i === s.activeTab && glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={30} />}{t(name)}</div>)}
       </div>
       <div className={cx("power-btn", s.zone === "tabs" && s.tab === powerTab && "focus")} aria-label="Power">
         <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
@@ -921,8 +935,8 @@ function Detail({ s }: { s: State }) {
         </div>
         <div className="plot">{item.plot}</div>
         <div className="pills" style={{ left: 110, top: 516 }}>
-          <div className={cx("pill", glass !== null && "gl", s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glass !== null && <LiquidGlass src={glass} radius={40} />}<span className="tri" />{label}</div>
-          {restartTarget(s) && <div className={cx("pill", glass !== null && "gl", s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glass !== null && <LiquidGlass src={glass} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
+          <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{label}</div>
+          {restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
         </div>
         {isSeries && (
           <>
@@ -1051,6 +1065,9 @@ export function setStartState(state: Partial<State>) {
   startState = state;
 }
 
+/** When the last key reached the page: the latency probe measures from it to the second frame after a dialog is on the page (?probe=1). */
+let keyAt = 0;
+
 export function App() {
   const [s, dispatch] = useReducer(reducer, undefined, () => {
     const start = params.get("state");
@@ -1102,11 +1119,11 @@ export function App() {
     const fit = () => setScale(Math.min(innerWidth / 1920, innerHeight / 1080));
     fit();
     addEventListener("resize", fit);
-    const key = (e: KeyboardEvent) => { dispatch({ type: "key", key: e.key }); e.preventDefault(); };
+    const key = (e: KeyboardEvent) => { keyAt = performance.now(); dispatch({ type: "key", key: e.key }); e.preventDefault(); };
     addEventListener("keydown", key);
     // game controllers: the server reads them and streams their keys
     const pad = params.get("still") ? null : new EventSource(`${import.meta.env.BASE_URL}api/input`);
-    if (pad) pad.onmessage = (e) => dispatch({ type: "key", key: e.data });
+    if (pad) pad.onmessage = (e) => { keyAt = performance.now(); dispatch({ type: "key", key: e.data }); };
     // the playback position moves four times a second; a transition on the bar smooths it
     let last = performance.now();
     const clock = setInterval(() => { const now = performance.now(); dispatch({ type: "tick", dt: (now - last) / 1000 }); last = now; }, 250);
@@ -1326,10 +1343,19 @@ export function App() {
   // the setting of the liquid glass is read by the elements while they render
   setGlassEnabled((s.settings ?? defaultSettings).liquidGlass);
   setGlassDim((s.settings ?? defaultSettings).glassDim);
+  setCssGlassDim((s.settings ?? defaultSettings).glassDim);
   const backdrop = backdropId(s);
   // a dialog over the home or details screen opens when the shell has taken a snapshot of the screen beneath it
   const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "power" || (s.dialog === "item" && s.itemMenu !== null));
   const dialogReady = useSnapshotGate(dialogOpen);
+  const dialogShown = dialogOpen && dialogReady;
+  useEffect(() => {
+    if (!dialogShown || !params.get("probe") || !keyAt) return;
+    const from = keyAt;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      void fetch("/telemetry", { method: "POST", body: JSON.stringify({ dialogOpenMs: Math.round(performance.now() - from), dialog: stateRef.current.dialog, glass: cssGlassOn() ? "css" : "old" }) }).catch(() => {});
+    }));
+  }, [dialogShown]);
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>
       <div className="scene">
