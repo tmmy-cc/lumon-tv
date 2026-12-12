@@ -56,11 +56,16 @@ Panels (`crates/lumon-shell/src/glass.rs`):
 
 - `page` is the size of the page in CSS px; panels and look are in the same px. `panels` runs from the back to the front, at most 16;
   `r` is the corner radius, `a` the opacity of the element (0..1, default 1), a panel at 0 is not drawn. `look` is the base look, every
-  field optional; the shell derives the bevel (15 % of the shorter side) per panel like `lookFor` in `liquid-glass.ts`. `scrim` is
+  field optional; the shell derives the bevel (25 % of the shorter side) per panel like `lookFor` in `liquid-glass.ts`. `scrim` is
   used by `source:"page"` only.
 - `source:"video"` shows the frame on the video layer, decoded on the GPU from `/dev/vframe_dmabuf` (HDR tone mapped by the shader);
   without that frame the glass is translucent. `source:"page"` shows the snapshot of the page that the shell holds (see below) with the
   scrim mixed in, and is translucent while the shell holds none. `"none"` is translucent.
+- The picture of the video reaches the glass as SDR R'G'B': the decode pass of `crates/vframe-gl` reads the chroma pairs in the order the
+  endian mask of the plane leaves them (the `format` of `/dev/vframe_dmabuf` names the order in memory, and mask 7 reverses each pair),
+  expands the range, applies the matrix and tone maps a PQ picture once (BT.2020 to BT.709 in linear light, SDR white at 203 nits, the
+  curve on the largest channel so that the hue is kept). Over the video the glass is dimmed by a neutral tint, and the two dark gradients of
+  the player controls are put over the picture with the opacity `a` of the panel, as the page draws them around it.
 - `active` is true while the shell draws the glass; the page then draws those panels transparent. While it is false the page draws
   its own glass. `reason` names why the glass is off after a failure. The shell starts its pass with the first panel (about half a
   second), keeps it until the page reloads and retries after 1 s and 2 s when it fails, giving up after three failures in a row. Frames

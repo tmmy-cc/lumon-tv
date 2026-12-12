@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
+pub const VFD_FORMAT_NV12: u32 = 1;
 pub const VFD_FORMAT_NV21: u32 = 2;
 
 /// `struct vfd_get_frame`.

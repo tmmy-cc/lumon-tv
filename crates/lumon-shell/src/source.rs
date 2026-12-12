@@ -124,8 +124,9 @@ impl VideoSource for KernelSource {
                     Ok(d) => {
                         self.last_pts = d.pts;
                         self.id += 1;
+                        // the decode pass has tone mapped a PQ picture: the glass samples plain SDR R'G'B'
                         let size = if d.video_width > 0 && d.video_height > 0 { (d.video_width as i32, d.video_height as i32) } else { (d.width as i32, d.height as i32) };
-                        self.last = Some(VideoFrame { texture: d.texture, size, pq: d.signal == vframe_gl::frame::Signal::Pq, id: self.id });
+                        self.last = Some(VideoFrame { texture: d.texture, size, pq: false, id: self.id });
                         self.say(Some("showing the frame of the layer"));
                     }
                     Err(e) => {

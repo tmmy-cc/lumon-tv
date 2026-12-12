@@ -13,6 +13,7 @@ uniform vec4 u_look;      // radius, bezel, strength, dispersion
 uniform vec4 u_look2;     // frost at the inner border, frost at the outer border, darken, lift
 uniform float u_hide;     // 0 draws the glass as it is, 1 not at all (the fade of its element); an unset uniform is 0
 uniform vec2 u_mode;      // source: 0 none, 1 artwork, 2 video, 3 the page as rendered before a dialog opened; 1 when the video plane is PQ coded
+uniform float u_osd;      // source 2: how strongly the two dark gradients of the player controls are put over the picture (the opacity of the controls); 0 is none, an unset uniform is 0
 uniform vec4 u_scrim;     // source 3: the colour and the opacity of the scrim that the dialog puts over the page (the picture was taken before it)
 uniform vec3 u_yuv;       // video plane: 1 when the chroma is V first (NV21), 1 for full range, matrix 0 BT.601, 1 BT.709, 2 BT.2020
 vec3 scrimmed(vec3 c, vec2 q) {
@@ -32,12 +33,15 @@ vec3 pq_to_sdr(vec3 c) {
   // HDR10 is BT.2020: to the primaries of the SDR display (BT.709), in linear light
   const mat3 bt2020_to_709 = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
   nits = max(bt2020_to_709 * nits, 0.0);
-  // 203 nits (the HDR reference white of BT.2408) is SDR white. Up to a knee at 0.7 of it the picture is linear, above it the highlights
-  // roll off smoothly towards 1.0, so that the middle tones and the skin keep the brightness of the SDR picture
+  // 203 nits (the HDR reference white of BT.2408) is SDR white. The curve is applied to the largest channel and the other two follow in
+  // proportion, so that the colour keeps its hue and its saturation: linear up to a knee at 0.7 of SDR white, above it the highlights roll
+  // off smoothly towards 1.0
   vec3 x = nits / 203.0;
   const float knee = 0.7;
-  vec3 over = max(x - knee, 0.0) / (1.0 - knee);
-  vec3 mapped = mix(x, knee + (1.0 - knee) * (1.0 - exp(-over)), step(vec3(knee), x));
+  float m = max(max(x.r, x.g), x.b);
+  float over = max(m - knee, 0.0) / (1.0 - knee);
+  float mapped_m = m <= knee ? m : knee + (1.0 - knee) * (1.0 - exp(-over));
+  vec3 mapped = x * (mapped_m / max(m, 1e-6));
   return pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 // the video frame as the decoder wrote it (8-bit NV12 or NV21 planes) to R'G'B': range expansion and the matrix of the stream
@@ -66,6 +70,16 @@ float sdRound(vec2 p, vec2 half_size, float r) {
 float profile(float s) {
   return 0.5 * s * s + 0.5 * pow(s, 8.0);
 }
+// the two dark gradients that the controls of the player draw over the video (the top 320 px and the bottom 440 px of the page), so that the glass
+// bends the picture as dimmed as its surroundings
+vec3 osd_scrim(vec3 c, vec2 q) {
+  vec3 ink = vec3(6.0, 7.0, 10.0) / 255.0;
+  float top = 0.7 * (1.0 - clamp(q.y / 320.0, 0.0, 1.0));
+  float t = clamp((q.y - 640.0) / 440.0, 0.0, 1.0);
+  float bottom = t < 0.55 ? 0.88 * t / 0.55 : mix(0.88, 1.0, (t - 0.55) / 0.45);
+  c = mix(c, ink, top * u_osd);
+  return mix(c, ink, bottom * u_osd);
+}
 vec3 background(vec2 page) {
   vec2 uv = ((page - u_cover.yz) / u_cover.x) / u_image;
   if (u_mode.x > 2.5) {
@@ -77,22 +91,30 @@ vec3 background(vec2 page) {
     // the video: bars outside the picture, no page scrims
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);
     vec3 c = video_rgb(clamp(uv, 0.002, 0.998));
-    return u_mode.y > 0.5 ? pq_to_sdr(c) : c;
+    if (u_mode.y > 0.5) c = pq_to_sdr(c);
+    return u_osd > 0.0 ? osd_scrim(c, page) : c;
   }
   vec3 c = texture2D(u_tex, clamp(uv, 0.001, 0.999)).rgb;
   return scrimmed(c, page);
 }
-// a ring of taps around the position: the frost
-vec3 frosted(vec2 page, float radius) {
+// a ring of taps around the position: the frost. The offsets are the golden angle spread evenly over the unit disc, written out so
+// that no tap needs a sin, a cos or a sqrt.
+vec3 frosted7(vec2 page, float radius) {
   vec3 sum = background(page) * 2.0;
-  float total = 2.0;
-  for (int i = 0; i < 10; i++) {
-    float a = float(i) * 2.399963;
-    float r = radius * sqrt((float(i) + 0.5) / 10.0);
-    sum += background(page + vec2(cos(a), sin(a)) * r);
-    total += 1.0;
-  }
-  return sum / total;
+  sum += background(page + vec2(0.28868, 0.00000) * radius);
+  sum += background(page + vec2(-0.36868, 0.33775) * radius);
+  sum += background(page + vec2(0.05643, -0.64303) * radius);
+  sum += background(page + vec2(0.46470, 0.60612) * radius);
+  sum += background(page + vec2(-0.85279, -0.15085) * radius);
+  sum += background(page + vec2(0.80783, -0.51388) * radius);
+  return sum / 8.0;
+}
+vec3 frosted4(vec2 page, float radius) {
+  vec3 sum = background(page);
+  sum += background(page + vec2(0.33694, 0.23051) * radius);
+  sum += background(page + vec2(-0.70003, 0.09981) * radius);
+  sum += background(page + vec2(0.57934, -0.70548) * radius);
+  return sum / 4.0;
 }
 void main() {
   vec2 p = vec2(v_pos.x, 1.0 - v_pos.y) * u_size;      // px in the panel, y down
@@ -123,7 +145,7 @@ void main() {
     // nothing to bend: a translucent dark panel that the video shows through, with the same rim and glow
     float body = 0.70 + 0.12 * s * s;
     float alpha = clamp(body + glow, 0.0, 1.0);
-    vec3 pre = min(vec3(0.05, 0.06, 0.09) * body + vec3(glow), vec3(alpha));
+    vec3 pre = min(vec3(0.05) * body + vec3(glow), vec3(alpha));
     gl_FragColor = vec4(pre, alpha) * aa * (1.0 - u_hide);
     return;
   }
@@ -132,10 +154,21 @@ void main() {
   float frost = mix(u_look2.x, u_look2.y, bend);
   vec2 at = u_origin + p;
   vec3 col;
-  col.r = frosted(at + shift * (1.0 + disp), frost).r;
-  col.g = frosted(at + shift, frost).g;
-  col.b = frosted(at + shift * (1.0 - disp), frost).b;
-  col = mix(col, vec3(0.05, 0.06, 0.09), u_look2.z);
+  if (bend < 0.004) {
+    // the flat top: the picture is not disturbed and the frost is a pixel or two, which one bilinear tap gives
+    col = background(at);
+  } else if (bend < 0.08) {
+    // the start of the bevel: shifted a little, the frost still small: one tap per channel
+    col = vec3(background(at + shift * (1.0 + disp)).r, background(at + shift).g, background(at + shift * (1.0 - disp)).b);
+  } else {
+    // the edge: the green channel with the full ring, red and blue, which carry the colour fringe, with a smaller one
+    col.r = frosted4(at + shift * (1.0 + disp), frost).r;
+    col.g = frosted7(at + shift, frost).g;
+    col.b = frosted4(at + shift * (1.0 - disp), frost).b;
+  }
+  // the tint is neutral over the video, so that it does not put a cast on the picture; the artwork and the page keep their navy
+  vec3 tint = (u_mode.x > 1.5 && u_mode.x < 2.5) ? vec3(0.05) : vec3(0.05, 0.06, 0.09);
+  col = mix(col, tint, u_look2.z);
   col += u_look2.w;
   col += glow;
   gl_FragColor = vec4(clamp(col, 0.0, 1.0) * aa, aa) * (1.0 - u_hide);

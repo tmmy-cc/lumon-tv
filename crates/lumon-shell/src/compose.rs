@@ -100,6 +100,11 @@ pub enum Backdrop {
     Page(Scrim),
 }
 
+/// The opacity of a panel in 1/64, which the glass layer is drawn again for.
+fn osd_level(alpha: f32) -> u32 {
+    (alpha.clamp(0.0, 1.0) * 64.0).round() as u32
+}
+
 /// What the layer shows now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Shown {
@@ -113,7 +118,9 @@ enum Shown {
 /// when a frame is made.
 #[derive(Clone, Debug, PartialEq)]
 struct LayerKey {
-    panels: Vec<(PanelPx, Look)>,
+    /// Each panel's rectangle and look and, over the video, its opacity in 1/64 (the shader dims the picture with the gradients of the
+    /// controls by that much); otherwise 0.
+    panels: Vec<(PanelPx, Look, u32)>,
     shown: Shown,
 }
 
@@ -287,7 +294,8 @@ impl Compositor {
 
     /// Draws the layer when its key differs; true when it did.
     unsafe fn update_layer(&mut self, panels: &[DrawPanel], shown: Shown, parts: &mut Parts) -> Result<bool> {
-        let key = LayerKey { panels: panels.iter().map(|p| (p.rect, p.look)).collect(), shown };
+        let over_video = matches!(shown, Shown::Video(_));
+        let key = LayerKey { panels: panels.iter().map(|p| (p.rect, p.look, if over_video { osd_level(p.alpha) } else { 0 })).collect(), shown };
         self.seen_draw = if let Shown::Video(v) = shown { Some(v.id) } else { None };
         if self.layer_key.as_ref() == Some(&key) {
             return Ok(false);
@@ -437,8 +445,10 @@ impl Compositor {
         (gl.uniform2f)(program.uniform(&gl, "u_image"), image.0, image.1);
         (gl.uniform2f)(program.uniform(&gl, "u_mode"), mode, pq);
         (gl.uniform3f)(program.uniform(&gl, "u_yuv"), 0.0, 0.0, 1.0);
+        let over_video = matches!(shown, Shown::Video(_));
         for p in panels {
             let (Some(clip), view) = (p.rect.scissor(self.size, 0), p.rect.viewport()) else { continue };
+            (gl.uniform1f)(program.uniform(&gl, "u_osd"), if over_video { osd_level(p.alpha) as f32 / 64.0 } else { 0.0 });
             (gl.viewport)(view.x, view.y, view.w, view.h);
             (gl.scissor)(clip.x, clip.y, clip.w, clip.h);
             (gl.uniform2f)(program.uniform(&gl, "u_size"), p.rect.w as f32, p.rect.h as f32);
@@ -653,6 +663,22 @@ mod tests {
     fn defines_come_as_lines_before_the_shader() {
         assert_eq!(defines(&["A", "B"]), "#define A 1\n#define B 1\n");
         assert_eq!(defines(&[]), "");
+    }
+
+    #[test]
+    fn the_opacity_of_a_panel_is_counted_in_64ths() {
+        assert_eq!((osd_level(0.0), osd_level(0.5), osd_level(1.0), osd_level(7.0)), (0, 32, 64, 64));
+        assert_eq!(osd_level(0.501), osd_level(0.5));
+    }
+
+    #[test]
+    fn the_glass_shader_has_the_gradients_of_the_controls_for_the_video_only() {
+        assert!(GLASS_FRAG.contains("uniform float u_osd;") && GLASS_FRAG.contains("vec3 osd_scrim(vec3 c, vec2 q)"));
+        assert!(GLASS_FRAG.contains("return u_osd > 0.0 ? osd_scrim(c, page) : c;"));
+        // the page snapshot and the artwork never get them
+        let video = GLASS_FRAG.find("if (u_mode.x > 1.5)").unwrap();
+        let after = GLASS_FRAG.find("vec3 c = texture2D(u_tex, clamp(uv, 0.001, 0.999)).rgb;\n  return scrimmed").unwrap();
+        assert!(GLASS_FRAG[video..after].contains("osd_scrim") && !GLASS_FRAG[after..].contains("osd_scrim(c"));
     }
 
     #[test]
