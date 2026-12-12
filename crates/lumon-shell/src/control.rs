@@ -61,8 +61,8 @@ impl Controller {
         let mut effects = Vec::new();
         match glass::parse_incoming(text) {
             Ok(Incoming::Panels(message)) => {
-                let count = glass::to_display(&message, screen).len();
-                let before = self.message.as_ref().map_or(0, |m| glass::to_display(m, screen).len());
+                let count = glass::to_display(&message, screen, now).len();
+                let before = self.message.as_ref().map_or(0, |m| glass::to_display(m, screen, now).len());
                 if count != before {
                     eprintln!("lumon-shell: glass {} panels at {:.3} (was {before}), first {:?}", count, now_secs(), message.panels.first());
                 }
@@ -80,7 +80,7 @@ impl Controller {
                 } else {
                     self.requested = Some((id, now));
                 }
-                let count = self.message.as_ref().map_or(0, |m| glass::to_display(m, screen).len());
+                let count = self.message.as_ref().map_or(0, |m| glass::to_display(m, screen, now).len());
                 self.reconsider(count, now, &mut effects);
             }
             Err(e) => eprintln!("lumon-shell: glass message refused: {e}"),

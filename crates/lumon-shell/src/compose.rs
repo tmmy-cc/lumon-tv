@@ -40,7 +40,7 @@ pub const GLASS_VERT: &str = include_str!("../../../ui/src/shaders/glass.vert");
 pub const GLASS_FRAG: &str = include_str!("../../../ui/src/shaders/glass.frag");
 
 const BLIT_VERT: &str = "attribute vec2 a_pos;\nvarying vec2 v_uv;\nvoid main() {\n  v_uv = a_pos * 0.5 + 0.5;\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n";
-const BLIT_FRAG: &str = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nuniform float u_alpha;\nvoid main() {\n  gl_FragColor = texture2D(u_tex, v_uv) * u_alpha;\n}\n";
+const BLIT_FRAG: &str = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nuniform float u_alpha;\nuniform vec2 u_shift;\nvoid main() {\n  gl_FragColor = texture2D(u_tex, v_uv - u_shift) * u_alpha;\n}\n";
 
 /// The vfuncs of `WPEViewClass` after `GObjectClass`: `buffers_changed`, then `render_buffer`, then seven more, then 32 padding pointers.
 pub const VIEW_VFUNCS_AFTER_RENDER_BUFFER: usize = 7;
@@ -295,7 +295,7 @@ impl Compositor {
     /// Draws the layer when its key differs; true when it did.
     unsafe fn update_layer(&mut self, panels: &[DrawPanel], shown: Shown, parts: &mut Parts) -> Result<bool> {
         let over_video = matches!(shown, Shown::Video(_));
-        let key = LayerKey { panels: panels.iter().map(|p| (p.rect, p.look, if over_video { osd_level(p.alpha) } else { 0 })).collect(), shown };
+        let key = LayerKey { panels: panels.iter().map(|p| (p.rect, p.look, if over_video { osd_level(p.osd) } else { 0 })).collect(), shown };
         self.seen_draw = if let Shown::Video(v) = shown { Some(v.id) } else { None };
         if self.layer_key.as_ref() == Some(&key) {
             return Ok(false);
@@ -381,14 +381,19 @@ impl Compositor {
         (gl.active_texture)(GL_TEXTURE0);
         // the glass under the page: a copy of the panels' areas, each at its opacity
         (gl.bind_texture)(GL_TEXTURE_2D, self.layer.texture);
+        let shift = self.blit.uniform(&gl, "u_shift");
         for p in panels {
-            if let Some(r) = p.rect.scissor(self.size, 0) {
+            // the layer has the panel at its place; a panel that is on its way is a copy of that, moved
+            let moved = PanelPx { x: p.rect.x + p.shift.0.round() as i32, y: p.rect.y + p.shift.1.round() as i32, ..p.rect };
+            if let Some(r) = moved.scissor(self.size, 0) {
                 (gl.scissor)(r.x, r.y, r.w, r.h);
                 (gl.uniform1f)(alpha, p.alpha);
+                (gl.uniform2f)(shift, p.shift.0.round() / sw as f32, p.shift.1.round() / sh as f32);
                 (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
             }
         }
         (gl.uniform1f)(alpha, 1.0);
+        (gl.uniform2f)(shift, 0.0, 0.0);
         // the page over it, pre-multiplied
         (gl.scissor)(0, 0, sw, sh);
         (gl.enable)(GL_BLEND);
@@ -448,7 +453,7 @@ impl Compositor {
         let over_video = matches!(shown, Shown::Video(_));
         for p in panels {
             let (Some(clip), view) = (p.rect.scissor(self.size, 0), p.rect.viewport()) else { continue };
-            (gl.uniform1f)(program.uniform(&gl, "u_osd"), if over_video { osd_level(p.alpha) as f32 / 64.0 } else { 0.0 });
+            (gl.uniform1f)(program.uniform(&gl, "u_osd"), if over_video { osd_level(p.osd) as f32 / 64.0 } else { 0.0 });
             (gl.viewport)(view.x, view.y, view.w, view.h);
             (gl.scissor)(clip.x, clip.y, clip.w, clip.h);
             (gl.uniform2f)(program.uniform(&gl, "u_size"), p.rect.w as f32, p.rect.h as f32);
