@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// A snapshot that no page frame has served within this time is taken from the last page frame the shell presented.
 pub const SNAPSHOT_WAIT: Duration = Duration::from_millis(100);
 
+/// A snapshot that is not taken within this time is given up and the page is told.
+pub const SNAPSHOT_GIVE_UP: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Set the glass pass up and report the result with `engage_result`.
@@ -107,6 +110,14 @@ impl Controller {
     /// The id of a snapshot that no page frame has served within `SNAPSHOT_WAIT`: it is taken from the last frame presented.
     pub fn snapshot_due(&self, now: Instant) -> Option<u64> {
         self.requested.filter(|(_, since)| self.engager.active() && now.duration_since(*since) >= SNAPSHOT_WAIT).map(|(id, _)| id)
+    }
+
+    /// Gives up a snapshot that has waited for `SNAPSHOT_GIVE_UP`; the page is told and keeps its own glass.
+    pub fn snapshot_expire(&mut self, now: Instant) -> Vec<Effect> {
+        match self.requested {
+            Some((_, since)) if now.duration_since(since) >= SNAPSHOT_GIVE_UP => self.snapshot_failed("no page frame to copy"),
+            _ => vec![],
+        }
     }
 
     /// The shell holds the snapshot `id` now; the page is told.
@@ -265,6 +276,18 @@ mod tests {
         c.snapshot_taken(5);
         let effects = c.message(ONE, SCREEN, t);
         assert!(is_script(effects.last().unwrap(), "snapshot:0"));
+    }
+
+    #[test]
+    fn a_snapshot_that_is_not_taken_is_given_up_after_a_second_and_a_half() {
+        let t = Instant::now();
+        let mut c = Controller::new();
+        c.message(SNAP, SCREEN, t);
+        c.engage_result(Ok(()), t);
+        assert!(c.snapshot_expire(t + Duration::from_millis(1499)).is_empty());
+        let effects = c.snapshot_expire(t + SNAPSHOT_GIVE_UP);
+        assert!(is_script(&effects[0], "no page frame to copy"));
+        assert_eq!(c.snapshot_wanted(), None);
     }
 
     #[test]
