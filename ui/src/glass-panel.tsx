@@ -62,7 +62,7 @@ export class GlassRenderer {
     gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
     this.luma = this.texture();
     this.chroma = this.texture();
-    for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv"]) this.uniforms[name] = gl.getUniformLocation(program, name);
+    for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv", "u_hide"]) this.uniforms[name] = gl.getUniformLocation(program, name);
     gl.uniform1i(this.uniforms.u_tex, 0);
     gl.uniform1i(this.uniforms.u_uv, 1);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -90,7 +90,7 @@ export class GlassRenderer {
   }
 
   /** Draws one panel (a rectangle of the 1920x1080 page, corner radius `radius`) over `backdrop`. */
-  draw(rect: Rect, radius: number, backdrop: Backdrop): void {
+  draw(rect: Rect, radius: number, backdrop: Backdrop, alpha = 1): void {
     const { gl, uniforms: u } = this;
     let source: number = SOURCE.none;
     let fit = { scale: 1, x: 0, y: 0 };
@@ -140,6 +140,7 @@ export class GlassRenderer {
     gl.uniform4f(u.u_look2, look.frost, look.frostEdge, look.darken, look.lift);
     gl.uniform2f(u.u_mode, source, pq);
     gl.uniform3f(u.u_yuv, yuv[0], yuv[1], yuv[2]);
+    gl.uniform1f(u.u_hide, 1 - alpha);
     // the viewport is the panel: GL counts rows from the bottom
     gl.viewport(Math.round(rect.x), Math.round(this.canvas.height - rect.y - rect.h), Math.round(rect.w), Math.round(rect.h));
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -158,16 +159,51 @@ export class GlassRenderer {
 /** An element of the page that is a drop of glass: its box, its corner radius and what is behind it. */
 type Panel = { el: HTMLElement; radius: number; src: string; video: boolean };
 
-/** The box of an element in page pixels, from its layout (offsets), so that a transform on it or on an ancestor (the focus zoom,
- * a sliding list) does not move the glass. */
-export function layoutRect(el: HTMLElement): Rect | null {
-  let x = 0, y = 0;
-  for (let e: HTMLElement | null = el; e && e.id !== "stage"; e = e.offsetParent as HTMLElement | null) {
-    x += e.offsetLeft;
-    y += e.offsetTop;
-  }
-  const w = el.offsetWidth, h = el.offsetHeight;
-  return w > 0 && h > 0 ? { x, y, w, h } : null;
+/** Where an element is on the page right now, in page pixels, and how visible it is: its box with the transforms of itself and of its
+ * ancestors (the focus zoom, a sliding list) and the product of the opacities up to the stage (the fade of the controls). A panel
+ * that is invisible or empty gives null. The glass is drawn on a canvas of its own and so has to follow the element in both. */
+export function measure(el: HTMLElement): { rect: Rect; alpha: number; scale: number } | null {
+  const stage = document.getElementById("stage");
+  if (!stage) return null;
+  let alpha = 1;
+  for (let e: HTMLElement | null = el; e && e !== stage; e = e.parentElement) alpha *= parseFloat(getComputedStyle(e).opacity);
+  if (!(alpha > 0.01)) return null;
+  const sr = stage.getBoundingClientRect();
+  const k = sr.width / PAGE.w;
+  const r = el.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0 && k > 0)) return null;
+  return { rect: { x: (r.left - sr.left) / k, y: (r.top - sr.top) / k, w: r.width / k, h: r.height / k }, alpha: Math.min(alpha, 1), scale: el.offsetWidth > 0 ? r.width / k / el.offsetWidth : 1 };
+}
+
+/** Draws the layers again on every animation frame while something moves: after a change of the page, and as long as a transition or
+ * an animation runs. It stops when three frames in a row changed nothing. */
+const ticker = {
+  running: false,
+  quiet: 0,
+  transitions: 0,
+  kick(): void {
+    this.quiet = 0;
+    if (this.running) return;
+    this.running = true;
+    requestAnimationFrame(() => this.frame());
+  },
+  frame(): void {
+    let changed = false;
+    for (const l of Object.values(layers)) changed = l.draw() || changed;
+    this.quiet = changed || this.transitions > 0 ? 0 : this.quiet + 1;
+    if (this.quiet < 3) requestAnimationFrame(() => this.frame());
+    else this.running = false;
+  },
+};
+if (typeof document !== "undefined") {
+  const start = () => { ticker.transitions += 1; ticker.kick(); };
+  const end = () => { ticker.transitions = Math.max(0, ticker.transitions - 1); ticker.kick(); };
+  document.addEventListener("transitionrun", start, true);
+  document.addEventListener("transitionend", end, true);
+  document.addEventListener("transitioncancel", end, true);
+  document.addEventListener("animationstart", start, true);
+  document.addEventListener("animationend", end, true);
+  document.addEventListener("animationcancel", end, true);
 }
 
 /** A canvas of the page, below the content of its layer, and the panels that draw into it. A layer redraws, at most once per
@@ -176,7 +212,6 @@ class Layer {
   private panels = new Set<Panel>();
   private canvas: HTMLCanvasElement | null = null;
   private renderer: GlassRenderer | null = null;
-  private scheduled = false;
   private signature = "";
   private images = new Map<string, HTMLImageElement | null>();
   private frame: VideoFrame | null = null;
@@ -205,7 +240,14 @@ class Layer {
   add(panel: Panel): void {
     this.panels.add(panel);
     this.syncFrames();
+    // drawn at once, in the same frame as the element (its own background is transparent): a frame without glass is a flash
+    this.draw();
     this.invalidate();
+  }
+
+  /** Loads the artwork a panel will need, so that the glass has it in the frame in which the panel appears. */
+  preload(src: string): void {
+    if (src) this.image(src);
   }
 
   remove(panel: Panel): void {
@@ -235,16 +277,15 @@ class Layer {
   videoRects(): { x: number; y: number; w: number; h: number; r: number }[] {
     const out: { x: number; y: number; w: number; h: number; r: number }[] = [];
     for (const panel of [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))) {
-      const rect = panel.video ? layoutRect(panel.el) : null;
-      if (rect) out.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h, r: panel.radius });
+      // the shell's protocol has no fade: a panel that is half faded or less is left out
+      const m = panel.video ? measure(panel.el) : null;
+      if (m && m.alpha > 0.5) out.push({ x: Math.round(m.rect.x * 10) / 10, y: Math.round(m.rect.y * 10) / 10, w: Math.round(m.rect.w * 10) / 10, h: Math.round(m.rect.h * 10) / 10, r: panel.radius * m.scale });
     }
     return out;
   }
 
   invalidate(): void {
-    if (this.scheduled) return;
-    this.scheduled = true;
-    requestAnimationFrame(() => this.draw());
+    ticker.kick();
   }
 
   private image(src: string): HTMLImageElement | null {
@@ -253,20 +294,22 @@ class Layer {
       const image = new Image();
       image.onload = () => { this.images.set(src, image); this.signature = ""; this.invalidate(); };
       image.src = src;
+      // an image of the cache is complete at once
+      if (image.complete && image.naturalWidth > 0) this.images.set(src, image);
     }
     return this.images.get(src) ?? null;
   }
 
-  private draw(): void {
-    this.scheduled = false;
+  /** Measures the panels and draws the layer when something changed; true when it did. */
+  draw(): boolean {
     const { renderer, canvas } = this;
-    if (!renderer || !canvas) return;
+    if (!renderer || !canvas) return false;
     const order = [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-    const items: { panel: Panel; rect: Rect; backdrop: Backdrop }[] = [];
+    const items: { panel: Panel; rect: Rect; alpha: number; radius: number; backdrop: Backdrop }[] = [];
     const native = nativeActive();
     for (const panel of order) {
-      const rect = layoutRect(panel.el);
-      if (!rect) continue;
+      const m = measure(panel.el);
+      if (!m) continue;
       // the shell draws the panels over the video while it is active
       if (native && panel.video) continue;
       let backdrop: Backdrop = { kind: "none" };
@@ -276,21 +319,22 @@ class Layer {
         const image = this.image(panel.src);
         if (image) backdrop = { kind: "art", image };
       }
-      items.push({ panel, rect, backdrop });
+      items.push({ panel, rect: m.rect, alpha: m.alpha, radius: panel.radius * m.scale, backdrop });
     }
-    const signature = items.map(({ panel, rect, backdrop }) =>
-      `${rect.x},${rect.y},${rect.w},${rect.h},${panel.radius},${backdrop.kind},${backdrop.kind === "art" ? panel.src : backdrop.kind === "video" ? backdrop.frame.pts : ""}`).join("|");
+    const signature = items.map(({ panel, rect, alpha, radius, backdrop }) =>
+      `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.w.toFixed(1)},${rect.h.toFixed(1)},${alpha.toFixed(2)},${radius.toFixed(1)},${backdrop.kind},${backdrop.kind === "art" ? panel.src : backdrop.kind === "video" ? backdrop.frame.pts : ""}`).join("|");
     postNative();
-    if (signature === this.signature) return;
+    if (signature === this.signature) return false;
     this.signature = signature;
     try {
       renderer.begin();
-      for (const { panel, rect, backdrop } of items) renderer.draw(rect, panel.radius, backdrop);
+      for (const { rect, alpha, radius, backdrop } of items) renderer.draw(rect, radius, backdrop, alpha);
       canvas.dataset.drawn = String(items.length);
     } catch (error) {
       canvas.dataset.drawn = "0";
       console.warn(String(error));
     }
+    return true;
   }
 }
 
@@ -365,4 +409,9 @@ export function LiquidGlass({ src, video = false, radius = 48, layer = "base" }:
   // the parent may have changed its size or place with this render
   useLayoutEffect(() => { layerOf(layer).invalidate(); });
   return <span ref={anchor} hidden />;
+}
+
+/** Starts loading the artwork behind the glass of the screen that is shown, for the dialogs that open over it. */
+export function preloadGlassArt(src: string | null): void {
+  if (src) { layerOf("top").preload(src); layerOf("base").preload(src); }
 }

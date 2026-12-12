@@ -7,7 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
-import { GlassCanvas, glassSupported, LiquidGlass } from "./glass-panel";
+import { GlassCanvas, glassSupported, LiquidGlass, preloadGlassArt } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
@@ -742,7 +742,7 @@ function SettingsDialog({ s }: { s: State }) {
       <div className="dialog-scrim" />
       {glass !== null && <GlassCanvas layer="top" />}
       <div className={cx("dialog settings", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} layer="top" />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player" || Boolean(params.get("videoframe"))} layer="top" />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
@@ -784,7 +784,7 @@ function ItemMenuDialog({ s }: { s: State }) {
       <div className="dialog-scrim" />
       {glass !== null && <GlassCanvas layer="top" />}
       <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} layer="top" />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player" || Boolean(params.get("videoframe"))} layer="top" />}
         <div className="stitle">{menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
@@ -811,7 +811,7 @@ function PowerDialog({ s }: { s: State }) {
       <div className="dialog-scrim" />
       {glass !== null && <GlassCanvas layer="top" />}
       <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} layer="top" />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player" || Boolean(params.get("videoframe"))} layer="top" />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
@@ -846,6 +846,7 @@ function backdropId(s: State): string | null {
 
 function Home({ s }: { s: State }) {
   const glass = glassArt(s);
+  useEffect(() => preloadGlassArt(glass), [glass]);
   const rows = s.rows;
   const focusItem = homeFocus(s);
   const rowPitch = 440;
@@ -891,6 +892,7 @@ function Home({ s }: { s: State }) {
 
 function Detail({ s }: { s: State }) {
   const glass = glassArt(s);
+  useEffect(() => preloadGlassArt(glass), [glass]);
   const base = itemById(s.detailId);
   if (!base) return <div className="page detail" />;
   const item = s.detail?.item ?? base;
@@ -997,7 +999,7 @@ function Player({ s }: { s: State }) {
             return <GlassButton key={b} size={g.size} left={g.left} top={g.top} icon={iconOf[b]} iconSize={b === "play" ? 48 : 40}
               focused={s.pzone === "transport" && s.pidx === i} />;
           })}
-          <div className="state"><span className="tri" style={{ width: 22, height: 26, background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
+          <div className="state"><span className="tri" style={{ width: 38, height: 38, margin: "0 -8px", background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
           <div className="badges">
             {playerMarks(live, s.playItem ?? item, item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"]).map((m, i) => <MarkView key={i} mark={m} />)}
             <span className="badge">EN</span>

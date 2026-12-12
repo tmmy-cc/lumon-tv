@@ -11,6 +11,7 @@ uniform vec4 u_cover;     // scale, offset x, offset y of the picture on the pag
 uniform vec2 u_image;     // picture size, px (the size the fit was computed for)
 uniform vec4 u_look;      // radius, bezel, strength, dispersion
 uniform vec4 u_look2;     // frost at the inner border, frost at the outer border, darken, lift
+uniform float u_hide;     // 0 draws the glass as it is, 1 not at all (the fade of its element); an unset uniform is 0
 uniform vec2 u_mode;      // source: 0 none, 1 artwork, 2 video; 1 when the video plane is PQ coded
 uniform vec3 u_yuv;       // video plane: 1 when the chroma is V first (NV21), 1 for full range, matrix 0 BT.601, 1 BT.709, 2 BT.2020
 vec3 scrimmed(vec3 c, vec2 q) {
@@ -88,10 +89,14 @@ void main() {
   float d = sdRound(c, hs, radius);                      // negative inside
   float aa = 1.0 - smoothstep(-1.0, 1.0, d);
   if (aa <= 0.0) { gl_FragColor = vec4(0.0); return; }
+  // the field of the disturbance (its direction and its depth) comes from a corner radius that is at least the bevel: with a
+  // tighter corner the direction would flip along the diagonals of the corners inside the zone where the picture is bent
+  float rf = min(max(radius, bezel), min(hs.x, hs.y));
+  float df = sdRound(c, hs, rf);
   vec2 e = vec2(1.5, 0.0);
-  vec2 n = normalize(vec2(sdRound(c + e.xy, hs, radius) - sdRound(c - e.xy, hs, radius),
-                          sdRound(c + e.yx, hs, radius) - sdRound(c - e.yx, hs, radius)) + 1e-4);   // outward
-  float s = 1.0 - clamp(-d / bezel, 0.0, 1.0);           // 0 inside the inner border (flat top), 1 at the edge
+  vec2 n = normalize(vec2(sdRound(c + e.xy, hs, rf) - sdRound(c - e.xy, hs, rf),
+                          sdRound(c + e.yx, hs, rf) - sdRound(c - e.yx, hs, rf)) + 1e-4);   // outward
+  float s = 1.0 - clamp(-df / bezel, 0.0, 1.0);          // 0 inside the inner border (flat top), 1 at the edge
   float bend = profile(s);
   // light from the top left: a bright thin rim, a soft one on the far side, a glow in the bevel
   vec2 light = normalize(vec2(-0.55, -0.83));
@@ -106,7 +111,7 @@ void main() {
     float body = 0.70 + 0.12 * s * s;
     float alpha = clamp(body + glow, 0.0, 1.0);
     vec3 pre = min(vec3(0.05, 0.06, 0.09) * body + vec3(glow), vec3(alpha));
-    gl_FragColor = vec4(pre, alpha) * aa;
+    gl_FragColor = vec4(pre, alpha) * aa * (1.0 - u_hide);
     return;
   }
   // the picture is seen from beyond the edge: at the rim it is pulled in from outside, the more the nearer the edge
@@ -120,5 +125,5 @@ void main() {
   col = mix(col, vec3(0.05, 0.06, 0.09), u_look2.z);
   col += u_look2.w;
   col += glow;
-  gl_FragColor = vec4(clamp(col, 0.0, 1.0) * aa, aa);
+  gl_FragColor = vec4(clamp(col, 0.0, 1.0) * aa, aa) * (1.0 - u_hide);
 }
