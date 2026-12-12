@@ -200,15 +200,22 @@ static struct dma_buf *export_plane(u64 phys, u32 bytes, u32 *offset, u32 *size)
 		struct page *page;
 
 		err = -EAGAIN;
-		if (!pfn_valid(first + i))
+		if (!pfn_valid(first + i)) {
+			pr_info_ratelimited("vframe_dmabuf: pfn %#lx has no struct page\n", first + i);
 			goto fail_pages;
+		}
 		page = pfn_to_page(first + i);
-		if (!page_ref_add_unless(page, 1, 0))
+		if (!page_ref_add_unless(page, 1, 0)) {
+			pr_info_ratelimited("vframe_dmabuf: pfn %#lx is free\n", first + i);
 			goto fail_pages;
+		}
 		pb->pages[i] = page;
 		pb->npages = i + 1;
-		if (!page_is_codec_memory(page))
+		if (!page_is_codec_memory(page)) {
+			pr_info_ratelimited("vframe_dmabuf: pfn %#lx belongs to someone else: flags %#lx refs %d mapping %p\n",
+					    first + i, page->flags, page_ref_count(page), page->mapping);
 			goto fail_pages;
+		}
 	}
 	info.ops = &vfd_ops;
 	info.size = (size_t)n * PAGE_SIZE;
