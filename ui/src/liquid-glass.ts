@@ -61,6 +61,16 @@ export function borderPosition(distanceInside: number, bezel: number): number {
   return 1 - Math.min(Math.max(distanceInside / bezel, 0), 1);
 }
 
+/** The darkening of the lightest glass: the look the glass was tuned with. */
+export const LIGHTEST_DARKEN = 0.24;
+
+/** How much the glass is darkened towards the ink colour for the setting "Glass dimming" (0 to 100 percent): 0 is the lightest glass
+ * (the tuned look, 0.24), 100 the darkest (0.74); in between it is linear. */
+export function dimToDarken(percent: number): number {
+  const p = Math.min(Math.max(Number.isFinite(percent) ? percent : 0, 0), 100);
+  return Math.round((LIGHTEST_DARKEN + p * 0.005) * 1000) / 1000;
+}
+
 /** The share of the object's shorter side between the outer border (its edge) and the inner border, where the flat top ends. */
 export const BEZEL_SHARE = 0.15;
 

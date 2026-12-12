@@ -45,6 +45,8 @@ pub struct Settings {
     pub night_mode: bool,
     /// Draw the dialogs, menus and buttons as liquid glass (a shader); off keeps the simple frosted look.
     pub liquid_glass: bool,
+    /// How dark the glass is, 0 to 100 percent; 0 is the lightest glass, more dims the picture behind a dialog or a menu more.
+    pub glass_dim: u32,
 }
 
 impl Default for Settings {
@@ -71,6 +73,7 @@ impl Default for Settings {
             downmix_stereo: false,
             night_mode: false,
             liquid_glass: true,
+            glass_dim: 0,
         }
     }
 }
@@ -174,7 +177,9 @@ impl Settings {
                 }
             }
         }
-        serde_json::from_value(current).unwrap_or_else(|_| self.clone())
+        let mut merged: Settings = serde_json::from_value(current).unwrap_or_else(|_| self.clone());
+        merged.glass_dim = merged.glass_dim.min(100);
+        merged
     }
 }
 
@@ -322,6 +327,9 @@ mod tests {
         assert!(base.merged(&json!({ "nightMode": true })).night_mode);
         assert!(Settings::default().liquid_glass, "the liquid glass is on by default");
         assert!(!base.merged(&json!({ "liquidGlass": false })).liquid_glass);
+        assert_eq!(Settings::default().glass_dim, 0, "the default is the lightest glass");
+        assert_eq!(base.merged(&json!({ "glassDim": 70 })).glass_dim, 70);
+        assert_eq!(base.merged(&json!({ "glassDim": 4000 })).glass_dim, 100, "the dimming is at most 100 percent");
         assert!(base.merged(&json!({ "liquidGlass": "off" })).liquid_glass, "a string is not a boolean");
         assert!(!base.merged(&json!({ "passthroughTruehd": false })).passthrough_truehd);
         assert_eq!(base.merged(&json!({ "delayDtsMs": -150 })).delay_dts_ms, -150);

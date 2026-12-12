@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { borderPosition, containFit, coverFit, defaultLook, edgeProfile, lookFor } from "./liquid-glass.ts";
+import { borderPosition, containFit, coverFit, defaultLook, dimToDarken, edgeProfile, lookFor } from "./liquid-glass.ts";
 
 const frag = readFileSync(new URL("./shaders/glass.frag", import.meta.url), "utf8");
 const vert = readFileSync(new URL("./shaders/glass.vert", import.meta.url), "utf8");
@@ -71,4 +71,15 @@ test("the bevel is 15 % of the object's shorter side and the shift follows it", 
 
 test("the HDR tone mapping converts BT.2020 to BT.709 before the display curve", () => {
   assert.match(frag, /bt2020_to_709 \* nits/);
+});
+
+test("the glass dimming runs from the tuned look to a dark glass", () => {
+  assert.equal(dimToDarken(0), 0.24);
+  assert.equal(dimToDarken(100), 0.74);
+  assert.equal(dimToDarken(50), 0.49);
+  assert.equal(dimToDarken(-20), 0.24);
+  assert.equal(dimToDarken(400), 0.74);
+  assert.equal(dimToDarken(NaN), 0.24);
+  let last = 0;
+  for (let p = 0; p <= 100; p += 10) { assert.ok(dimToDarken(p) >= last); last = dimToDarken(p); }
 });

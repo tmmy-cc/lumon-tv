@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FRAGMENT, VERTEX } from "./glass-shaders.ts";
-import { containFit, coverFit, lookFor, SOURCE } from "./liquid-glass.ts";
+import { containFit, coverFit, dimToDarken, lookFor, SOURCE } from "./liquid-glass.ts";
 import { subscribeFrames, type VideoFrame } from "./video-frame.ts";
 
 /** Whether the screen can run the shader: a WebGL context is there (the CPU renderer of the Ultralight shell has none). */
@@ -20,6 +20,14 @@ export function glassCapable(): boolean {
 let glassEnabled = true;
 export function setGlassEnabled(on: boolean): void {
   glassEnabled = on;
+}
+
+/** The setting "Glass dimming" in percent; the page sets it from the settings while it renders. A change draws the layers again. */
+let glassDim = 0;
+export function setGlassDim(percent: number): void {
+  if (percent === glassDim) return;
+  glassDim = percent;
+  for (const l of Object.values(layers)) l.redraw();
 }
 
 /** Whether the elements are drawn as liquid glass: the screen can and the user wants it. Otherwise the simple frosted look of the
@@ -143,7 +151,7 @@ export class GlassRenderer {
       }
       gl.activeTexture(gl.TEXTURE0);
     }
-    const look = lookFor(rect.w, rect.h, radius);
+    const look = { ...lookFor(rect.w, rect.h, radius), darken: dimToDarken(glassDim) };
     gl.uniform2f(u.u_size, rect.w, rect.h);
     gl.uniform2f(u.u_origin, rect.x, rect.y);
     gl.uniform4f(u.u_cover, fit.scale, fit.x, fit.y, 1);
@@ -379,7 +387,7 @@ function postNative(): void {
   for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(page) ?? []) rects.push(r);
   const list = rects.slice(0, NATIVE_MAX);
   // the dialogs over a screen are drawn over the snapshot of it (the scrim is the one of the dialog layer); the rest over the video
-  const message: Record<string, unknown> = { v: 1, page: PAGE, source: page ? "page" : "video", panels: list };
+  const message: Record<string, unknown> = { v: 1, page: PAGE, source: page ? "page" : "video", panels: list, look: { darken: dimToDarken(glassDim) } };
   if (page) message.scrim = { r: 6, g: 7, b: 10, a: 0.78 };
   const text = JSON.stringify(message);
   if (text === nativeSent) return;

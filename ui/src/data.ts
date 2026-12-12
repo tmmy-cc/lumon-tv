@@ -271,6 +271,8 @@ export type SettingsData = {
   downmixStereo: boolean; nightMode: boolean;
   /** Dialogs, menus and buttons as liquid glass (a shader); off keeps the simple frosted look. */
   liquidGlass: boolean;
+  /** How dark the glass is, 0 to 100 percent. */
+  glassDim: number;
   subtitleSize: "small" | "medium" | "large";
   /** An item with this percentage of its runtime or less left counts as watched. */
   watchedThresholdPct: number;
@@ -291,7 +293,7 @@ export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
   delayAc3Ms: 250, delayEac3Ms: 250, delayDtsMs: -50, delayTruehdMs: 100,
-  downmixStereo: false, nightMode: false, liquidGlass: true, subtitleSize: "medium", watchedThresholdPct: 10, timezone: "", language: "en", timeFormat: "12h", dateFormat: "mdy",
+  downmixStereo: false, nightMode: false, liquidGlass: true, glassDim: 0, subtitleSize: "medium", watchedThresholdPct: 10, timezone: "", language: "en", timeFormat: "12h", dateFormat: "mdy",
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
 export const defaultDisplay: DisplayData = {

@@ -30,6 +30,7 @@ export const de: Record<string, string> = {
   // settings
   "Video": "Video", "Playback": "Wiedergabe", "Ratings": "Bewertungen", "Jellyfin": "Jellyfin", "About": "Info", "Region": "Region",
   "Dolby Vision, HDR10+, liquid glass and how profile 7 files play.": "Dolby Vision, HDR10+, Liquid Glass und wie Profil-7-Dateien abgespielt werden.",
+  "Glass dimming": "Glas-Abdunklung", "How dark the glass is. Lightest keeps the picture behind it bright; more dims it, for glass over glass.": "Wie dunkel das Glas ist. Am hellsten bleibt das Bild dahinter hell; mehr dunkelt es ab, für Glas über Glas.", "This screen cannot run the glass shader.": "Dieser Bildschirm kann den Glas-Shader nicht ausführen.",
   "Liquid glass": "Liquid Glass", "Glass that bends the picture behind it. Off keeps the simple frosted look.": "Glas, das das Bild dahinter bricht. Aus behält die einfache Milchglas-Optik.", "This screen cannot run the glass shader; the simple frosted look is used.": "Dieser Bildschirm kann den Glas-Shader nicht ausführen; es wird die einfache Milchglas-Optik verwendet.",
   "Passthrough of Dolby and DTS formats, downmix and night mode.": "Durchleitung von Dolby- und DTS-Formaten, Downmix und Nachtmodus.",
   "IMDb, Rotten Tomatoes and Metacritic scores of your titles.": "IMDb-, Rotten-Tomatoes- und Metacritic-Wertungen deiner Titel.",

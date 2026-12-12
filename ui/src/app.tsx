@@ -7,7 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
-import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassEnabled, useSnapshotGate } from "./glass-panel";
+import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassDim, setGlassEnabled, useSnapshotGate } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
@@ -253,6 +253,7 @@ function settingRowsEn(s: State): SettingRow[] {
       toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
       toggle("convertDvTo81", "Convert profile 7 to 8.1", "Drops the enhancement layer (FEL) and converts the metadata. Seeks cleanly; off keeps both layers.", d.dolbyVision && v.dolbyVision),
       toggle("hdr10Plus", "HDR10+", d.hdr10Plus ? "Output HDR10+ dynamic metadata." : "The display does not support HDR10+.", d.hdr10Plus),
+      { kind: "number", key: "glassDim", label: "Glass dimming", desc: glassCapable() ? "How dark the glass is. Lightest keeps the picture behind it bright; more dims it, for glass over glass." : "This screen cannot run the glass shader.", value: v.glassDim, min: 0, max: 100, step: 10, unit: "%" },
       toggle("liquidGlass", "Liquid glass", glassCapable() ? "Glass that bends the picture behind it. Off keeps the simple frosted look." : "This screen cannot run the glass shader; the simple frosted look is used."  , glassCapable()),
     ];
   }
@@ -755,7 +756,7 @@ function SettingsDialog({ s }: { s: State }) {
                   <div className="slabel">{r.label}</div>
                   <div className="sdesc">{r.desc}</div>
                   {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
-                  {r.kind === "number" && <div className="svalue">‹ {r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
+                  {r.kind === "number" && <div className="svalue">‹ {r.min < 0 && r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
                   {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
                   {r.kind === "link" && r.value && <div className="svalue linkvalue">{r.value}</div>}
                   {r.kind === "link" && <div className="schev">›</div>}
@@ -1324,6 +1325,7 @@ export function App() {
 
   // the setting of the liquid glass is read by the elements while they render
   setGlassEnabled((s.settings ?? defaultSettings).liquidGlass);
+  setGlassDim((s.settings ?? defaultSettings).glassDim);
   const backdrop = backdropId(s);
   // a dialog over the home or details screen opens when the shell has taken a snapshot of the screen beneath it
   const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "power" || (s.dialog === "item" && s.itemMenu !== null));
