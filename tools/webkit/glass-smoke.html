@@ -9,4 +9,11 @@
   #glass { position: absolute; left: 560px; top: 300px; width: 800px; height: 420px; border-radius: 48px; backdrop-filter: lumon-glass(0.25 1.4167 0.12 2 0.1 0.24 0.03); }
 </style>
 <img id="backdrop" src="backdrop.png">
+<div id="renderer" style="position:absolute;left:8px;top:4px;font:16px monospace;color:#fff;text-shadow:0 0 3px #000"></div>
+<script>
+  // the GL renderer of a WebGL context (ANGLE over the vendor library): the page shows which GPU stack the web process uses
+  const gl = document.createElement("canvas").getContext("webgl");
+  const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
+  document.getElementById("renderer").textContent = gl ? gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : "no WebGL";
+</script>
 <div id="glass"></div>
