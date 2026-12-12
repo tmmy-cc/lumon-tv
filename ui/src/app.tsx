@@ -7,6 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
+import { glassSupported, LiquidGlass } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
@@ -713,8 +714,18 @@ function Splash({ onDone }: { onDone: () => void }) {
   );
 }
 
+/** The artwork behind a dialog on the home or details screen: what the liquid glass bends. `null` on the player, where the
+ * video lies behind (the page is transparent there and there is nothing to sample), and without WebGL. */
+function glassArt(s: State): string | null {
+  if (!glassSupported() || s.route === "player") return null;
+  const row = s.zone === "tabs" ? 0 : s.row;
+  const item = s.route === "detail" ? itemById(s.detailId) : s.rows[row]?.items[s.cols[row] ?? 0];
+  return item ? art(artOwner(item), "backdrop.jpg") : null;
+}
+
 /** The settings, as a dialog over the home screen. A long list scrolls to keep the focused row in view. */
 function SettingsDialog({ s }: { s: State }) {
+  const glass = glassArt(s);
   const list = settingRows(s);
   const title = pageTitles[s.settingsPage];
   const pitch = 104;
@@ -723,7 +734,8 @@ function SettingsDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      <div className="dialog settings">
+      <div className={cx("dialog settings", Boolean(glass) && "gl")}>
+        {glass && <LiquidGlass src={glass} />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
@@ -757,12 +769,14 @@ function SettingsDialog({ s }: { s: State }) {
 
 /** The context menu of a movie or an episode. */
 function ItemMenuDialog({ s }: { s: State }) {
+  const glass = glassArt(s);
   const menu = s.itemMenu!;
   const rows = itemMenuRows(menu.item);
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      <div className="dialog power">
+      <div className={cx("dialog power", Boolean(glass) && "gl")}>
+        {glass && <LiquidGlass src={glass} />}
         <div className="stitle">{menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
@@ -779,6 +793,7 @@ function ItemMenuDialog({ s }: { s: State }) {
 
 /** Power off, restart or leave for Kodi. */
 function PowerDialog({ s }: { s: State }) {
+  const glass = glassArt(s);
   const list = powerRows(s);
   const cancel = list.length;
   const busy = s.powerChosen ? powerChoices.find((c) => c.id === s.powerChosen) : undefined;
@@ -786,7 +801,8 @@ function PowerDialog({ s }: { s: State }) {
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
-      <div className="dialog power">
+      <div className={cx("dialog power", Boolean(glass) && "gl")}>
+        {glass && <LiquidGlass src={glass} />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>

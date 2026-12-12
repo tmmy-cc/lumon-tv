@@ -346,3 +346,9 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 @keyframes write { 0% { opacity: 0; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); } 15% { opacity: 1; } 100% { opacity: 1; -webkit-clip-path: inset(0 0 0 0); clip-path: inset(0 0 0 0); } }
 @keyframes splashOut { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
 .dialog .svalue.linkvalue { right: 110px; }
+
+/* liquid glass: the shader draws the panel (the canvas is its first child); the tint and the rim of the CSS glass go away */
+.dialog.gl { background: transparent; box-shadow: 0 30px 90px rgba(0,0,0,0.45); }
+.dialog .lg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; border-radius: inherit; pointer-events: none; }
+.dialog.gl .srow { background: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22), inset 0 1px 0 rgba(255,255,255,0.35); }
+.dialog.gl .srow.f { background: #fff; box-shadow: none; }
