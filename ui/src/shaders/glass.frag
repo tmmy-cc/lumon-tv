@@ -33,6 +33,10 @@ vec3 pq_to_sdr(vec3 c) {
 }
 // the video frame as the decoder wrote it (8-bit NV12 or NV21 planes) to R'G'B': range expansion and the matrix of the stream
 vec3 video_rgb(vec2 uv) {
+#ifdef VIDEO_IS_RGB
+  // the shell hands over the decoded R'G'B' picture in u_tex
+  return texture2D(u_tex, uv).rgb;
+#else
   float y = texture2D(u_tex, uv).r;
   vec2 c = texture2D(u_uv, uv).ra;
   if (u_yuv.x > 0.5) c = c.yx;
@@ -43,6 +47,7 @@ vec3 video_rgb(vec2 uv) {
   else if (u_yuv.z < 1.5) rgb = vec3(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb);
   else                    rgb = vec3(y + 1.4746 * cr, y - 0.164553 * cb - 0.571353 * cr, y + 1.8814 * cb);
   return clamp(rgb, 0.0, 1.0);
+#endif
 }
 float sdRound(vec2 p, vec2 half_size, float r) {
   vec2 q = abs(p) - half_size + r;
