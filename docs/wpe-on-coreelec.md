@@ -96,6 +96,7 @@ by 3 levels).
 | `tools/wpe/check-render.sh`, `render_check.py` | the rendering checks |
 | `tools/wpe/tiles.html`, `tile-check.py` | the tile damage test |
 | `tools/wpe/fb-dump.py`, `fb2png.py` | capture the display planes and convert them |
+| `tools/wpe/video-cap.py` | reads one frame of the video layer through `/dev/amvideocap0` |
 | `tools/wpe/summarize.py` | statistics of a session's frame reports |
 | `tools/wpe/drm-props.py`, `drm-crtc.py`, `drm-set.py` | DRM properties of the planes and the CRTC |
 
@@ -104,3 +105,16 @@ by 3 levels).
 `POST /api/note` (body = text, empty clears it) makes the player screen show the text large in rainbow colours with a strip of
 pure sRGB swatches under it; `GET /api/player` returns it as `note`. With the stock VPP settings (`gamut_conv_enable=0`,
 `sdr_saturation_offset=20`, `hdr_policy=1`, `sdr_ref_mode=0`) the overlay colours look right over the HDR10 file at 2160p24.
+
+## Reading the video layer
+
+`/dev/amvideocap0` returns the picture on the video layer, scaled by the GE2D engine into RGB: set the width, height
+(`_IOW('V', 2, int)`, `_IOW('V', 3, int)`), the capture point `CAP_FLAG_AT_END` (`_IOW('V', 6, int)`) and the wait
+(`_IOW('V', 5, u64)`), then `pread` width x height x 3 bytes. `tools/wpe/video-cap.py` does this and writes a PPM. The rate
+follows the video (20 reads of any size take 0.83 s for a 24 fps film) and one read takes about a millisecond.
+
+- H.264 at 1920x1080 returns the exact picture (colour bars, frame counter and time stamp are readable).
+- HEVC returns a scrambled picture at every size, also with `double_write_mode` set to `0x10` on `amvdec_h265` and
+  `amvdec_h265_fb`. The decoded 10-bit frames come out of `amvideocap` unreadable: GE2D has no 10-bit NV21 input and the
+  driver reads the canvas numbers from the VD1 register, which for HEVC frames (`canvas0Addr = -1`, planes in
+  `canvas0_config`) do not describe the frame on screen. A fix needs a change in the kernel's `amvideocap.c`.
