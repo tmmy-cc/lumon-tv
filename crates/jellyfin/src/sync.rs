@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn the_change_time_survives_a_save_and_load_so_that_the_art_cache_stays_valid() {
-        let dir = std::env::temp_dir().join(format!("lumen-lib-saved-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumon-lib-saved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("library.json");
         let mut library = Library::default();
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn library_survives_a_save_and_load() {
-        let dir = std::env::temp_dir().join(format!("lumen-lib-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("lumon-lib-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("library.json");
         let mut library = Library::default();

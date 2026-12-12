@@ -48,7 +48,7 @@ thread_local! {
 
 fn debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LUMEN_GLASS_DEBUG").is_some())
+    *ON.get_or_init(|| std::env::var_os("LUMON_GLASS_DEBUG").is_some())
 }
 
 unsafe fn original() -> RenderBuffer {
@@ -244,7 +244,7 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
         let panels = glass::to_display(&message, compositor.size(), Instant::now());
-        if panels.is_empty() {
+        if panels.is_empty() && glass::osd_alpha(&message, Instant::now()) <= 0.004 {
             // the pass is up but nothing is on the glass: the page buffer goes to the display as it is
             return None;
         }
@@ -261,6 +261,7 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
                 eprintln!("lumon-shell: debug: frame t={t:.3} n={} y={} h={} a={:.2}", panels.len(), f.rect.y, f.rect.h, f.alpha);
             }
         }
+        compositor.osd = if message.source == glass::Source::Video { glass::osd_alpha(&message, Instant::now()) } else { 0.0 };
         let frame = compositor.frame(buffer, &panels, backdrop_of(&message));
         let parts = compositor.parts;
         STATS.with(|s| s.borrow_mut().parts(None, parts.layer, Some(parts.blit)));
@@ -282,6 +283,10 @@ fn backdrop_of(message: &glass::Message) -> compose::Backdrop {
 unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut GError) -> Gboolean {
     let original = original();
     let began = Instant::now();
+    // a snapshot that the page waits for is taken from the first page frame that comes: no commit has to be outstanding for that
+    if let Some(id) = CONTROL.with(|c| c.borrow().snapshot_wanted()) {
+        take_snapshot(buffer, id);
+    }
     let result = compose_frame(buffer);
     match result {
         Some(Ok((slot, out))) => {
@@ -372,22 +377,31 @@ unsafe fn serve_snapshot() {
     let Some(id) = CONTROL.with(|c| c.borrow().snapshot_wanted()) else { return };
     let page = LAST_PAGE.get();
     if page != 0 && GATE.with(|g| g.borrow().idle()) {
-        let result = COMPOSER.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(|c| c.snapshot(page as *mut c_void))));
-        let effects = match result {
-            Some(Ok(())) => CONTROL.with(|c| c.borrow_mut().snapshot_taken(id)),
-            Some(Err(e)) => {
-                eprintln!("lumon-shell: the snapshot of the page failed: {e}");
-                CONTROL.with(|c| c.borrow_mut().snapshot_failed(&e))
-            }
-            None => return,
-        };
-        run_effects(effects);
+        take_snapshot(page as *mut c_void, id);
         return;
     }
     let effects = CONTROL.with(|c| c.borrow_mut().snapshot_expire(now));
     if !effects.is_empty() {
         run_effects(effects);
     }
+}
+
+/// Copies a page buffer into the snapshot and tells the page.
+unsafe fn take_snapshot(page: *mut c_void, id: u64) {
+    let began = Instant::now();
+    let result = COMPOSER.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(|c| c.snapshot(page))));
+    if debug() {
+        eprintln!("lumon-shell: glass snapshot copy took {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
+    }
+    let effects = match result {
+        Some(Ok(())) => CONTROL.with(|c| c.borrow_mut().snapshot_taken(id)),
+        Some(Err(e)) => {
+            eprintln!("lumon-shell: the snapshot of the page failed: {e}");
+            CONTROL.with(|c| c.borrow_mut().snapshot_failed(&e))
+        }
+        None => return,
+    };
+    run_effects(effects);
 }
 
 /// Every 50 ms while a scene is up: how far the picture of the glass is behind the video layer.

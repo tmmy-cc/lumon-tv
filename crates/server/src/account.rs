@@ -120,7 +120,7 @@ mod tests {
     }
 
     fn temp_file(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("lumen-{name}-{}.json", std::process::id()))
+        std::env::temp_dir().join(format!("lumon-{name}-{}.json", std::process::id()))
     }
 
     #[tokio::test]

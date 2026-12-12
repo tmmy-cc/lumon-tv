@@ -72,7 +72,7 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
     })
 }
 
-/// Where the bytes of an item come from: the forced local file (LUMEN_PLAY_FILE_FORCE, for tests of the picture and
+/// Where the bytes of an item come from: the forced local file (LUMON_PLAY_FILE_FORCE, for tests of the picture and
 /// the sound), Jellyfin when it is configured (any item of the server, such as an episode), a single local file otherwise.
 fn resolve_source(app: &App, id: &str) -> Option<aml::Source> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -115,6 +115,13 @@ pub fn write_mode_request(path: &std::path::Path, mode: &str, page: &str, dv: &s
     }
 }
 
+/// Whether a profile 7 file is converted to profile 8.1: when the user chose it, and always when the display does not support Dolby
+/// Vision. Keeping both layers needs the Dolby Vision engine on a display that takes it; on one that does not the decoder
+/// stops draining after the first frames and the picture goes black.
+fn convert_dv_to_81(chosen: bool, display_has_dolby_vision: bool) -> bool {
+    chosen || !display_has_dolby_vision
+}
+
 pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> Result<Json<Value>, StatusCode> {
     // an item of the library, or with Jellyfin any item of the server (an episode is not in the library)
     if app.library.read().unwrap().get(&request.id).is_none() && app.client.read().unwrap().is_none() {
@@ -129,7 +136,8 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let (options, hdr10_plus) = {
         let settings = app.settings.read().unwrap();
         let audio = audio_options(&settings);
-        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: settings.convert_dv_to_81, start_us: 0 }, settings.hdr10_plus)
+        let convert = convert_dv_to_81(settings.convert_dv_to_81, crate::display::read().dolby_vision);
+        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: convert, start_us: 0 }, settings.hdr10_plus)
     };
     let play_id = request.id.clone();
     let client = if app.force_play_file { None } else { app.client.read().unwrap().clone() };
@@ -387,10 +395,23 @@ mod tests {
 
     #[test]
     fn a_mode_request_holds_the_mode_and_the_page_and_replaces_the_file_whole() {
-        let path = std::env::temp_dir().join(format!("lumen-mode-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("lumon-mode-{}", std::process::id()));
         write_mode_request(&path, "2160p24hz", "index.html?x=1", "layered", false);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "2160p24hz\nindex.html?x=1\nlayered\n0\n");
         assert!(!path.with_extension("tmp").exists());
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod dv_tests {
+    use super::convert_dv_to_81;
+
+    #[test]
+    fn both_layers_are_kept_only_for_a_display_with_dolby_vision_and_when_not_converting() {
+        assert!(!convert_dv_to_81(false, true));
+        assert!(convert_dv_to_81(true, true));
+        assert!(convert_dv_to_81(false, false));
+        assert!(convert_dv_to_81(true, false));
     }
 }

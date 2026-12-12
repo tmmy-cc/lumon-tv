@@ -215,9 +215,9 @@ impl Egl {
     /// A context on the GBM device `device` (the one of WPE's display, whose EGL display it shares). It is current on this
     /// thread when this returns; `with_current` makes it current again around each use.
     pub fn open(device: Ptr) -> Result<Egl> {
-        let egl_lib = open(&std::env::var("LUMEN_EGL_LIB").unwrap_or_else(|_| "libEGL.so.1".into()))?;
-        let gles_lib = open(&std::env::var("LUMEN_GLES_LIB").unwrap_or_else(|_| "libGLESv2.so.2".into()))?;
-        let gbm_lib = open(&std::env::var("LUMEN_GBM_LIB").unwrap_or_else(|_| "libgbm.so.1".into()))?;
+        let egl_lib = open(&std::env::var("LUMON_EGL_LIB").unwrap_or_else(|_| "libEGL.so.1".into()))?;
+        let gles_lib = open(&std::env::var("LUMON_GLES_LIB").unwrap_or_else(|_| "libGLESv2.so.2".into()))?;
+        let gbm_lib = open(&std::env::var("LUMON_GBM_LIB").unwrap_or_else(|_| "libgbm.so.1".into()))?;
         let sym = |lib: &Library, name: &str| -> Option<*const c_void> { unsafe { lib.get::<*mut c_void>(format!("{name}\0").as_bytes()).ok().map(|s| *s as *const c_void) } };
         let egl = EglFns::load(&|n| sym(&egl_lib, n))?;
         let gbm = GbmFns::load(&|n| sym(&gbm_lib, n))?;

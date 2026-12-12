@@ -533,10 +533,10 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let mut first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
     // What happens to the Dolby Vision data: a file with an enhancement layer (profile 7) keeps both layers and
     // uses the stream path, or, when the user chose it, is converted to profile 8.1 and plays on the single-layer
-    // path, which restarts cleanly at a seek; LUMEN_NO_DV=1 plays the HDR10 base layer.
+    // path, which restarts cleanly at a seek; LUMON_NO_DV=1 plays the HDR10 base layer.
     let mut handling = DvHandling::Drop;
     let mut dv = DvMode::Off;
-    if options.dolby_vision && !env_flag("LUMEN_NO_DV") && (first.dv_rpu || first.dv_el) {
+    if options.dolby_vision && !env_flag("LUMON_NO_DV") && (first.dv_rpu || first.dv_el) {
         handling = if first.dv_el && options.convert_dv_to_81 { DvHandling::ConvertTo81 } else { DvHandling::Keep };
     }
     // the audio track that plays

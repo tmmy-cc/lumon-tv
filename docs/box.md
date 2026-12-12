@@ -3,23 +3,23 @@
 On the CoreELEC box Lumon TV is the player that starts at boot, and Kodi does not start.
 
 - `tools/box/install.sh [host]` copies the server, the shell and the UI to `/storage/wpe/storage`, writes the unit files to
-  `/storage/.config/system.d`, sets the marker `/storage/.config/lumen-primary`, stops Kodi and starts Lumon TV. When Lumon TV does
+  `/storage/.config/system.d`, sets the marker `/storage/.config/lumon-primary`, stops Kodi and starts Lumon TV. When Lumon TV does
   not answer on `/api/health` within 40 seconds it undoes everything.
-- `lumen.service` runs `supervise.sh` with `LUMEN_STANDALONE=1` and no time limit. The supervisor starts `lumen-server` and
+- `lumon.service` runs `supervise.sh` with `LUMON_STANDALONE=1` and no time limit. The supervisor starts `lumon-server` and
   the UI engine, restarts the shell at the display mode a file needs and puts the Dolby Vision engine back to off. The unit
   restarts it when it ends.
-- `kodi.target.d/lumen.conf` makes the target the box boots into want `lumen.service`. `kodi.service.d/lumen.conf` gives Kodi
-  the conditions `!/storage/.config/lumen-primary` or `/run/lumen-allow-kodi`, so it starts only without the marker or when
+- `kodi.target.d/lumon.conf` makes the target the box boots into want `lumon.service`. `kodi.service.d/lumon.conf` gives Kodi
+  the conditions `!/storage/.config/lumon-primary` or `/run/lumon-allow-kodi`, so it starts only without the marker or when
   Exit to Kodi allowed it. The unit has no `Conflicts=` with Kodi: a start of Kodi that its condition refuses would still stop it.
 - The power dialog's Exit to Kodi runs `exit-to-kodi.sh`: it allows Kodi once, stops Lumon TV and starts Kodi in a transient
-  unit. Going back is `systemctl stop kodi; systemctl start lumen`, or a reboot.
+  unit. Going back is `systemctl stop kodi; systemctl start lumon`, or a reboot.
 - The UI is shown by `lumon-shell` (`crates/lumon-shell`, WPE WebKit's WPE Platform API, GPU rasterisation) from the second root
   filesystem `/storage/wpe-next` (`tools/wpe/build-rootfs-next.sh`). `install.sh` copies it there and installs the drop-in
-  `tools/box/lumen.service.d-wpe.conf` as `/storage/.config/system.d/lumen.service.d/engine.conf`, which sets `UI_ENGINE=lumon-shell`.
+  `tools/box/lumon.service.d-wpe.conf` as `/storage/.config/system.d/lumon.service.d/engine.conf`, which sets `UI_ENGINE=lumon-shell`.
   Without `/storage/wpe-next` the supervisor uses the WPE browser `cog` from `/storage/wpe`; `UI_ENGINE=cog` chooses it, and
   `UI_ENGINE=ultralight` the Ultralight program `lumon-shell-ultralight`, which is not used and not installed. lumon-shell makes its
   view again when the display refuses a frame, and the supervisor starts it again when it ends. See
-  [wpe-on-coreelec.md](wpe-on-coreelec.md); `systemctl daemon-reload; systemctl restart lumen` applies a changed drop-in.
+  [wpe-on-coreelec.md](wpe-on-coreelec.md); `systemctl daemon-reload; systemctl restart lumon` applies a changed drop-in.
 - `tools/box/uninstall.sh [host]` removes the marker and the unit files and starts Kodi.
 - Test sessions (`tools/wpe/session.sh`) stop Lumon TV, run, and start what the box boots into again (`restore-ui.sh`). They refuse
   to start while a video plays in either player. The programs are copied under another name and moved into place, because the
@@ -29,7 +29,7 @@ Verified on the box: a reboot comes up in Lumon TV with Kodi inactive, `systemct
 
 ## Glass over the video: kernel side
 
-`lumen.service` loads `vframe_dmabuf.ko` when it starts and sets `double_write_mode` 3 on `amvdec_h265` and `amvdec_h265_fb`
+`lumon.service` loads `vframe_dmabuf.ko` when it starts and sets `double_write_mode` 3 on `amvdec_h265` and `amvdec_h265_fb`
 (`tools/box/video-glass.sh`, drop-in `video-glass.conf`); stopping the service sets it back to 0 and unloads the module.
 `install.sh` copies `build/vframe_dmabuf.ko` (built by `tools/kernel/build.sh`) and the drop-in; without the module file the
 glass over the video stays translucent. Check with `grep vframe /proc/modules` and `ls -l /dev/vframe_dmabuf`.

@@ -243,7 +243,7 @@ struct State {
     pending_begin: Option<(Start, Sender<Option<Position>>)>,
     pending_join: Option<Position>,
     published: Arc<Mutex<Option<Position>>>,
-    /// LUMEN_AUDIO_DEBUG: a line about every 64th piece written.
+    /// LUMON_AUDIO_DEBUG: a line about every 64th piece written.
     debug: bool,
     steps: u64,
 }
@@ -442,7 +442,7 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>, published: Arc
         pending_begin: None,
         pending_join: None,
         published,
-        debug: std::env::var_os("LUMEN_AUDIO_DEBUG").is_some(),
+        debug: std::env::var_os("LUMON_AUDIO_DEBUG").is_some(),
         steps: 0,
     };
     loop {
@@ -540,7 +540,7 @@ pub fn aes3_for_rate(rate: u32) -> &'static str {
 
 /// The ALSA device for compressed audio: the receiver is told by the channel status that it is not PCM.
 pub fn passthrough_device(rate: u32) -> String {
-    let card = std::env::var("LUMEN_ALSA_HDMI").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hdmi:CARD=AMLAUGESOUND,DEV=0".to_string());
+    let card = std::env::var("LUMON_ALSA_HDMI").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hdmi:CARD=AMLAUGESOUND,DEV=0".to_string());
     format!("{card},AES0=0x06,AES1=0x82,AES2=0x00,AES3={}", aes3_for_rate(rate))
 }
 
@@ -690,7 +690,7 @@ impl Alsa {
         let rate = kind.link_rate();
         let device = match kind {
             // the eight-channel link of the card, the device that Kodi's "surround71" leads to
-            AudioKind::TrueHd { .. } => std::env::var("LUMEN_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
+            AudioKind::TrueHd { .. } => std::env::var("LUMON_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
             _ => passthrough_device(rate),
         };
         let name = CString::new(device).map_err(|e| e.to_string())?;

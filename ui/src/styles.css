@@ -1,4 +1,4 @@
-/* Lumen look at 1920x1080. Motion uses transform and opacity only: that is what the GPU composites
+/* Lumon look at 1920x1080. Motion uses transform and opacity only: that is what the GPU composites
    without repainting, and what held 60 fps in the benchmark on the box. */
 
 @font-face { font-family: Inter; font-weight: 400; src: url(/fonts/Inter-Regular.ttf); }
@@ -369,3 +369,6 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 
 /* the official icons of Rotten Tomatoes (public/logos/rt-fresh.svg, rt-rotten.svg) */
 .chip.rt .rt-icon { height: 32px; width: auto; display: block; }
+
+/* the shell draws the gradients of the controls under its glass while it is active */
+#stage.shell-osd .scrim-top, #stage.shell-osd .scrim-bottom { visibility: hidden; }
