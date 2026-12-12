@@ -58,6 +58,51 @@
             '';
           };
 
+          # WPE WebKit with the lumon-glass patches, the Mali userspace of the box and the shell on top of them: packages of the Nix route
+          # (docs/webkit-glass.md). Only for aarch64 Linux; other hosts build them through a Linux builder.
+          webkitPatches = map (name: ./tools/webkit/patches + "/${name}") [
+            "0001-filter-operation-lumon-glass.patch"
+            "0002-css-lumon-glass-function.patch"
+            "0003-skia-lumon-glass-backdrop-filter.patch"
+          ];
+          pkgsNix = import inputs.nixpkgs {
+            inherit system;
+            config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "mali-g310" "libMali.valhall.g310.so" ];
+          };
+          nixRoute = lib.optionalAttrs (system == "aarch64-linux") (
+            let
+              mali-g310 = pkgsNix.callPackage ./nix/mali-g310.nix { };
+              # libepoxy opens libEGL.so.1 by the path it was built with: the vendor library of the box
+              libepoxy = pkgsNix.libepoxy.overrideAttrs (_: {
+                doCheck = false;
+                env.NIX_CFLAGS_COMPILE = ''-DLIBGL_PATH="${mali-g310}/lib"'';
+              });
+              mkWebkit = patches: pkgsNix.callPackage ./nix/wpewebkit.nix {
+                inherit libepoxy patches;
+                lumonGlassSksl = if patches == [ ] then null else ./ui/src/shaders/glass.sksl;
+              };
+              wpewebkit-glass = mkWebkit webkitPatches;
+              lumon-shell-nix = pkgsNix.callPackage ./nix/lumon-shell.nix {
+                inherit mali-g310 rustSource;
+                wpewebkit = wpewebkit-glass;
+              };
+              closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix ]; };
+            in
+            {
+              inherit mali-g310 wpewebkit-glass lumon-shell-nix;
+              wpewebkit-plain = mkWebkit [ ];
+              # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
+              # run in a chroot (tools/webkit/deploy-nix-closure.sh).
+              lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.zstd pkgsNix.gnutar ]; } ''
+                mkdir -p $out
+                tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C / \
+                  -cf - $(sed 's|^/||' ${closure}/store-paths) | zstd -T0 -19 > $out/lumon-wpe.tar.zst
+                cp ${closure}/store-paths $out/store-paths
+                echo ${lumon-shell-nix} > $out/shell
+              '';
+            }
+          );
+
           player = pkgs.runCommand "lumen-player" { } ''
             mkdir -p $out/bin $out/share/lumen
             cp ${server}/bin/* $out/bin/
@@ -68,7 +113,7 @@
           packages = {
             inherit ui server player;
             default = player;
-          };
+          } // nixRoute;
 
           # The Rust tests run on the build host; the demuxer and the Jellyfin client need no hardware.
           checks = {
