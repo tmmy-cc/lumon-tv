@@ -719,6 +719,8 @@ function Splash({ onDone }: { onDone: () => void }) {
  * WebGL, where the CSS glass stays. */
 function glassArt(s: State): string | null {
   if (!glassSupported()) return null;
+  const test = new URLSearchParams(location.search).get("glassart");   // development: any image behind the glass
+  if (test) return test;
   if (s.route === "player") return "";
   const row = s.zone === "tabs" ? 0 : s.row;
   const item = s.route === "detail" ? itemById(s.detailId) : s.rows[row]?.items[s.cols[row] ?? 0];
@@ -737,7 +739,7 @@ function SettingsDialog({ s }: { s: State }) {
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       <div className={cx("dialog settings", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
         <div className="sview" style={{ height: visible * pitch }}>
@@ -778,7 +780,7 @@ function ItemMenuDialog({ s }: { s: State }) {
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} />}
         <div className="stitle">{menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
@@ -804,7 +806,7 @@ function PowerDialog({ s }: { s: State }) {
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       <div className={cx("dialog power", glass !== null && "gl")}>
-        {glass !== null && <LiquidGlass src={glass} />}
+        {glass !== null && <LiquidGlass src={glass} video={s.route === "player"} />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
@@ -1002,7 +1004,7 @@ function Player({ s }: { s: State }) {
         {s.menu === "info" && <InfoWindow rows={menuList} top={s.menuIdx} />}
         {s.menu && s.menu !== "info" && (
           <div className={cx("menu", glassSupported() && "gl")} key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
-            {glassSupported() && <LiquidGlass src="" radius={28} tick={shownRows} />}
+            {glassSupported() && <LiquidGlass src="" video radius={28} tick={shownRows} />}
             <div className="head">{menuTitle(s.menu)}</div>
             {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
             <div className="menu-view" style={{ top: 84, height: shownRows * 76 }}>
