@@ -11,13 +11,15 @@ pub struct Options {
     pub card: String,
     /// Offers the glass protocol to the page: panels the page reports get glass drawn under the page.
     pub glass: bool,
+    /// The glass shows a procedural test picture where the video would be.
+    pub glass_test: bool,
 }
 
-pub const USAGE: &str = "usage: lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--glass] [--card /dev/dri/card0]";
+pub const USAGE: &str = "usage: lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--glass | --glass-test] [--card /dev/dri/card0]";
 
 /// Reads the arguments after the program name. The page may also be given without `--url`.
 pub fn parse(args: &[String]) -> Result<Options, String> {
-    let mut options = Options { url: String::new(), mode: None, alpha: false, card: "/dev/dri/card0".to_string(), glass: false };
+    let mut options = Options { url: String::new(), mode: None, alpha: false, card: "/dev/dri/card0".to_string(), glass: false, glass_test: false };
     let mut i = 0;
     while i < args.len() {
         let value = |i: usize| args.get(i + 1).filter(|v| !v.starts_with("--")).cloned().ok_or_else(|| format!("{} needs a value", args[i]));
@@ -36,6 +38,10 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--alpha" => options.alpha = true,
             "--glass" => options.glass = true,
+            "--glass-test" => {
+                options.glass = true;
+                options.glass_test = true;
+            }
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             url if options.url.is_empty() => options.url = url.to_string(),
             extra => return Err(format!("unexpected argument {extra}")),
@@ -59,8 +65,10 @@ mod tests {
     #[test]
     fn the_page_mode_and_alpha_are_read_in_any_order() {
         let o = parse(&args("--alpha --mode 2160p60hz --url http://127.0.0.1:8099/index.html?video=1")).unwrap();
-        assert_eq!(o, Options { url: "http://127.0.0.1:8099/index.html?video=1".into(), mode: Some("2160p60hz".into()), alpha: true, card: "/dev/dri/card0".into(), glass: false });
+        assert_eq!(o, Options { url: "http://127.0.0.1:8099/index.html?video=1".into(), mode: Some("2160p60hz".into()), alpha: true, card: "/dev/dri/card0".into(), glass: false, glass_test: false });
         assert!(parse(&args("--glass --alpha http://x/")).unwrap().glass);
+        let t = parse(&args("--glass-test http://x/")).unwrap();
+        assert!(t.glass && t.glass_test);
         let o = parse(&args("http://x/ --card /dev/dri/card1")).unwrap();
         assert_eq!((o.url.as_str(), o.mode, o.alpha, o.card.as_str()), ("http://x/", None, false, "/dev/dri/card1"));
     }

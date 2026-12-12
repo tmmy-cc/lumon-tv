@@ -83,6 +83,8 @@ pub struct Api {
     pub wpe_view_get_height: unsafe extern "C" fn(view: *mut c_void) -> c_int,
     /// The functions of the glass protocol; None when this WebKit lacks one, and the shell then does not offer the glass.
     pub glass: Option<GlassFns>,
+    /// The functions of the glass pass; None when this WebKit lacks one.
+    pub compose: Option<ComposeFns>,
     _libraries: [Library; 3],
 }
 
@@ -105,6 +107,79 @@ pub struct GlassFns {
     pub jsc_value_is_string: unsafe extern "C" fn(value: *mut c_void) -> Gboolean,
     pub jsc_value_to_string: unsafe extern "C" fn(value: *mut c_void) -> *mut c_char,
     pub jsc_value_to_json: unsafe extern "C" fn(value: *mut c_void, indent: c_uint) -> *mut c_char,
+}
+
+/// The buffer functions of the WPE Platform API (`WPEBuffer.h`, `WPEBufferDMABuf.h`, `WPEView.h`, `drm/WPEDisplayDRM.h`).
+pub struct ComposeFns {
+    pub g_object_ref: unsafe extern "C" fn(object: *mut c_void) -> *mut c_void,
+    pub g_type_check_instance_is_a: unsafe extern "C" fn(instance: *mut c_void, iface_type: GType) -> Gboolean,
+    pub webkit_get_minor_version: unsafe extern "C" fn() -> c_uint,
+    pub wpe_view_get_display: unsafe extern "C" fn(view: *mut c_void) -> *mut c_void,
+    pub wpe_view_buffer_released: unsafe extern "C" fn(view: *mut c_void, buffer: *mut c_void),
+    pub wpe_display_drm_get_device: unsafe extern "C" fn(display: *mut c_void) -> *mut c_void,
+    pub wpe_buffer_get_width: unsafe extern "C" fn(buffer: *mut c_void) -> c_int,
+    pub wpe_buffer_get_height: unsafe extern "C" fn(buffer: *mut c_void) -> c_int,
+    pub wpe_buffer_get_rendering_fence: unsafe extern "C" fn(buffer: *mut c_void) -> c_int,
+    pub wpe_buffer_dma_buf_get_type: unsafe extern "C" fn() -> GType,
+    pub wpe_buffer_dma_buf_new: unsafe extern "C" fn(
+        display: *mut c_void,
+        width: c_int,
+        height: c_int,
+        format: u32,
+        n_planes: u32,
+        fds: *mut c_int,
+        offsets: *mut u32,
+        strides: *mut u32,
+        modifier: u64,
+    ) -> *mut c_void,
+    pub wpe_buffer_dma_buf_get_format: unsafe extern "C" fn(buffer: *mut c_void) -> u32,
+    pub wpe_buffer_dma_buf_get_n_planes: unsafe extern "C" fn(buffer: *mut c_void) -> u32,
+    pub wpe_buffer_dma_buf_get_fd: unsafe extern "C" fn(buffer: *mut c_void, plane: u32) -> c_int,
+    pub wpe_buffer_dma_buf_get_offset: unsafe extern "C" fn(buffer: *mut c_void, plane: u32) -> u32,
+    pub wpe_buffer_dma_buf_get_stride: unsafe extern "C" fn(buffer: *mut c_void, plane: u32) -> u32,
+    pub wpe_buffer_dma_buf_get_modifier: unsafe extern "C" fn(buffer: *mut c_void) -> u64,
+}
+
+impl ComposeFns {
+    unsafe fn load(gobject: &Library, webkit: &Library) -> Result<ComposeFns, String> {
+        symbols!(gobject, g_object_ref = "g_object_ref", g_type_check_instance_is_a = "g_type_check_instance_is_a");
+        symbols!(webkit,
+            webkit_get_minor_version = "webkit_get_minor_version",
+            wpe_view_get_display = "wpe_view_get_display",
+            wpe_view_buffer_released = "wpe_view_buffer_released",
+            wpe_display_drm_get_device = "wpe_display_drm_get_device",
+            wpe_buffer_get_width = "wpe_buffer_get_width",
+            wpe_buffer_get_height = "wpe_buffer_get_height",
+            wpe_buffer_get_rendering_fence = "wpe_buffer_get_rendering_fence",
+            wpe_buffer_dma_buf_get_type = "wpe_buffer_dma_buf_get_type",
+            wpe_buffer_dma_buf_new = "wpe_buffer_dma_buf_new",
+            wpe_buffer_dma_buf_get_format = "wpe_buffer_dma_buf_get_format",
+            wpe_buffer_dma_buf_get_n_planes = "wpe_buffer_dma_buf_get_n_planes",
+            wpe_buffer_dma_buf_get_fd = "wpe_buffer_dma_buf_get_fd",
+            wpe_buffer_dma_buf_get_offset = "wpe_buffer_dma_buf_get_offset",
+            wpe_buffer_dma_buf_get_stride = "wpe_buffer_dma_buf_get_stride",
+            wpe_buffer_dma_buf_get_modifier = "wpe_buffer_dma_buf_get_modifier",
+        );
+        Ok(ComposeFns {
+            g_object_ref,
+            g_type_check_instance_is_a,
+            webkit_get_minor_version,
+            wpe_view_get_display,
+            wpe_view_buffer_released,
+            wpe_display_drm_get_device,
+            wpe_buffer_get_width,
+            wpe_buffer_get_height,
+            wpe_buffer_get_rendering_fence,
+            wpe_buffer_dma_buf_get_type,
+            wpe_buffer_dma_buf_new,
+            wpe_buffer_dma_buf_get_format,
+            wpe_buffer_dma_buf_get_n_planes,
+            wpe_buffer_dma_buf_get_fd,
+            wpe_buffer_dma_buf_get_offset,
+            wpe_buffer_dma_buf_get_stride,
+            wpe_buffer_dma_buf_get_modifier,
+        })
+    }
 }
 
 impl GlassFns {
@@ -173,6 +248,13 @@ impl Api {
                     None
                 }
             };
+            let compose = match ComposeFns::load(&gobject, &webkit) {
+                Ok(fns) => Some(fns),
+                Err(e) => {
+                    eprintln!("lumon-shell: no glass pass: {e}");
+                    None
+                }
+            };
             Ok(Api {
                 g_main_loop_new,
                 g_main_loop_run,
@@ -197,6 +279,7 @@ impl Api {
                 wpe_view_get_width,
                 wpe_view_get_height,
                 glass,
+                compose,
                 _libraries: [glib, gobject, webkit],
             })
         }

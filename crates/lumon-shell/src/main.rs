@@ -10,22 +10,26 @@
 //! ends with status 3, so that its supervisor can start it again. Every two seconds of motion it writes a line with the
 //! flips, the missed refreshes and the longest gap.
 //!
-//! With `--glass` the page may report panels through the script message handler `glass`, see `glass.rs`; `control.rs`
+//! With `--glass` (or `--glass-test`, which shows a procedural picture where the video would be) the page may report panels through the script message handler `glass`, see `glass.rs`; `control.rs`
 //! decides what the shell does with them.
 
+mod compose;
 mod control;
+mod egl;
 mod engage;
 mod flips;
 mod glass;
 mod mode;
 mod options;
+mod ring;
+mod source;
 mod wpe;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_uint, c_void, CStr, CString};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wpe::{Api, GLogField, Gboolean, G_SOURCE_CONTINUE, G_SOURCE_REMOVE};
@@ -38,6 +42,10 @@ static FLIPS: Mutex<Option<flips::FlipLog>> = Mutex::new(None);
 /// When the shell started, for the time to its first frame.
 static STARTED: OnceLock<Instant> = OnceLock::new();
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+/// The `render_buffer` of the view class before the shell took it over (0 until then).
+static ORIGINAL_RENDER: AtomicUsize = AtomicUsize::new(0);
+
+type RenderBuffer = unsafe extern "C" fn(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut wpe::GError) -> Gboolean;
 
 thread_local! {
     /// The display, the view and the page, used by the callbacks of the main loop on the main thread.
@@ -47,6 +55,9 @@ thread_local! {
     static ALPHA: Cell<bool> = const { Cell::new(false) };
     static MAIN_LOOP: Cell<*mut c_void> = const { Cell::new(null_mut()) };
     static GLASS: Cell<bool> = const { Cell::new(false) };
+    static GLASS_TEST: Cell<bool> = const { Cell::new(false) };
+    static COMPOSER: RefCell<Option<compose::Compositor>> = const { RefCell::new(None) };
+    static PASS_FAILURE: RefCell<Option<String>> = const { RefCell::new(None) };
     static CONTROL: RefCell<control::Controller> = RefCell::new(control::Controller::new());
 }
 
@@ -104,6 +115,17 @@ unsafe fn make_view() {
         let toplevel = (api.wpe_view_get_toplevel)(wpe_view);
         if !toplevel.is_null() {
             (api.wpe_toplevel_fullscreen)(toplevel);
+        }
+        if GLASS.get() && api.compose.is_some() {
+            let released: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = glass_buffer_released;
+            (api.g_signal_connect_data)(
+                wpe_view,
+                c"buffer-released".as_ptr(),
+                std::mem::transmute::<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void), wpe::GCallback>(released),
+                null_mut(),
+                null_mut(),
+                0,
+            );
         }
         let rendered: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = buffer_rendered;
         (api.g_signal_connect_data)(
@@ -196,12 +218,94 @@ unsafe fn run_effects(effects: Vec<control::Effect>) {
     }
 }
 
-/// Sets the glass pass up.
-unsafe fn start_pass() -> Result<(), String> {
-    Err("this build draws no glass".to_string())
+/// `WPEView::buffer-released`: the display lets go of a buffer; one of the output buffers of the glass pass is free again.
+unsafe extern "C" fn glass_buffer_released(_view: *mut c_void, buffer: *mut c_void, _data: *mut c_void) {
+    compose::buffer_released(buffer as usize);
 }
 
-unsafe fn stop_pass() {}
+/// Sets the glass pass up: the compositor, and the view class's `render_buffer` taken over once (it passes every frame to the
+/// original while no pass runs).
+unsafe fn start_pass() -> Result<(), String> {
+    let api = api();
+    let fns = api.compose.as_ref().ok_or("this WebKit lacks the buffer functions")?;
+    if (fns.webkit_get_minor_version)() < 54 {
+        return Err("the glass pass needs WPE WebKit 2.54".into());
+    }
+    let view = VIEW.get();
+    let wpe_view = if view.is_null() { null_mut() } else { (api.webkit_web_view_get_wpe_view)(view) };
+    if wpe_view.is_null() {
+        return Err("the view has no WPE view yet".into());
+    }
+    let size = screen_size();
+    let compositor = compose::Compositor::new((fns.wpe_view_get_display)(wpe_view), size, GLASS_TEST.get())?;
+    let slot = (*(wpe_view as *const *mut u8)).add(compose::RENDER_BUFFER_OFFSET) as *mut usize;
+    let hook = hooked_render_buffer as RenderBuffer as usize;
+    if *slot != hook {
+        if *slot == 0 {
+            return Err("the view class has no render_buffer".into());
+        }
+        ORIGINAL_RENDER.store(*slot, Ordering::SeqCst);
+        *slot = hook;
+    }
+    COMPOSER.with(|c| *c.borrow_mut() = Some(compositor));
+    Ok(())
+}
+
+/// Takes the glass pass down; frames go to the display as they come.
+unsafe fn stop_pass() {
+    COMPOSER.with(|c| *c.borrow_mut() = None);
+}
+
+/// The frame of the glass pass for a page buffer; None while no pass runs.
+unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_void), String>> {
+    let message = CONTROL.with(|c| c.borrow().scene().cloned())?;
+    COMPOSER.with(|c| {
+        let mut guard = c.try_borrow_mut().ok()?;
+        let compositor = guard.as_mut()?;
+        let panels = glass::to_display(&message, compositor.size());
+        Some(compositor.frame(buffer, &panels, message.source == glass::Source::Video))
+    })
+}
+
+/// `render_buffer` of the view while the shell has taken it over. Each frame of the page goes to the original as it is, unless
+/// the glass pass runs: then the glass and the page are drawn into one of the pass's buffers and that goes to the display.
+unsafe extern "C" fn hooked_render_buffer(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut wpe::GError) -> Gboolean {
+    let original: RenderBuffer = std::mem::transmute::<usize, RenderBuffer>(ORIGINAL_RENDER.load(Ordering::SeqCst));
+    match compose_frame(buffer) {
+        Some(Ok((slot, out))) => {
+            let shown = original(view, out, std::ptr::null(), 0, error);
+            if shown != 0 {
+                // the page buffer has been read to the end (the pass waits for the GPU), so the web process may draw into it again
+                if let Some(fns) = api().compose.as_ref() {
+                    (fns.wpe_view_buffer_released)(view, buffer);
+                }
+            } else {
+                COMPOSER.with(|c| {
+                    if let Ok(c) = c.try_borrow() {
+                        if let Some(c) = c.as_ref() {
+                            c.abandon(slot);
+                        }
+                    }
+                });
+            }
+            shown
+        }
+        Some(Err(reason)) => {
+            eprintln!("lumon-shell: the glass frame failed: {reason}; the page goes to the display as it is");
+            PASS_FAILURE.with(|f| *f.borrow_mut() = Some(reason));
+            (api().g_timeout_add)(0, pass_failed, null_mut());
+            original(view, buffer, damage, n_damage, error)
+        }
+        None => original(view, buffer, damage, n_damage, error),
+    }
+}
+
+unsafe extern "C" fn pass_failed(_data: *mut c_void) -> Gboolean {
+    if let Some(reason) = PASS_FAILURE.with(|f| f.borrow_mut().take()) {
+        run_effects(CONTROL.with(|c| c.borrow_mut().pass_failed(&reason, Instant::now())));
+    }
+    G_SOURCE_REMOVE
+}
 
 unsafe fn run_script(script: &str) {
     let (Some(glass), Ok(script)) = (api().glass.as_ref(), CString::new(script)) else { return };
@@ -320,6 +424,7 @@ fn main() {
         DISPLAY.set(display);
         URL.set(url.as_ptr());
         ALPHA.set(options.alpha);
+        GLASS_TEST.set(options.glass_test);
         if options.glass {
             if api.glass.is_some() {
                 GLASS.set(true);
