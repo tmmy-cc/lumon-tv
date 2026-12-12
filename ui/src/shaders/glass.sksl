@@ -1,0 +1,102 @@
+// Liquid glass as a Skia runtime effect (SkSL), the port of glass.frag for the backdrop filter of WebKit: a drop of glass with a
+// flat top. The picture behind it (the backdrop of the element, as WebKit paints it below the layer) is not disturbed inside the
+// inner border and is bent, split and frosted more and more from the inner border to the outer one (the edge).
+// profile() has the same formula as edgeProfile() in liquid-glass.ts and as profile() in glass.frag.
+//
+// What differs from the GLSL:
+//  - the picture is the child shader `backdrop` (the image filter input), sampled with eval() at coordinates in the pixels of the
+//    filter's local space; the filter is set up so that these are the layer pixels of the element, y down
+//  - there is no video, PQ or page scrim branch: the backdrop is whatever lies below the element
+//  - the output is the glass without an alpha of its own at the border: WebKit clips the result to the rounded rectangle of the
+//    element with an anti-aliased clip, so the outside is not drawn here
+//  - the shader draws the glass only; the opacity of the element is applied by the compositor to the whole result
+uniform shader backdrop;
+uniform float2 origin;   // top left corner of the element in the local space of the filter, px
+uniform float2 size;     // the element, px
+uniform float4 look;     // radius, bezel, strength, dispersion
+uniform float4 look2;    // frost at the inner border, frost at the outer border, darken, lift
+
+float sdRound(float2 p, float2 half_size, float r) {
+  float2 q = abs(p) - half_size + r;
+  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+}
+
+// the disturbance: 0 at the inner border s = 0 with zero slope, 1 at the outer border s = 1
+float profile(float s) {
+  return 0.5 * s * s + 0.5 * pow(s, 8.0);
+}
+
+float3 bg(float2 at) {
+  return backdrop.eval(at).rgb;
+}
+
+// a ring of taps around the position: the frost. The offsets are the golden angle spread evenly over the unit disc, written out so
+// that no tap needs a sin, a cos or a sqrt.
+float3 frosted7(float2 at, float radius) {
+  float3 sum = bg(at) * 2.0;
+  sum += bg(at + float2(0.28868, 0.00000) * radius);
+  sum += bg(at + float2(-0.36868, 0.33775) * radius);
+  sum += bg(at + float2(0.05643, -0.64303) * radius);
+  sum += bg(at + float2(0.46470, 0.60612) * radius);
+  sum += bg(at + float2(-0.85279, -0.15085) * radius);
+  sum += bg(at + float2(0.80783, -0.51388) * radius);
+  return sum / 8.0;
+}
+
+float3 frosted4(float2 at, float radius) {
+  float3 sum = bg(at);
+  sum += bg(at + float2(0.33694, 0.23051) * radius);
+  sum += bg(at + float2(-0.70003, 0.09981) * radius);
+  sum += bg(at + float2(0.57934, -0.70548) * radius);
+  return sum / 4.0;
+}
+
+half4 main(float2 coord) {
+  float2 p = coord - origin;                             // px in the panel, y down
+  float2 hs = 0.5 * size;
+  float2 c = p - hs;
+  float radius = look.x, bezel = look.y, strength = look.z, disp = look.w;
+  float d = sdRound(c, hs, radius);                      // negative inside
+
+  // the field of the disturbance comes from a corner radius that is at least the bevel: with a tighter corner the direction would
+  // flip along the diagonals of the corners inside the zone where the picture is bent
+  float rf = min(max(radius, bezel), min(hs.x, hs.y));
+  float df = sdRound(c, hs, rf);
+  float2 e = float2(1.5, 0.0);
+  float2 n = normalize(float2(sdRound(c + e.xy, hs, rf) - sdRound(c - e.xy, hs, rf),
+                              sdRound(c + e.yx, hs, rf) - sdRound(c - e.yx, hs, rf)) + 1e-4);   // outward
+  float s = 1.0 - clamp(-df / bezel, 0.0, 1.0);          // 0 inside the inner border (flat top), 1 at the edge
+  float bend = profile(s);
+
+  // light from the top left: a bright thin rim, a soft one on the far side, a glow in the bevel
+  float2 light = normalize(float2(-0.55, -0.83));
+  float toward = dot(n, light);
+  float rim = 1.0 - smoothstep(0.0, 3.2, -d);
+  float rim2 = 1.0 - smoothstep(0.0, 9.0, -d);
+  float glow = rim * (0.30 + 0.75 * max(toward, 0.0)) + rim * 0.20 * max(-toward, 0.0) + rim2 * 0.10 * max(toward, 0.0)
+             + pow(s, 3.0) * (0.06 + 0.12 * max(toward, 0.0))
+             + 0.05 * (1.0 - smoothstep(0.0, 160.0, p.y)) * smoothstep(0.0, 6.0, -d);
+
+  // the picture is seen from beyond the edge: at the rim it is pulled in from outside, the more the nearer the edge
+  float2 shift = n * bend * strength;
+  float frost = mix(look2.x, look2.y, bend);
+  float2 at = coord;
+  float3 col;
+  if (bend < 0.004) {
+    // the flat top: the picture is not disturbed and the frost is a pixel or two, which one tap gives
+    col = bg(at);
+  } else if (bend < 0.08) {
+    // the start of the bevel: shifted a little, the frost still small: one tap per channel
+    col = float3(bg(at + shift * (1.0 + disp)).r, bg(at + shift).g, bg(at + shift * (1.0 - disp)).b);
+  } else {
+    // the edge: the green channel with the full ring, red and blue, which carry the colour fringe, with a smaller one
+    col.r = frosted4(at + shift * (1.0 + disp), frost).r;
+    col.g = frosted7(at + shift, frost).g;
+    col.b = frosted4(at + shift * (1.0 - disp), frost).b;
+  }
+  float3 tint = float3(0.05, 0.06, 0.09);
+  col = mix(col, tint, look2.z);
+  col += look2.w;
+  col += glow;
+  return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
+}
