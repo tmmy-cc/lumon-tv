@@ -27,7 +27,7 @@ Forwarded: not-needed
  
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.cpp
-@@ -29,15 +29,81 @@
+@@ -29,15 +29,97 @@
  #if USE(COORDINATED_GRAPHICS) && USE(SKIA)
  #include "ColorMatrix.h"
  #include "FilterOperations.h"
@@ -39,6 +39,9 @@ Forwarded: not-needed
  #include <skia/effects/SkImageFilters.h>
 +#include <skia/effects/SkRuntimeEffect.h>
  WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <cstdio>
++#include <cstdlib>
++#include <string>
 +#include <wtf/NeverDestroyed.h>
  
  namespace WebCore {
@@ -83,7 +86,20 @@ Forwarded: not-needed
 +static sk_sp<SkRuntimeEffect> glassEffect()
 +{
 +    static NeverDestroyed<sk_sp<SkRuntimeEffect>> effect = [] {
-+        auto result = SkRuntimeEffect::MakeForShader(SkString(lumonGlassSkSL));
++        // LUMON_GLASS_SKSL names a file with the SkSL to use instead of the built-in one: for trying a shader on the box without a build
++        SkString source(lumonGlassSkSL);
++        if (const char* path = getenv("LUMON_GLASS_SKSL")) {
++            if (FILE* file = fopen(path, "rb")) {
++                std::string text;
++                char buffer[4096];
++                size_t count;
++                while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0)
++                    text.append(buffer, count);
++                fclose(file);
++                source = SkString(text.c_str());
++            }
++        }
++        auto result = SkRuntimeEffect::MakeForShader(source);
 +        if (!result.effect)
 +            WTFLogAlways("lumon-glass: the shader does not compile: %s", result.errorText.c_str());
 +        return result.effect;
@@ -109,7 +125,7 @@ Forwarded: not-needed
  sk_sp<SkImageFilter> create(const FilterOperation& filterOperation, sk_sp<SkImageFilter> input, SkTileMode blurTileMode)
  {
      switch (filterOperation.type()) {
-@@ -82,6 +148,9 @@
+@@ -82,6 +164,9 @@
          auto& dropShadow = downcast<DropShadowFilterOperation>(filterOperation);
          return SkImageFilters::DropShadow(dropShadow.x(), dropShadow.y(), dropShadow.stdDeviation(), dropShadow.stdDeviation(), dropShadow.color(), input);
      }
@@ -119,7 +135,7 @@ Forwarded: not-needed
      case FilterOperation::Type::Passthrough:
      case FilterOperation::Type::Default:
      case FilterOperation::Type::None:
-@@ -91,14 +160,28 @@
+@@ -91,14 +176,28 @@
      return nullptr;
  }
  
