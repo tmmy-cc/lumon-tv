@@ -334,6 +334,16 @@ fn main() {
             std::process::exit(1);
         }
         DISPLAY.set(display);
+        // LUMON_LOG_GL=1: which GL the shell gets from the vendor library (the one WebKit's web process uses too)
+        if std::env::var_os("LUMON_LOG_GL").is_some() {
+            match api.compose.as_ref() {
+                Some(fns) => match egl::Egl::open((fns.wpe_display_drm_get_device)(display)) {
+                    Ok(egl) => eprintln!("lumon-shell: GL renderer {}", egl.renderer),
+                    Err(e) => eprintln!("lumon-shell: GL renderer unavailable: {e}"),
+                },
+                None => eprintln!("lumon-shell: GL renderer unavailable: this WebKit lacks the functions of the compositor"),
+            }
+        }
         URL.set(url.as_ptr());
         ALPHA.set(options.alpha);
         GLASS_SOURCE.set(if options.glass_test { compose::SourceKind::Test } else { compose::SourceKind::Video });
