@@ -40,6 +40,11 @@ impl Gate {
         }
     }
 
+    /// No commit is outstanding: the display has flipped to the last one, so the GPU has finished the buffer of the page.
+    pub fn idle(&self) -> bool {
+        !self.in_flight && !self.extra
+    }
+
     pub fn can_extra(&self) -> bool {
         !self.in_flight && !self.extra && self.deferred.is_none()
     }
@@ -79,6 +84,19 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_idle_between_a_flip_and_the_next_commit() {
+        let mut g = Gate::new();
+        assert!(g.idle());
+        g.committed();
+        assert!(!g.idle());
+        g.flipped();
+        assert!(g.idle());
+        g.begin_extra();
+        g.flipped();
+        assert!(!g.idle());
+    }
 
     #[test]
     fn the_page_is_idle_after_22_ms_without_a_commit() {

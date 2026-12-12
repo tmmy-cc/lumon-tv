@@ -5,41 +5,122 @@
   html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; font: 28px sans-serif; color: #fff; }
   .panel { position: absolute; box-sizing: border-box; padding: 24px; text-shadow: 0 1px 4px #000; }
   .own { background: rgba(10, 12, 20, 0.7); border-radius: 28px; }
-  #status { position: absolute; left: 24px; bottom: 24px; background: rgba(0, 0, 0, 0.6); padding: 8px 14px; }
+  #status { position: absolute; left: 24px; bottom: 24px; background: rgba(0, 0, 0, 0.6); padding: 8px 14px; z-index: 9; }
+  .card { position: absolute; width: 300px; height: 170px; border-radius: 14px; box-sizing: border-box; padding: 16px; font-size: 22px; }
+  #under { position: absolute; inset: 0; background: #20242c; }
+  #scrim { position: absolute; inset: 0; background: rgba(6, 7, 10, 0.78); display: none; }
+  #dialog { position: absolute; left: 560px; top: 300px; width: 800px; height: 420px; display: none; padding: 40px; box-sizing: border-box; }
 </style>
+<body>
+<!-- ?dialog=1: cards under a dialog; the dialog glass shows the cards (source "page"); key d (or ?auto=1 every 4 s) opens and closes it.
+     Without it the page has three panels over the video (source "video"); ?move=1 moves the first one, ?hide=1 sends an empty list. -->
+<div id="under"><div id="cards"></div>
+<div id="scrim"></div></div>
+<div id="dialog"><b>Context menu</b><br>The cards below it are bent at the edge and sharp in the middle.</div>
 <div id="a" class="panel" style="left:160px;top:120px;width:700px;height:380px">Glass panel one: text stays sharp above the glass</div>
 <div id="b" class="panel" style="left:1000px;top:600px;width:640px;height:300px">Panel two</div>
 <div id="c" class="panel" style="left:80px;top:700px;width:260px;height:260px">Small</div>
 <div id="status"></div>
 <script>
-// Posts the panels to the shell (protocol v1) and draws them itself while the shell does not draw the glass.
-// ?move=1 moves the first panel every frame; ?hide=1 sends an empty list.
+// The protocol of the shell (docs/wpe-on-coreelec.md, "The glass layer of the shell"): panels as {"v":1,...}, a snapshot of the page as
+// {"v":1,"op":"snapshot","id":N}, answers in window.lumonGlass = {active, reason, snapshot} and the event "lumonglass".
 const query = new URLSearchParams(location.search);
 const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.glass;
-const panels = ["a", "b", "c"].map((id) => document.getElementById(id));
+const dialogMode = query.has("dialog");
 const status = document.getElementById("status");
+const dialog = document.getElementById("dialog");
+const scrim = document.getElementById("scrim");
 let active = false;
+let snapshotId = 0;
+let open = false;
+
+if (dialogMode) {
+  const hues = [10, 40, 90, 150, 200, 260, 310];
+  let n = 0;
+  for (let row = 0; row < 5; row++) for (let col = 0; col < 6; col++) {
+    const d = document.createElement("div");
+    d.className = "card";
+    d.style.left = 40 + col * 315 + "px";
+    d.style.top = 40 + row * 200 + "px";
+    d.style.background = `hsl(${hues[n % hues.length]} 70% 45%)`;
+    d.textContent = "Card " + ++n + " with some text";
+    document.getElementById("cards").appendChild(d);
+  }
+  ["a", "b", "c"].forEach((id) => (document.getElementById(id).style.display = "none"));
+}
+const panels = dialogMode ? [dialog] : ["a", "b", "c"].map((id) => document.getElementById(id));
+
 function rects() {
   return panels.map((p) => { const r = p.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, r: 28 }; });
 }
-function post() {
-  if (!handler) return;
-  const list = query.has("hide") ? [] : rects();
-  handler.postMessage(JSON.stringify({ v: 1, page: { w: innerWidth, h: innerHeight }, source: "video", panels: list }));
+function post(message) {
+  if (handler) handler.postMessage(JSON.stringify(Object.assign({ v: 1 }, message)));
+}
+function postPanels() {
+  const page = { w: innerWidth, h: innerHeight };
+  if (dialogMode) post({ page, source: "page", scrim: { r: 6, g: 7, b: 10, a: 0.78 }, panels: open ? rects() : [] });
+  else post({ page, source: "video", panels: query.has("hide") ? [] : rects() });
+}
+// The glass is drawn under the page: what the page draws beneath the dialog (cards, scrim) has to be transparent where the glass is, or it
+// covers the glass. A clip path with a hole in the shape of the panel, one pixel smaller than the panel, does that.
+function hole(on) {
+  const under = document.getElementById("under");
+  if (!on) { under.style.clipPath = ""; return; }
+  const r = dialog.getBoundingClientRect(), k = 1, rad = 27;
+  const x0 = r.left + k, y0 = r.top + k, x1 = r.right - k, y1 = r.bottom - k;
+  const d = `M0 0H${innerWidth}V${innerHeight}H0Z M${x0 + rad} ${y0}H${x1 - rad}A${rad} ${rad} 0 0 1 ${x1} ${y0 + rad}V${y1 - rad}A${rad} ${rad} 0 0 1 ${x1 - rad} ${y1}H${x0 + rad}A${rad} ${rad} 0 0 1 ${x0} ${y1 - rad}V${y0 + rad}A${rad} ${rad} 0 0 1 ${x0 + rad} ${y0}Z`;
+  under.style.clipPath = `path(evenodd, "${d}")`;
 }
 function show() {
-  panels.forEach((p) => p.classList.toggle("own", !active));
-  status.textContent = handler ? `shell glass: ${active ? "active" : "off"}${window.lumonGlass && window.lumonGlass.reason ? " (" + window.lumonGlass.reason + ")" : ""}` : "no glass handler";
+  if (!dialogMode) panels.forEach((p) => p.classList.toggle("own", !active));
+  else dialog.classList.toggle("own", !active || snapshotId === 0);
+  const l = window.lumonGlass || {};
+  status.textContent = handler ? `shell glass: ${active ? "active" : "off"}, snapshot ${l.snapshot || 0}${l.reason ? " (" + l.reason + ")" : ""}` : "no glass handler";
 }
 window.addEventListener("lumonglass", (e) => { active = e.detail.active; show(); });
+
+// Opens the dialog: one frame without it and its scrim is on the display (two animation frames), the page asks for a snapshot and shows
+// the dialog when the shell has it or after 600 ms (then the dialog keeps its own translucent panel).
+function openDialog() {
+  if (open) return;
+  const id = ++snapshotId;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    post({ op: "snapshot", id });
+    const began = performance.now();
+    const wait = () => {
+      const l = window.lumonGlass || {};
+      if (l.snapshot === id || performance.now() - began > 600) {
+        open = true;
+        scrim.style.display = dialog.style.display = "block";
+        hole(l.snapshot === id && active);
+        postPanels();
+        show();
+      } else requestAnimationFrame(wait);
+    };
+    wait();
+  }));
+}
+function closeDialog() {
+  if (!open) return;
+  open = false;
+  scrim.style.display = dialog.style.display = "none";
+  hole(false);
+  post({ op: "snapshot", id: 0 });
+  snapshotId = 0;
+  postPanels();
+  show();
+}
+window.addEventListener("keydown", (e) => { if (e.key === "d") (open ? closeDialog : openDialog)(); });
+if (dialogMode && query.has("auto")) setInterval(() => (open ? closeDialog : openDialog)(), 4000);
+
 show();
-post();
+postPanels();
 let t = 0;
 function frame() {
-  if (query.has("move")) {
+  if (!dialogMode && query.has("move")) {
     t += 1;
     panels[0].style.left = 160 + 300 * (0.5 + 0.5 * Math.sin(t / 60)) + "px";
-    post();
+    postPanels();
   }
   requestAnimationFrame(frame);
 }

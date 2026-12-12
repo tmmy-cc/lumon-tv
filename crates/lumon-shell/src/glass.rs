@@ -24,8 +24,8 @@
 //!   is translucent.
 //! - `{"v":1,"op":"snapshot","id":N}` (N > 0) asks for a snapshot of the page. The page sends it after it rendered a frame
 //!   without the dialog and waits for `window.lumonGlass.snapshot === N` (the event `lumonglass` carries it) before it shows
-//!   the dialog. The shell takes the next page frame that it presents, or the last one when none comes within 100 ms, copies it
-//!   on the GPU and keeps the copy while the glass is up. `id` 0 drops the snapshot (the dialog closed); a panels message whose
+//!   the dialog. The shell copies the page buffer that is on the display on the GPU as soon as the display has flipped to it,
+//!   gives the request up after 1.5 s, and keeps the copy while the glass is up. `id` 0 drops the snapshot (the dialog closed); a panels message whose
 //!   source is not `"page"` drops it too. A snapshot request starts the glass pass like a panel does.
 //!
 //! The shell answers on every message and on every change of its state by running a script in the page that sets

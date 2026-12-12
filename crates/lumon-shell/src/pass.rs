@@ -36,6 +36,8 @@ thread_local! {
     static HELD: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
     static EXTRA_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
     static BLOCKED_SIGNAL: Cell<c_uint> = const { Cell::new(0) };
+    /// The page buffer that went to the display last (as it is or under the glass): the source of a snapshot.
+    static LAST_PAGE: Cell<usize> = const { Cell::new(0) };
     static ON_COMMIT: Cell<Option<Instant>> = const { Cell::new(None) };
     static DETECTED: Cell<Option<Instant>> = const { Cell::new(None) };
     static LAST_SAMPLE: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -119,6 +121,7 @@ pub unsafe fn stop() {
 
 /// The view is going away: its held buffer is not released into it.
 pub fn forget_held() {
+    LAST_PAGE.set(0);
     HELD.set((0, 0));
 }
 
@@ -241,11 +244,21 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
         let panels = glass::to_display(&message, compositor.size());
+        if panels.is_empty() {
+            // the pass is up but nothing is on the glass: the page buffer goes to the display as it is
+            return None;
+        }
         if debug() {
             thread_local!(static LAST: Cell<usize> = const { Cell::new(usize::MAX) });
             if LAST.replace(panels.len()) != panels.len() {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
                 eprintln!("lumon-shell: debug: composing a page frame with {} panels (backdrop {:?}) at {t:.3}", panels.len(), backdrop_of(&message));
+            }
+        }
+        if debug() {
+            if let Some(f) = panels.first() {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                eprintln!("lumon-shell: debug: frame t={t:.3} n={} y={} h={} a={:.2}", panels.len(), f.rect.y, f.rect.h, f.alpha);
             }
         }
         let frame = compositor.frame(buffer, &panels, backdrop_of(&message));
@@ -269,11 +282,13 @@ fn backdrop_of(message: &glass::Message) -> compose::Backdrop {
 unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void, n_damage: c_uint, error: *mut *mut GError) -> Gboolean {
     let original = original();
     let began = Instant::now();
-    match compose_frame(buffer) {
+    let result = compose_frame(buffer);
+    match result {
         Some(Ok((slot, out))) => {
             let shown = original(view, out, std::ptr::null(), 0, error);
             if shown != 0 {
                 commit_made();
+                LAST_PAGE.set(buffer as usize);
                 hold(view, buffer);
                 STATS.with(|s| s.borrow_mut().page(began.elapsed()));
                 refresh_layer();
@@ -296,6 +311,7 @@ unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void,
             let shown = original(view, buffer, damage, n_damage, error);
             if shown != 0 {
                 commit_made();
+                LAST_PAGE.set(buffer as usize);
             }
             shown
         }
@@ -303,6 +319,9 @@ unsafe fn present(view: *mut c_void, buffer: *mut c_void, damage: *const c_void,
             let shown = original(view, buffer, damage, n_damage, error);
             if shown != 0 {
                 commit_made();
+                LAST_PAGE.set(buffer as usize);
+                // the page buffer of the last composed frame is not needed any more
+                release_held();
             }
             shown
         }
@@ -346,9 +365,34 @@ unsafe fn refresh_layer() -> Option<Result<bool, String>> {
     })
 }
 
+/// Copies the last page buffer into the snapshot when the page asked for one and the display has flipped to that buffer (the GPU is
+/// done with it). A snapshot that waits too long is given up.
+unsafe fn serve_snapshot() {
+    let now = Instant::now();
+    let Some(id) = CONTROL.with(|c| c.borrow().snapshot_wanted()) else { return };
+    let page = LAST_PAGE.get();
+    if page != 0 && GATE.with(|g| g.borrow().idle()) {
+        let result = COMPOSER.with(|c| c.try_borrow_mut().ok().and_then(|mut c| c.as_mut().map(|c| c.snapshot(page as *mut c_void))));
+        let effects = match result {
+            Some(Ok(())) => CONTROL.with(|c| c.borrow_mut().snapshot_taken(id)),
+            Some(Err(e)) => {
+                eprintln!("lumon-shell: the snapshot of the page failed: {e}");
+                CONTROL.with(|c| c.borrow_mut().snapshot_failed(&e))
+            }
+            None => return,
+        };
+        run_effects(effects);
+        return;
+    }
+    let effects = CONTROL.with(|c| c.borrow_mut().snapshot_expire(now));
+    if !effects.is_empty() {
+        run_effects(effects);
+    }
+}
+
 /// Every 50 ms while a scene is up: how far the picture of the glass is behind the video layer.
 fn sample_lag() {
-    if LAST_SAMPLE.get().is_some_and(|t| t.elapsed() < Duration::from_millis(50)) || CONTROL.with(|c| c.borrow().scene().is_none()) {
+    if HELD.get().1 == 0 || LAST_SAMPLE.get().is_some_and(|t| t.elapsed() < Duration::from_millis(50)) || CONTROL.with(|c| c.borrow().scene().is_none()) {
         return;
     }
     LAST_SAMPLE.set(Some(Instant::now()));
@@ -375,6 +419,7 @@ unsafe extern "C" fn video_tick(_data: *mut c_void) -> Gboolean {
         return G_SOURCE_REMOVE;
     }
     sample_lag();
+    serve_snapshot();
     if let Some(since) = EXTRA_SINCE.get() {
         if since.elapsed() > EXTRA_TIMEOUT {
             eprintln!("lumon-shell: the flip of an extra glass commit was not seen; going on");

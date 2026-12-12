@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// A snapshot that no page frame has served within this time is taken from the last page frame the shell presented.
 pub const SNAPSHOT_WAIT: Duration = Duration::from_millis(100);
 
+/// A snapshot that is not taken within this time is given up and the page is told.
+pub const SNAPSHOT_GIVE_UP: Duration = Duration::from_millis(1500);
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     /// Set the glass pass up and report the result with `engage_result`.
@@ -32,6 +35,9 @@ pub struct Controller {
     /// The snapshot the page asked for and when, and the id of the one the shell holds (0: none).
     requested: Option<(u64, Instant)>,
     snapshot: u64,
+    /// The page has had panels on the display: the pass then stays up, so that the next panel has its glass in the frame it appears
+    /// in (setting the pass up takes half a second). Frames without a panel still go to the display as they are.
+    warm: bool,
 }
 
 impl Default for Controller {
@@ -42,7 +48,7 @@ impl Default for Controller {
 
 impl Controller {
     pub fn new() -> Controller {
-        Controller { engager: Engager::new(), message: None, status: (false, None), requested: None, snapshot: 0 }
+        Controller { engager: Engager::new(), message: None, status: (false, None), requested: None, snapshot: 0, warm: false }
     }
 
     /// The panels of the page, with the display size they are drawn at.
@@ -85,7 +91,8 @@ impl Controller {
 
     /// The glass is wanted while a panel is visible and while a snapshot is asked for or held.
     fn reconsider(&mut self, panels: usize, now: Instant, effects: &mut Vec<Effect>) {
-        let wanted = panels + usize::from(self.requested.is_some() || self.snapshot != 0);
+        self.warm |= panels > 0;
+        let wanted = panels + usize::from(self.requested.is_some() || self.snapshot != 0 || self.warm);
         let actions = self.engager.panels(wanted, now);
         self.apply(actions, effects);
     }
@@ -103,6 +110,14 @@ impl Controller {
     /// The id of a snapshot that no page frame has served within `SNAPSHOT_WAIT`: it is taken from the last frame presented.
     pub fn snapshot_due(&self, now: Instant) -> Option<u64> {
         self.requested.filter(|(_, since)| self.engager.active() && now.duration_since(*since) >= SNAPSHOT_WAIT).map(|(id, _)| id)
+    }
+
+    /// Gives up a snapshot that has waited for `SNAPSHOT_GIVE_UP`; the page is told and keeps its own glass.
+    pub fn snapshot_expire(&mut self, now: Instant) -> Vec<Effect> {
+        match self.requested {
+            Some((_, since)) if now.duration_since(since) >= SNAPSHOT_GIVE_UP => self.snapshot_failed("no page frame to copy"),
+            _ => vec![],
+        }
     }
 
     /// The shell holds the snapshot `id` now; the page is told.
@@ -155,6 +170,7 @@ impl Controller {
         self.message = None;
         self.requested = None;
         self.snapshot = 0;
+        self.warm = false;
         let actions = self.engager.panels(0, now);
         let mut effects = Vec::new();
         self.apply(actions, &mut effects);
@@ -246,7 +262,9 @@ mod tests {
         let effects = c.message(r#"{"v":1,"op":"snapshot","id":0}"#, SCREEN, t + Duration::from_secs(10));
         assert!(is_script(effects.last().unwrap(), "snapshot:0"));
         c.message(NONE, SCREEN, t + Duration::from_secs(11));
-        assert_eq!(c.tick(t + Duration::from_secs(12))[0], Effect::Disengage);
+        // the page has had panels: the pass stays up for the next one
+        assert_eq!(c.tick(t + Duration::from_secs(12)), vec![]);
+        assert!(c.scene().is_some());
     }
 
     #[test]
@@ -258,6 +276,18 @@ mod tests {
         c.snapshot_taken(5);
         let effects = c.message(ONE, SCREEN, t);
         assert!(is_script(effects.last().unwrap(), "snapshot:0"));
+    }
+
+    #[test]
+    fn a_snapshot_that_is_not_taken_is_given_up_after_a_second_and_a_half() {
+        let t = Instant::now();
+        let mut c = Controller::new();
+        c.message(SNAP, SCREEN, t);
+        c.engage_result(Ok(()), t);
+        assert!(c.snapshot_expire(t + Duration::from_millis(1499)).is_empty());
+        let effects = c.snapshot_expire(t + SNAPSHOT_GIVE_UP);
+        assert!(is_script(&effects[0], "no page frame to copy"));
+        assert_eq!(c.snapshot_wanted(), None);
     }
 
     #[test]
@@ -296,16 +326,27 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_panels_takes_the_pass_down_after_the_hold() {
+    fn the_pass_stays_up_when_the_panels_go_and_comes_down_with_the_page() {
         let t = Instant::now();
         let mut c = Controller::new();
         c.message(ONE, SCREEN, t);
         c.engage_result(Ok(()), t);
         c.message(NONE, SCREEN, t + Duration::from_secs(1));
-        let effects = c.tick(t + Duration::from_millis(1600));
+        assert_eq!(c.tick(t + Duration::from_secs(60)), vec![]);
+        assert!(c.scene().is_some());
+        assert_eq!(c.page_reset(t + Duration::from_secs(61)), vec![]);
+        let effects = c.tick(t + Duration::from_secs(62));
         assert_eq!(effects[0], Effect::Disengage);
         assert!(is_script(&effects[1], "active:false,reason:null"));
         assert!(c.scene().is_none());
+    }
+
+    #[test]
+    fn a_page_that_never_had_a_panel_does_not_start_the_pass() {
+        let t = Instant::now();
+        let mut c = Controller::new();
+        assert!(!c.message(NONE, SCREEN, t).contains(&Effect::Engage));
+        assert_eq!(c.tick(t + Duration::from_secs(5)), vec![]);
     }
 
     #[test]

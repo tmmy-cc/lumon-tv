@@ -68,6 +68,11 @@ float profile(float s) {
 }
 vec3 background(vec2 page) {
   vec2 uv = ((page - u_cover.yz) / u_cover.x) / u_image;
+  if (u_mode.x > 2.5) {
+    // the page as it was before a dialog opened, at the size of the display; the scrim of the dialog is mixed in
+    vec3 c = texture2D(u_tex, clamp(uv, 0.001, 0.999)).rgb;
+    return mix(c, u_scrim.rgb, u_scrim.a);
+  }
   if (u_mode.x > 1.5) {
     // the video: bars outside the picture, no page scrims
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec3(0.0);
@@ -75,7 +80,6 @@ vec3 background(vec2 page) {
     return u_mode.y > 0.5 ? pq_to_sdr(c) : c;
   }
   vec3 c = texture2D(u_tex, clamp(uv, 0.001, 0.999)).rgb;
-  if (u_mode.x > 2.5) return mix(c, u_scrim.rgb, u_scrim.a);
   return scrimmed(c, page);
 }
 // a ring of taps around the position: the frost
