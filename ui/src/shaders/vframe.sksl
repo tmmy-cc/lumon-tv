@@ -1,0 +1,93 @@
+// The decode pass of the video layer as a Skia runtime effect (SkSL): the port of the fragment shader in crates/vframe-gl/src/decode.rs.
+// The two planes of a frame (Y and interleaved UV) are imported from /dev/vframe_dmabuf as images of 4-byte texels, so that the GPU hands over
+// the bytes as the decoder wrote them; the effect picks byte `p ^ mask` of its group of 8 for byte `p` of a line (the canvas endian mask of
+// the plane), expands the range, applies the matrix of the stream and, for a PQ coded picture, tone maps to SDR (pq_to_sdr as in glass.frag).
+// It runs once per picture into an RGBA8 image of the size of the picture; the glass samples that image.
+//
+// Both planes are `uniform shader`s created with nearest sampling on images that are not converted in any way (premultiplied RGBA8, no
+// colour space): eval() returns the four bytes of the texel as they are.
+uniform shader ty;       // the luma plane, texels of 4 bytes
+uniform shader tuv;      // the chroma plane
+uniform float4 geom;     // width, height, texels per line, chroma lines
+uniform float4 flags;    // swap_uv (V first after the un-swap), full range, matrix (0 BT.601, 1 BT.709, 2 BT.2020), endian mask
+uniform float tone;      // 1 when the picture is PQ coded
+
+float3 pq_to_sdr(float3 c) {
+  float3 p = pow(clamp(c, 0.0, 1.0), float3(1.0 / 78.84375));
+  float3 num = max(p - 0.8359375, 0.0);
+  float3 den = 18.8515625 - 18.6875 * p;
+  float3 nits = pow(num / den, float3(1.0 / 0.1593017578125)) * 10000.0;
+  // HDR10 is BT.2020: to the primaries of the SDR display (BT.709), in linear light
+  const float3x3 bt2020_to_709 = float3x3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187);
+  nits = max(bt2020_to_709 * nits, 0.0);
+  float3 x = nits / 203.0;
+  const float knee = 0.7;
+  float m = max(max(x.r, x.g), x.b);
+  float over = max(m - knee, 0.0) / (1.0 - knee);
+  float mapped_m = m <= knee ? m : knee + (1.0 - knee) * (1.0 - exp(-over));
+  float3 mapped = x * (mapped_m / max(m, 1e-6));
+  return pow(clamp(mapped, 0.0, 1.0), float3(1.0 / 2.2));
+}
+
+float flip_bit(float w, float mask, float bit) {
+  float m = mod(floor(mask / bit), 2.0);
+  float d = mod(floor(w / bit), 2.0);
+  return w + m * (1.0 - 2.0 * d) * bit;
+}
+
+// byte p of a line as the decoder wrote it: the position of byte p in memory
+float source(float p) {
+  float g = floor(p / 8.0);
+  float w = p - g * 8.0;
+  w = flip_bit(w, flags.w, 1.0);
+  w = flip_bit(w, flags.w, 2.0);
+  w = flip_bit(w, flags.w, 4.0);
+  return g * 8.0 + w;
+}
+
+// the byte of a texel that holds byte p of a line: x is the texel (the centre at +0.5), the result is the component
+float2 locate(float p) {
+  float s = source(p);
+  float texel = floor(s / 4.0);
+  return float2(texel + 0.5, s - texel * 4.0);
+}
+
+float component(float4 v, float comp) {
+  return comp < 0.5 ? v.r : (comp < 1.5 ? v.g : (comp < 2.5 ? v.b : v.a));
+}
+
+// a function cannot take a shader as a parameter, so the two planes have a function each; eval() takes coordinates in texels of the image
+float luma_at(float p, float row) {
+  float2 at = locate(p);
+  return component(ty.eval(float2(at.x, row + 0.5)), at.y);
+}
+
+float chroma_at(float p, float row) {
+  float2 at = locate(p);
+  return component(tuv.eval(float2(at.x, row + 0.5)), at.y);
+}
+
+half4 main(float2 coord) {
+  float x = floor(coord.x);
+  float row = floor(coord.y);
+  float y = luma_at(x, row);
+  float cp = floor(x / 2.0) * 2.0;
+  float crow = floor(row / 2.0);
+  float c0 = chroma_at(cp, crow);
+  float c1 = chroma_at(cp + 1.0, crow);
+  float2 c = flags.x > 0.5 ? float2(c1, c0) : float2(c0, c1);
+  if (flags.y < 0.5) {
+    y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+    c = (c - 128.0 / 255.0) * (255.0 / 224.0);
+  } else {
+    c = c - 128.0 / 255.0;
+  }
+  float cb = c.x, cr = c.y;
+  float3 rgb;
+  if (flags.z < 0.5)      rgb = float3(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb);
+  else if (flags.z < 1.5) rgb = float3(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb);
+  else                    rgb = float3(y + 1.4746 * cr, y - 0.164553 * cb - 0.571353 * cr, y + 1.8814 * cb);
+  float3 o = clamp(rgb, 0.0, 1.0);
+  if (tone > 0.5) o = pq_to_sdr(o);
+  return half4(half3(o), 1.0);
+}
