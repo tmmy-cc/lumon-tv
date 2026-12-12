@@ -2,20 +2,20 @@
 <meta charset="utf-8">
 <title>glass test</title>
 <style>
-  html, body { margin: 0; width: 100%; height: 100%; background: #20242c; overflow: hidden; font: 28px sans-serif; color: #fff; }
-  body.video { background: transparent; }
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; font: 28px sans-serif; color: #fff; }
   .panel { position: absolute; box-sizing: border-box; padding: 24px; text-shadow: 0 1px 4px #000; }
   .own { background: rgba(10, 12, 20, 0.7); border-radius: 28px; }
   #status { position: absolute; left: 24px; bottom: 24px; background: rgba(0, 0, 0, 0.6); padding: 8px 14px; z-index: 9; }
   .card { position: absolute; width: 300px; height: 170px; border-radius: 14px; box-sizing: border-box; padding: 16px; font-size: 22px; }
+  #under { position: absolute; inset: 0; background: #20242c; }
   #scrim { position: absolute; inset: 0; background: rgba(6, 7, 10, 0.78); display: none; }
   #dialog { position: absolute; left: 560px; top: 300px; width: 800px; height: 420px; display: none; padding: 40px; box-sizing: border-box; }
 </style>
 <body>
 <!-- ?dialog=1: cards under a dialog; the dialog glass shows the cards (source "page"); key d (or ?auto=1 every 4 s) opens and closes it.
      Without it the page has three panels over the video (source "video"); ?move=1 moves the first one, ?hide=1 sends an empty list. -->
-<div id="cards"></div>
-<div id="scrim"></div>
+<div id="under"><div id="cards"></div>
+<div id="scrim"></div></div>
 <div id="dialog"><b>Context menu</b><br>The cards below it are bent at the edge and sharp in the middle.</div>
 <div id="a" class="panel" style="left:160px;top:120px;width:700px;height:380px">Glass panel one: text stays sharp above the glass</div>
 <div id="b" class="panel" style="left:1000px;top:600px;width:640px;height:300px">Panel two</div>
@@ -27,7 +27,6 @@
 const query = new URLSearchParams(location.search);
 const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.glass;
 const dialogMode = query.has("dialog");
-document.body.classList.toggle("video", !dialogMode);
 const status = document.getElementById("status");
 const dialog = document.getElementById("dialog");
 const scrim = document.getElementById("scrim");
@@ -62,6 +61,16 @@ function postPanels() {
   if (dialogMode) post({ page, source: "page", scrim: { r: 6, g: 7, b: 10, a: 0.78 }, panels: open ? rects() : [] });
   else post({ page, source: "video", panels: query.has("hide") ? [] : rects() });
 }
+// The glass is drawn under the page: what the page draws beneath the dialog (cards, scrim) has to be transparent where the glass is, or it
+// covers the glass. A clip path with a hole in the shape of the panel, one pixel smaller than the panel, does that.
+function hole(on) {
+  const under = document.getElementById("under");
+  if (!on) { under.style.clipPath = ""; return; }
+  const r = dialog.getBoundingClientRect(), k = 1, rad = 27;
+  const x0 = r.left + k, y0 = r.top + k, x1 = r.right - k, y1 = r.bottom - k;
+  const d = `M0 0H${innerWidth}V${innerHeight}H0Z M${x0 + rad} ${y0}H${x1 - rad}A${rad} ${rad} 0 0 1 ${x1} ${y0 + rad}V${y1 - rad}A${rad} ${rad} 0 0 1 ${x1 - rad} ${y1}H${x0 + rad}A${rad} ${rad} 0 0 1 ${x0} ${y1 - rad}V${y0 + rad}A${rad} ${rad} 0 0 1 ${x0 + rad} ${y0}Z`;
+  under.style.clipPath = `path(evenodd, "${d}")`;
+}
 function show() {
   if (!dialogMode) panels.forEach((p) => p.classList.toggle("own", !active));
   else dialog.classList.toggle("own", !active || snapshotId === 0);
@@ -83,6 +92,7 @@ function openDialog() {
       if (l.snapshot === id || performance.now() - began > 600) {
         open = true;
         scrim.style.display = dialog.style.display = "block";
+        hole(l.snapshot === id && active);
         postPanels();
         show();
       } else requestAnimationFrame(wait);
@@ -94,6 +104,7 @@ function closeDialog() {
   if (!open) return;
   open = false;
   scrim.style.display = dialog.style.display = "none";
+  hole(false);
   post({ op: "snapshot", id: 0 });
   snapshotId = 0;
   postPanels();
