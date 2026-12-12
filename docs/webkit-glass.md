@@ -12,7 +12,9 @@ tools around it are shell and Rust. Everything is in `tools/webkit`, `ui/src/sha
 | Source | `wpewebkit_2.54.3.orig.tar.xz` (49.6 MB, 535 MB unpacked) and `wpewebkit_2.54.3-1.debian.tar.xz` from `deb.debian.org/debian/pool/main/w/wpewebkit`; four Debian patches (riscv64, x32, sh4, `no-must-tail`), none in graphics |
 | Recipe | `debian/rules`: CMake and Ninja, `-DPORT=WPE`, Release, clang, `-g1`, `-DENABLE_MINIBROWSER=ON -DENABLE_WPE_QT_API=OFF -DUSE_LIBBACKTRACE=OFF -DENABLE_BUBBLEWRAP_SANDBOX=ON`, `-DENABLE_DOCUMENTATION=ON` only with the doc package. Skia, the unified build, the WPE Platform API (DRM, headless, Wayland) and GBM are port defaults and on |
 | Size of the build | 2862 compile steps in a unified build (Skia 840, WebCore about 700 with its style, DOM and bindings targets, ANGLE 294, WebKit 420, JavaScriptCore 212 plus its JIT, WTF 189, bmalloc 168, WPEPlatform 37) and about 9000 ninja steps |
-| Disk | 535 MB of source, about 25 to 30 GB for source, objects, ccache and packages |
+| Compile time | ten unified bundles of WebCore and JavaScriptCore, compiled one at a time on an Apple silicon core in the container, took 3 to 24 s each (mean 8 s, objects of 0.1 to 1.8 MB); 2862 steps at that rate are about 6 core-hours, so roughly 1 to 1.5 hours of wall time on 4 to 6 cores plus the link of the 125 MB library. The 369 non-unified objects of the `check` build (WTF, bmalloc and the patched files) took about a quarter of an hour on 3 cores |
+| Memory | one compile job needed under 2 GB in the `check` build on the 5.9 GB VM with 3 jobs; the link of `libWPEWebKit` and the unified bundles of the JavaScript bindings have not been measured at more than 4 jobs |
+| Disk | 535 MB of source, `check` build 754 MB, about 25 to 30 GB estimated for a full build with objects, ccache and packages |
 
 Only `libWPEWebKit-2.0.so.1.11.6` carries the change; the web process executables are small and link it.
 

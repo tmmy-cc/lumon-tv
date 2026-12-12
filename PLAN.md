@@ -80,7 +80,7 @@ The feasibility is settled in [docs/webkit-glass.md](docs/webkit-glass.md): the 
 Open, in this order:
 
 1. Build and try (about 2 days): one full build of the patched `libWPEWebKit` on an aarch64 host with 8 or more cores and 12 GB
-   (4 to 8 hours the first time, minutes for a change of the patches with a warm ccache), a test page with `backdrop-filter:
+   (about 1 to 2 hours the first time, minutes for a change of the patches with a warm ccache), a test page with `backdrop-filter:
    lumon-glass()` on the box, the SkSL against the Skia of the web process (m154), the frame cost of the 1540x940 panel on the Mali G310.
 2. The page glass in CSS (about 3 days): `GlassPanel` and the snapshot of dialogs give way to the filter; the shell draws glass only
    over the video until step 4.
