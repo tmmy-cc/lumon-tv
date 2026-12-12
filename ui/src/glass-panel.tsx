@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FRAGMENT, VERTEX } from "./glass-shaders.ts";
 import { containFit, coverFit, lookFor, SOURCE } from "./liquid-glass.ts";
 import { subscribeFrames, type VideoFrame } from "./video-frame.ts";
@@ -169,7 +169,8 @@ export class GlassRenderer {
 }
 
 /** An element of the page that is a drop of glass: its box, its corner radius and what is behind it. */
-type Panel = { el: HTMLElement; radius: number; src: string; video: boolean };
+/** `page` panels are the dialogs that the shell draws over a snapshot of the screen beneath them. */
+type Panel = { el: HTMLElement; radius: number; src: string; video: boolean; page: boolean };
 
 /** Where an element is on the page right now, in page pixels, and how visible it is: its box with the transforms of itself and of its
  * ancestors (the focus zoom, a sliding list) and the product of the opacities up to the stage (the fade of the controls). A panel
@@ -290,11 +291,11 @@ class Layer {
   }
 
   /** The panels over the video of this layer, in page px, back to front. */
-  videoRects(): { x: number; y: number; w: number; h: number; r: number; a: number }[] {
+  nativeRects(page: boolean): { x: number; y: number; w: number; h: number; r: number; a: number }[] {
     const out: { x: number; y: number; w: number; h: number; r: number; a: number }[] = [];
     for (const panel of [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))) {
       // `a` is the opacity of the element (the fade of the controls); the shell draws the glass at that opacity
-      const m = panel.video ? measure(panel.el) : null;
+      const m = (page ? panel.page : panel.video) ? measure(panel.el) : null;
       if (m) out.push({ x: Math.round(m.rect.x * 10) / 10, y: Math.round(m.rect.y * 10) / 10, w: Math.round(m.rect.w * 10) / 10, h: Math.round(m.rect.h * 10) / 10, r: panel.radius * m.scale, a: Math.round(m.alpha * 100) / 100 });
     }
     return out;
@@ -327,7 +328,7 @@ class Layer {
       const m = measure(panel.el);
       if (!m) continue;
       // the shell draws the panels over the video while it is active
-      if (native && panel.video) continue;
+      if (native && (panel.video || panel.page)) continue;
       let backdrop: Backdrop = { kind: "none" };
       if (panel.video) {
         if (this.frame) backdrop = { kind: "video", frame: this.frame };
@@ -340,6 +341,7 @@ class Layer {
     const signature = items.map(({ panel, rect, alpha, radius, backdrop }) =>
       `${rect.x.toFixed(1)},${rect.y.toFixed(1)},${rect.w.toFixed(1)},${rect.h.toFixed(1)},${alpha.toFixed(2)},${radius.toFixed(1)},${backdrop.kind},${backdrop.kind === "art" ? panel.src : backdrop.kind === "video" ? backdrop.frame.pts : ""}`).join("|");
     postNative();
+    updateHoles();
     if (signature === this.signature) return false;
     this.signature = signature;
     try {
@@ -372,17 +374,120 @@ let nativeSent = "";
 function postNative(): void {
   const handler = nativeHandler();
   if (!handler) return;
+  const page = snapshot.mode === "page";
   const rects: { x: number; y: number; w: number; h: number; r: number; a: number }[] = [];
-  for (const name of ["base", "top"]) for (const r of layers[name]?.videoRects() ?? []) rects.push(r);
+  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(page) ?? []) rects.push(r);
   const list = rects.slice(0, NATIVE_MAX);
-  const text = JSON.stringify({ v: 1, page: PAGE, source: "video", panels: list });
+  // the dialogs over a screen are drawn over the snapshot of it (the scrim is the one of the dialog layer); the rest over the video
+  const message: Record<string, unknown> = { v: 1, page: PAGE, source: page ? "page" : "video", panels: list };
+  if (page) message.scrim = { r: 6, g: 7, b: 10, a: 0.78 };
+  const text = JSON.stringify(message);
   if (text === nativeSent) return;
   nativeSent = text;
+  send(handler, text);
+}
+function send(handler: NativeHandler, text: string): void {
   try {
     handler.postMessage(text);
   } catch (error) {
     console.warn(String(error));
   }
+}
+
+/** The snapshot of the screen beneath a dialog, taken by the shell (docs/wpe-on-coreelec.md, "The glass layer of the shell"). The
+ * page renders one frame without the dialog, asks for the snapshot, waits for the answer and only then shows the dialog; the shell
+ * draws the glass of the dialog from the snapshot under the page, so the screen beneath the dialog is cut out of the page where the
+ * glass is (the hole), and the scrim of the dialog too. `art`: the shell did not answer, the dialog uses the artwork glass. */
+const snapshot: { mode: "off" | "page" | "art"; counter: number; requested: boolean } = { mode: "off", counter: 0, requested: false };
+const SNAPSHOT_WAIT_MS = 600;
+
+function nextFrames(n: number): Promise<void> {
+  return new Promise((resolve) => { const step = (k: number) => (k <= 0 ? resolve() : requestAnimationFrame(() => step(k - 1))); step(n); });
+}
+
+function answered(id: number): boolean {
+  return (window as unknown as { lumonGlass?: { snapshot?: number } }).lumonGlass?.snapshot === id;
+}
+
+function waitForSnapshot(id: number, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (answered(id)) return resolve(true);
+    const done = (ok: boolean) => { window.removeEventListener("lumonglass", on); clearTimeout(timer); resolve(ok); };
+    const on = () => { if (answered(id)) done(true); };
+    const timer = setTimeout(() => done(false), ms);
+    window.addEventListener("lumonglass", on);
+  });
+}
+
+/** The rectangles to cut out of the screen and the scrim: the page panels that the shell draws. Empty without one. */
+let holes: Rect[] = [];
+function setHoles(next: Rect[]): void {
+  const key = (r: Rect[]) => r.map((h) => `${h.x},${h.y},${h.w},${h.h}`).join("|");
+  if (key(next) === key(holes)) return;
+  holes = next;
+  // the stage has its own dark background: it must not cover what the shell draws in the hole
+  document.getElementById("stage")?.classList.toggle("holed", next.length > 0);
+  let style = document.getElementById("glass-hole") as HTMLStyleElement | null;
+  if (!style) { style = document.createElement("style"); style.id = "glass-hole"; document.head.appendChild(style); }
+  style.textContent = next.length === 0 ? "" : `.scene, .dialog-scrim { clip-path: path(evenodd, "M0 0H${PAGE.w}V${PAGE.h}H0Z ${next.map(roundedPath).join(" ")}"); }`;
+}
+/** A rounded rectangle as an SVG path, one pixel inside the glass so that the edge of the glass covers the cut. */
+function roundedPath(h: Rect & { r?: number }): string {
+  const x = h.x + 1, y = h.y + 1, w = h.w - 2, hh = h.h - 2, r = Math.max(0, Math.min((h.r ?? 0) - 1, w / 2, hh / 2));
+  return `M${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + hh - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + hh}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + hh - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`;
+}
+
+/** Whether a dialog may be shown now. Without the shell's glass it always may. With it, a dialog that opens over a screen waits for
+ * the snapshot of the screen (about two frames; the first request after a start also sets the glass pass up, which takes about half
+ * a second, so the wait ends after 600 ms with the artwork glass instead). */
+export function useSnapshotGate(open: boolean): boolean {
+  const usable = Boolean(nativeHandler()) && glassSupported();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const handler = nativeHandler();
+    if (!usable || !handler) return;
+    if (!open) {
+      if (snapshot.requested) send(handler, JSON.stringify({ v: 1, op: "snapshot", id: 0 }));
+      snapshot.requested = false;
+      snapshot.mode = "off";
+      setHoles([]);
+      setReady(false);
+      return;
+    }
+    let cancelled = false;
+    setReady(false);
+    const id = ++snapshot.counter;
+    void (async () => {
+      await nextFrames(2);
+      if (cancelled) return;
+      snapshot.requested = true;
+      send(handler, JSON.stringify({ v: 1, op: "snapshot", id }));
+      const ok = await waitForSnapshot(id, SNAPSHOT_WAIT_MS);
+      if (cancelled) return;
+      snapshot.mode = ok ? "page" : "art";
+      setReady(true);
+    })();
+    return () => { cancelled = true; };
+  }, [open, usable]);
+  return usable ? open && ready : open;
+}
+
+if (typeof window !== "undefined" && new URLSearchParams(location.search).get("mockshell")) {
+  // development: `?mockshell=1` stands in for the shell, which answers the messages the way it does on the box (without drawing
+  // anything), so that the hole in the page and the posted panels can be looked at on a desktop
+  type Mock = { active: boolean; snapshot: number; reason: string | null };
+  const w = window as unknown as { webkit?: unknown; lumonGlass?: Mock; mockPosts?: string[] };
+  w.mockPosts = [];
+  w.lumonGlass = { active: true, snapshot: 0, reason: null };
+  w.webkit = { messageHandlers: { glass: { postMessage: (text: string) => {
+    w.mockPosts!.push(text);
+    const m = JSON.parse(text) as { op?: string; id?: number; source?: string };
+    setTimeout(() => {
+      if (m.op === "snapshot") w.lumonGlass = { ...w.lumonGlass!, snapshot: m.id ?? 0 };
+      else if (m.source !== "page") w.lumonGlass = { ...w.lumonGlass!, snapshot: 0 };
+      window.dispatchEvent(new CustomEvent("lumonglass", { detail: w.lumonGlass }));
+    }, 20);
+  } } } };
 }
 if (typeof window !== "undefined") {
   // the shell answers every message and every change of its state with this event: the layers draw again (or stop drawing the
@@ -390,6 +495,14 @@ if (typeof window !== "undefined") {
   window.addEventListener("lumonglass", () => { for (const l of Object.values(layers)) l.redraw(); });
   // the first message asks for the current state
   setTimeout(postNative, 0);
+}
+
+/** The screen beneath a dialog is cut out of the page where the shell draws the dialog's glass from its snapshot. */
+function updateHoles(): void {
+  if (snapshot.mode !== "page" || !nativeActive()) return setHoles([]);
+  const out: (Rect & { r?: number })[] = [];
+  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(true) ?? []) out.push({ x: r.x, y: r.y, w: r.w, h: r.h, r: r.r });
+  setHoles(out);
 }
 
 const layers: Record<string, Layer> = {};
@@ -418,7 +531,8 @@ export function LiquidGlass({ src, video = false, radius = 48, layer = "base" }:
     const el = anchor.current?.parentElement;
     if (!el) return;
     const l = layerOf(layer);
-    const panel: Panel = { el, radius, src, video };
+    // a dialog over a screen is drawn by the shell over a snapshot when the shell answered the request for one
+    const panel: Panel = { el, radius, src, video, page: !video && snapshot.mode === "page" && layer === "top" };
     l.add(panel);
     return () => l.remove(panel);
   }, [src, video, radius, layer]);
