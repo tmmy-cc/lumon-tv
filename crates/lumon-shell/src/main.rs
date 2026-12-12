@@ -28,6 +28,9 @@ static API: OnceLock<Api> = OnceLock::new();
 static REFUSALS: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 static REMAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static FLIPS: Mutex<Option<flips::FlipLog>> = Mutex::new(None);
+/// When the shell started, for the time to its first frame.
+static STARTED: OnceLock<Instant> = OnceLock::new();
+static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The display, the view and the page, used by the callbacks of the main loop on the main thread.
@@ -92,12 +95,17 @@ unsafe fn make_view() {
 
 /// `WPEView::buffer-rendered`: the display shows a new frame.
 unsafe extern "C" fn buffer_rendered(_view: *mut c_void, _buffer: *mut c_void, _data: *mut c_void) {
+    if !FIRST_FRAME.swap(true, Ordering::SeqCst) {
+        let since = STARTED.get().map_or(Duration::ZERO, |t| t.elapsed());
+        eprintln!("lumon-shell: first frame on the display {} ms after the start", since.as_millis());
+    }
     if let Some(line) = FLIPS.lock().unwrap().as_mut().and_then(|log| log.flip(Instant::now())) {
         eprintln!("{line}");
     }
 }
 
 unsafe extern "C" fn quit(_data: *mut c_void) -> Gboolean {
+    eprintln!("lumon-shell: stopping");
     (api().g_main_loop_quit)(MAIN_LOOP.get());
     G_SOURCE_REMOVE
 }
@@ -148,6 +156,7 @@ unsafe extern "C" fn log_writer(level: c_uint, fields: *const GLogField, n_field
 }
 
 fn main() {
+    let _ = STARTED.set(Instant::now());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match options::parse(&args) {
         Ok(options) => options,
@@ -198,13 +207,14 @@ fn main() {
         (api.g_unix_signal_add)(libc::SIGINT, quit, null_mut());
         make_view();
         (api.g_main_loop_run)(main_loop);
-        // the view ends its web process; the display gives the screen back
+        // the view ends its web process. The display is left to the end of the process, which gives the screen back: its
+        // teardown calls eglReleaseThread through libepoxy, which aborts with the Mali library (an EGL older than 1.2 to it)
         let view = VIEW.replace(null_mut());
         if !view.is_null() {
             (api.g_object_unref)(view);
         }
-        (api.g_object_unref)(display);
     }
+    eprintln!("lumon-shell: ended");
 }
 
 #[cfg(test)]
