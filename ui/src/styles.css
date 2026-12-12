@@ -366,3 +366,6 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* the screen under the dialogs: one box, so that a hole can be cut out of all of it (the glass of a dialog drawn by the shell) */
 .scene { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
 #stage.holed { background: transparent; }
+
+/* the official icons of Rotten Tomatoes (public/logos/rt-fresh.svg, rt-rotten.svg) */
+.chip.rt .rt-icon { height: 32px; width: auto; display: block; }

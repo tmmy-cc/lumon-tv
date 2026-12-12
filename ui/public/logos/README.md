@@ -23,3 +23,9 @@ Dolby Digital Plus and Dolby TrueHD.
 (<https://commons.wikimedia.org/wiki/File:HDR10%2B_Logo.svg>), licensed CC BY-SA 4.0
 (<https://creativecommons.org/licenses/by-sa/4.0/>). The file is unchanged; the licence applies to this file only,
 not to the program.
+
+`rt-fresh.svg` and `rt-rotten.svg`: the Rotten Tomatoes icons for a fresh and a rotten Tomatometer score, from Wikimedia Commons
+(<https://commons.wikimedia.org/wiki/File:Rotten_Tomatoes.svg> and
+<https://commons.wikimedia.org/wiki/File:Rotten_Tomatoes_rotten.svg>), marked public domain there (simple shapes). Rotten Tomatoes
+and the icons are trademarks of Fandango Media; the files are unchanged. The UI draws a simple tomato and splat when a file is
+missing.

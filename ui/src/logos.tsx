@@ -87,21 +87,27 @@ export function ImdbMark({ score }: { score: number }) {
   );
 }
 
-/** A fresh (red) or rotten (green) tomato for a Tomatometer score. */
+/** A fresh (red tomato) or rotten (green splat) icon for a Tomatometer score: the official icons of Rotten Tomatoes from
+ * `public/logos` (`rt-fresh.svg`, `rt-rotten.svg`), the drawn marks when a file is missing. */
 export function TomatoMark({ score }: { score: number }) {
   const fresh = score >= 60;
+  const [missing, setMissing] = useState(false);
   return (
     <span className="chip rt" title="Rotten Tomatoes">
-      <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden>
-        {fresh ? (
-          <>
-            <circle cx="12" cy="14" r="9" fill="#fa320a" />
-            <path d="M12 6c-1-3-4-3-5-2 2 0 3 1 3 2-2-1-4 0-5 1 3 0 5 0 7 1 2-1 4-1 7-1-1-1-3-2-5-1 0-1 1-2 3-2-1-1-4-1-5 2z" fill="#3cb043" />
-          </>
-        ) : (
-          <path d="M12 3c2 3 4 3 7 4-1 3 1 4 2 6-3 1-3 3-3 6-3-1-5 1-6 3-1-2-3-4-6-3 0-3 0-5-3-6 1-2 3-3 2-6 3-1 5-1 7-4z" fill="#6ab43e" />
-        )}
-      </svg>
+      {missing ? (
+        <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden>
+          {fresh ? (
+            <>
+              <circle cx="12" cy="14" r="9" fill="#fa320a" />
+              <path d="M12 6c-1-3-4-3-5-2 2 0 3 1 3 2-2-1-4 0-5 1 3 0 5 0 7 1 2-1 4-1 7-1-1-1-3-2-5-1 0-1 1-2 3-2-1-1-4-1-5 2z" fill="#3cb043" />
+            </>
+          ) : (
+            <path d="M12 3c2 3 4 3 7 4-1 3 1 4 2 6-3 1-3 3-3 6-3-1-5 1-6 3-1-2-3-4-6-3 0-3 0-5-3-6 1-2 3-3 2-6 3-1 5-1 7-4z" fill="#6ab43e" />
+          )}
+        </svg>
+      ) : (
+        <img className="rt-icon" src={`${import.meta.env.BASE_URL}logos/${fresh ? "rt-fresh" : "rt-rotten"}.svg`} alt={fresh ? "Fresh" : "Rotten"} onError={() => setMissing(true)} />
+      )}
       <b>{score}%</b>
     </span>
   );
