@@ -26,3 +26,10 @@ On the CoreELEC box Lumon TV is the player that starts at boot, and Kodi does no
   running ones cannot be overwritten.
 
 Verified on the box: a reboot comes up in Lumon TV with Kodi inactive, `systemctl start kodi` is refused, Exit to Kodi starts Kodi.
+
+## Glass over the video: kernel side
+
+`lumen.service` loads `vframe_dmabuf.ko` when it starts and sets `double_write_mode` 3 on `amvdec_h265` and `amvdec_h265_fb`
+(`tools/box/video-glass.sh`, drop-in `video-glass.conf`); stopping the service sets it back to 0 and unloads the module.
+`install.sh` copies `build/vframe_dmabuf.ko` (built by `tools/kernel/build.sh`) and the drop-in; without the module file the
+glass over the video stays translucent. Check with `grep vframe /proc/modules` and `ls -l /dev/vframe_dmabuf`.
