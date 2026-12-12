@@ -82,7 +82,9 @@ compositor only; the TextureMapper path ignores it.
 
 `ui/src/shaders/glass.sksl` is `glass.frag` for Skia: the picture is the child shader `backdrop` (`eval` at the pixel coordinates of the
 filter's local space, which the patch sets up as layer pixels through `makeWithLocalMatrix`), there are no video, PQ or page-scrim
-branches, and the output has no alpha of its own at the rim because the anti-aliased clip cuts the rounded rectangle. The flat top takes
+branches, and the output has no alpha of its own at the rim because the anti-aliased clip cuts the rounded rectangle. Where the backdrop
+is transparent (a transparent page over the video layer) the glass is the translucent dark panel with the same rim and glow that
+`glass.frag` draws for the source "none"; the alpha of the backdrop at the pixel mixes the two. The flat top takes
 one tap, the start of the bevel one tap per channel, the edge four, seven and four taps.
 
 `tools/webkit/glass-harness` (Rust, `skia-safe` 0.158, Skia m158; the WebKit bundles Skia m154) compiles the SkSL, runs it on the
