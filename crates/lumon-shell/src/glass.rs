@@ -22,7 +22,7 @@
 use serde_json::Value;
 
 /// The most panels one message may carry.
-pub const MAX_PANELS: usize = 8;
+pub const MAX_PANELS: usize = 16;
 /// The longest message the shell reads.
 pub const MAX_BYTES: usize = 16 * 1024;
 
@@ -298,7 +298,7 @@ mod tests {
         }
         assert!(parse(&" ".repeat(MAX_BYTES + 1)).unwrap_err().contains("bytes"));
         let many = format!(r#"{{"v":1,"page":{{"w":1920,"h":1080}},"panels":[{}]}}"#, vec![r#"{"x":0,"y":0,"w":5,"h":5}"#; MAX_PANELS + 1].join(","));
-        assert!(parse(&many).unwrap_err().contains("more than 8"));
+        assert!(parse(&many).unwrap_err().contains("more than 16"));
     }
 
     #[test]
