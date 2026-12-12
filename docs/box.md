@@ -33,3 +33,10 @@ Verified on the box: a reboot comes up in Lumon TV with Kodi inactive, `systemct
 (`tools/box/video-glass.sh`, drop-in `video-glass.conf`); stopping the service sets it back to 0 and unloads the module.
 `install.sh` copies `build/vframe_dmabuf.ko` (built by `tools/kernel/build.sh`) and the drop-in; without the module file the
 glass over the video stays translucent. Check with `grep vframe /proc/modules` and `ls -l /dev/vframe_dmabuf`.
+
+## Which UI build goes to the box
+
+`tools/box/install.sh` copies `ui/dist` (`npm run build` in `ui/`). `nix build .#ui` builds the same JavaScript (the bundles are
+byte-identical) but only from files that git tracks: it has neither the official format logos (`ui/public/logos/dolby-vision.svg`,
+`dolby-atmos.svg`, `auro-3d.svg`, which are not in git) nor the artwork of `tools/fetch-artwork.sh`, so a box that runs it shows
+the drawn marks and empty pictures. Deploy from a tree that has those files.
