@@ -1,0 +1,9 @@
+[package]
+name = "vframe-cap"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Reads the frame on the Amlogic video layer through /proc/kcore and /dev/mem and converts it to a small picture"
+
+[dependencies]
+libc = "0.2"
