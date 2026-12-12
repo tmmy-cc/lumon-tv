@@ -54,6 +54,19 @@ struct vfd_get_frame {
 	__u32 uv_offset;
 	__u32 uv_pitch;
 	__u32 uv_size;
+	/*
+	 * How the decoder wrote each plane, from canvas0_config. endian is the canvas endian mask: bit 0 swaps the bytes of
+	 * every 16 bits, bit 1 the 16-bit halves of every 32 bits, bit 2 the 32-bit halves of every 64 bits (7 reverses the
+	 * 8 bytes of every group); the display un-swaps on read, a consumer of the dma-buf has to do the same: byte p of a
+	 * line is at p ^ (endian & 7) within its group of 8. block_mode and bit_depth are 0 for every plane that is
+	 * exported (blocked and 10-bit planes are refused); they are reported for completeness.
+	 */
+	__u32 y_endian;
+	__u32 y_block_mode;
+	__u32 y_bit_depth;
+	__u32 uv_endian;
+	__u32 uv_block_mode;
+	__u32 uv_bit_depth;
 };
 
 #define VFD_IOC_MAGIC 'F'

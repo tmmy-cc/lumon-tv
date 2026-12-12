@@ -339,6 +339,12 @@ static int get_frame(struct vfd_get_frame *a, struct pending *p)
 	a->signal = signal_of(s.signal_type);
 	a->y_fd = p->y_fd;
 	a->uv_fd = p->uv_fd;
+	a->y_endian = s.cfg[0].endian;
+	a->y_block_mode = s.cfg[0].block_mode;
+	a->y_bit_depth = s.cfg[0].bit_depth;
+	a->uv_endian = s.cfg[1].endian;
+	a->uv_block_mode = s.cfg[1].block_mode;
+	a->uv_bit_depth = s.cfg[1].bit_depth;
 	return 0;
 
 drop_uv:
@@ -408,7 +414,7 @@ static cur_frame_fn find_cur_frame(void)
 
 static int __init vfd_init(void)
 {
-	BUILD_BUG_ON(sizeof(struct vfd_get_frame) != 88);
+	BUILD_BUG_ON(sizeof(struct vfd_get_frame) != 112);
 	get_cur_frame = find_cur_frame();
 	if (!get_cur_frame) {
 		pr_err("vframe_dmabuf: ext_get_cur_video_frame not found\n");
