@@ -1,6 +1,6 @@
 # Lumon TV
 
-The repository, the crates (`lumen-server`, `lumon-shell-ultralight`) and the service (`lumen.service`) keep the name lumen-player.
+The repository, the crates (`lumen-server`, `lumon-shell`, `lumon-shell-ultralight`) and the service (`lumen.service`) keep the name lumen-player.
 
 A Rust server and a React UI that replace Kodi's interface on the CoreELEC box
 (`coreelec.local`, Amlogic S905-class SoC with a Mali-G310 GPU). The UI
@@ -16,7 +16,8 @@ in sync and serves the UI and its data. Roadmap and open work: [PLAN.md](PLAN.md
 | `crates/server` | `lumen-server` (axum): serves the built UI, `/api/rows`, `/api/item/:id`, `/art/:id/:file` (artwork fetched from Jellyfin and cached), `/api/ratings`, `/api/power`, `/api/settings`, `/api/jellyfin`, `/api/player`; see [docs/library.md](docs/library.md) |
 | `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, Matroska demuxing, display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
 | `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; settings and power dialogs; Apple TV style text entry; keyboard and controller navigation; glass controls, audio and subtitle menus, a glass progress bar; scores and Dolby Vision and Atmos marks on the details page |
-| `tools/wpe/` | Runs the WPE WebKit browser on the box's display and reports frame rate, memory and CPU; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
+| `crates/lumon-shell` | `lumon-shell`, the browser that shows the UI on the box: WPE WebKit's WPE Platform API, the page buffers on the display plane without a copy; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md). The Ultralight program is `lumon-shell-ultralight` (`crates/shell`) |
+| `tools/wpe/` | Root filesystems with WPE WebKit for the box, test sessions, frame-rate reports and the rendering checks (`check-render.sh`); see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/fetch-artwork.sh` | Downloads posters, cards, backdrops and logos of the fixture items from Jellyfin (they are not in git) |
 | `tools/aml-play-on-box.sh`, `tools/gen-aml-bindings.sh` | play a clip on the box; regenerate the libamcodec bindings |
 | `tools/mock-services.py` | A mock Jellyfin and OMDb for trying the server and the UI on a development machine |
@@ -58,43 +59,37 @@ docker run --rm -v "$PWD":/work -v lumen-cargo:/usr/local/cargo/registry -v lume
 ## Run on the box
 
 ```sh
-tools/wpe/build-rootfs.sh                # once: Debian rootfs with WPE WebKit in /storage/wpe
-tools/wpe/build-cog-alpha.sh             # once: cog's DRM module with an alpha-capable output
-LUMEN_SERVER=build/lumen-server COG_ARGS="--platform=drm --platform-params=renderer=gles" \
-    tools/wpe/run-on-box.sh ui/dist "index.html?demo=1&telemetry=1" 45 | tools/wpe/summarize.py
+tools/wpe/build-rootfs.sh                # once: Debian trixie rootfs in /storage/wpe (cog, the tools)
+tools/wpe/build-rootfs-next.sh           # once: Debian testing rootfs with WPE WebKit 2.54 in /storage/wpe-next
+LUMEN_PLAY_FILE=/storage/videos/sync90.mkv LUMEN_PLAY_FILE_FORCE=1 \
+    tools/wpe/session.sh ui/dist "index.html?demo=1&telemetry=1&video=1" 75 | tools/wpe/summarize.py
+tools/wpe/check-render.sh --parts tour,tiles,anim,overlay,inject,soak --runs 2   # rendering checks, report in tools/wpe/results
 ```
 
-With the patched module (`tools/wpe/cog-drm-alpha.patch`) the output plane carries an alpha
-channel, and `?video=1` makes the player page transparent so that a video layer shows
-through it.
-
-The runner stops Kodi, shows the UI on the TV, prints the page's frame-rate reports,
-and starts Kodi again (also on failure). It refuses to run while a video is playing.
-`?demo=1` drives the UI through Home, Detail and Player with a key press every
-650 ms; `?telemetry=1` reports the frame rate to the server.
+A session stops the player of the box, shows the page with `lumon-shell` (`UI_ENGINE=cog` for the WPE browser), and starts the
+player again. `?video=1` makes the player page transparent so that the video layer shows through it, `?demo=1` drives the UI with
+a key press every 650 ms, and `?telemetry=1` reports the frame rate to the server.
 
 ## Lumon TV as the box's player
 
 See [docs/box.md](docs/box.md): `tools/box/install.sh` makes Lumon TV start at boot instead of Kodi, `tools/box/uninstall.sh` undoes it.
 
-## Measured on the box (9 December 2026)
+## Measured on the box (12 December 2026)
 
-WPE WebKit 2.48.3 (`cog` 0.18.4) in a Debian trixie chroot on CoreELEC 22, Mali-G310,
-1920x1080 over DRM/KMS, GPU rasterisation.
+`lumon-shell` on WPE WebKit 2.54 (Debian testing chroot) on CoreELEC 22, Mali-G310, a monitor at 1080p60, GPU rasterisation;
+the rendering checks and the comparison with cog are in [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md).
 
 | Workload | Result |
 |----------|--------|
-| 12 landscape cards sliding across the screen, backdrop crossfade, 8 pulsing glass buttons | 60 fps, p50 and p95 frame time 17 ms |
-| The UI under the scripted demo (a key press every 650 ms, transitions overlapping) | mean 54 to 55 fps over 22 to 25 windows of 2 s, median 55 to 58, minimum 40 to 42, 50 to 64 % of the windows at 55 fps or more, p95 frame time 24 to 32 ms |
-| Same, CPU rasterisation | mean 47.5 fps; GPU rasterisation is the default |
-| Memory (PSS) | web process 237 to 313 MB, cog 44 to 52 MB, network process 31 to 35 MB, `lumen-server` 3 MB |
-| CPU | 70 to 90 % idle |
-| Player page in video mode (transparent), patched cog | 62 fps in every window, plane `osd0` in format `AB24` with "pixel blend mode" Pre-multiplied |
-
+| The UI under the scripted demo (a key press every 650 ms, transitions overlapping) | 57.8 fps on the display while the picture moves (97 of 2650 refreshes missed), home transitions 53 fps |
+| Damaged tiles, alpha holes | none in 282 resting pictures and three tours of every screen |
+| Start | first frame 550 to 620 ms after the start of `lumon-shell` |
+| Memory (PSS) | `lumon-shell` 30 MB, web process 240 to 380 MB, network process 38 MB, `lumen-server` 3 MB; no rising trend over 30 minutes |
+| Faults | a killed web process or a change of the display mode: the picture moves again after 0.6 to 5.3 s |
 | Hardware video: 3840x2160 HDR10 HEVC through `libamcodec`, UI on the plane at the same time | 385 frames in 16.0 s (24.02 fps), frames released 0.1 ms late at the median and 0.2 ms at worst, video layer 23 in, 23 out, 0 dropped per second |
 
 Sizes: `lumen-server` 2.3 MB (stripped aarch64), UI JavaScript 241 KB (77 KB gzip),
-CSS 10 KB, WPE root filesystem 465 MB on disk.
+CSS 10 KB, `lumon-shell` 0.5 MB, root filesystems 465 MB (`/storage/wpe`) and 490 MB (`/storage/wpe-next`) on disk.
 
 ## Tests
 
