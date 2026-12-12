@@ -41,6 +41,11 @@ thread_local! {
     static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
+fn debug() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LUMEN_GLASS_DEBUG").is_some())
+}
+
 unsafe fn original() -> RenderBuffer {
     std::mem::transmute::<usize, RenderBuffer>(ORIGINAL.load(Ordering::SeqCst))
 }
@@ -68,6 +73,7 @@ pub unsafe fn start() -> Result<(), String> {
         *slot = hook;
     }
     GATE.with(|g| g.borrow_mut().reset());
+    EXTRA_SINCE.set(None);
     COMPOSER.with(|c| *c.borrow_mut() = Some(compositor));
     if !TICKING.replace(true) {
         (api.g_timeout_add)(2000, log_stats, null_mut());
@@ -102,8 +108,26 @@ unsafe fn render_buffer_slot(wpe_view: *mut c_void) -> Result<*mut usize, String
 /// Takes the pass down: the held page buffer goes back to the web process and frames reach the display as they come.
 pub unsafe fn stop() {
     unblock();
+    EXTRA_SINCE.set(None);
     GATE.with(|g| g.borrow_mut().reset());
-    release_held();
+    // the display shows the last composed frame, glass included, and a still page sends no frame to replace it: the held page
+    // buffer goes to the display as it is. WPE then owns that buffer again and releases it when the next frame replaces it.
+    let (view, held) = HELD.get();
+    if held != 0 && view != 0 {
+        block(view as *mut c_void);
+        GATE.with(|g| g.borrow_mut().begin_extra());
+        EXTRA_SINCE.set(Some(Instant::now()));
+        if original()(view as *mut c_void, held as *mut c_void, std::ptr::null(), 0, null_mut()) != 0 {
+            HELD.set((0, 0));
+        } else {
+            unblock();
+            GATE.with(|g| g.borrow_mut().reset());
+            EXTRA_SINCE.set(None);
+            release_held();
+        }
+    } else {
+        release_held();
+    }
     COMPOSER.with(|c| *c.borrow_mut() = None);
 }
 
@@ -138,12 +162,18 @@ fn commit_made() {
 
 /// `WPEView::buffer-rendered` (not blocked): the display flipped to the commit of the page.
 pub unsafe fn flipped() {
+    if debug() {
+        eprintln!("lumon-shell: debug: rendered (unblocked)");
+    }
     GATE.with(|g| g.borrow_mut().flipped());
 }
 
 /// `WPEView::buffer-released`: the display lets go of a buffer. An output buffer of the pass is free again, and while an extra
 /// commit runs this is its flip (WPE emits the release before the rendered signal), which ends in an idle call.
 pub unsafe extern "C" fn released(_view: *mut c_void, buffer: *mut c_void, _data: *mut c_void) {
+    if debug() {
+        eprintln!("lumon-shell: debug: released {:p} extra_running={}", buffer, GATE.with(|g| g.borrow().extra_running()));
+    }
     compose::buffer_released(buffer as usize);
     if GATE.with(|g| g.borrow().extra_running()) {
         if let Some(fns) = api().compose.as_ref() {
@@ -181,6 +211,7 @@ unsafe fn unblock() {
 /// that arrived meanwhile is presented.
 unsafe extern "C" fn finish_extra(_data: *mut c_void) -> Gboolean {
     if !GATE.with(|g| g.borrow().extra_running()) {
+        EXTRA_SINCE.set(None);
         return G_SOURCE_REMOVE;
     }
     unblock();
@@ -205,11 +236,28 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
         let panels = glass::to_display(&message, compositor.size());
-        let frame = compositor.frame(buffer, &panels, message.source == glass::Source::Video);
+        if debug() {
+            thread_local!(static LAST: Cell<usize> = const { Cell::new(usize::MAX) });
+            if LAST.replace(panels.len()) != panels.len() {
+                let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                eprintln!("lumon-shell: debug: composing a page frame with {} panels (backdrop {:?}) at {t:.3}", panels.len(), backdrop_of(&message));
+            }
+        }
+        let frame = compositor.frame(buffer, &panels, backdrop_of(&message));
         let parts = compositor.parts;
         STATS.with(|s| s.borrow_mut().parts(None, parts.layer, Some(parts.blit)));
         Some(frame)
     })
+}
+
+/// What the glass of a message shows: the snapshot of the page only once the page was told that the shell holds it.
+fn backdrop_of(message: &glass::Message) -> compose::Backdrop {
+    match message.source {
+        glass::Source::None => compose::Backdrop::None,
+        glass::Source::Video => compose::Backdrop::Video,
+        glass::Source::Page if CONTROL.with(|c| c.borrow().snapshot_ready()) => compose::Backdrop::Page(message.scrim),
+        glass::Source::Page => compose::Backdrop::None,
+    }
 }
 
 /// Presents one page buffer: composed when the pass runs, as it is otherwise or when the pass fails.
@@ -280,7 +328,7 @@ unsafe fn refresh_layer() -> Option<Result<bool, String>> {
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
         let panels = glass::to_display(&message, compositor.size());
-        let result = compositor.refresh(&panels, message.source == glass::Source::Video);
+        let result = compositor.refresh(&panels, backdrop_of(&message));
         let parts = compositor.refresh_parts;
         STATS.with(|s| s.borrow_mut().parts(parts.video, parts.layer, None));
         Some(result)
@@ -337,6 +385,9 @@ unsafe extern "C" fn video_tick(_data: *mut c_void) -> Gboolean {
             LAST_COMMIT.set(Some(Instant::now()));
             EXTRA_SINCE.set(Some(Instant::now()));
             let shown = original()(view as *mut c_void, out, std::ptr::null(), 0, null_mut());
+            if debug() {
+                eprintln!("lumon-shell: debug: extra commit {:p} -> {shown}", out);
+            }
             if shown != 0 {
                 STATS.with(|s| s.borrow_mut().video(began.elapsed()));
             }

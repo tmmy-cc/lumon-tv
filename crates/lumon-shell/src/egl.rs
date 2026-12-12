@@ -134,6 +134,7 @@ table!(GlFns {
     use_program = "glUseProgram"(GLuint);
     get_uniform_location = "glGetUniformLocation"(GLuint, *const c_char) -> GLint;
     uniform1i = "glUniform1i"(GLint, GLint);
+    uniform1f = "glUniform1f"(GLint, f32);
     uniform2f = "glUniform2f"(GLint, f32, f32);
     uniform3f = "glUniform3f"(GLint, f32, f32, f32);
     uniform4f = "glUniform4f"(GLint, f32, f32, f32, f32);

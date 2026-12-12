@@ -12,7 +12,8 @@ uniform vec2 u_image;     // picture size, px (the size the fit was computed for
 uniform vec4 u_look;      // radius, bezel, strength, dispersion
 uniform vec4 u_look2;     // frost at the inner border, frost at the outer border, darken, lift
 uniform float u_hide;     // 0 draws the glass as it is, 1 not at all (the fade of its element); an unset uniform is 0
-uniform vec2 u_mode;      // source: 0 none, 1 artwork, 2 video; 1 when the video plane is PQ coded
+uniform vec2 u_mode;      // source: 0 none, 1 artwork, 2 video, 3 the page as rendered before a dialog opened; 1 when the video plane is PQ coded
+uniform vec4 u_scrim;     // source 3: the colour and the opacity of the scrim that the dialog puts over the page (the picture was taken before it)
 uniform vec3 u_yuv;       // video plane: 1 when the chroma is V first (NV21), 1 for full range, matrix 0 BT.601, 1 BT.709, 2 BT.2020
 vec3 scrimmed(vec3 c, vec2 q) {
   vec3 ink = vec3(6.0, 7.0, 10.0) / 255.0;
@@ -67,6 +68,7 @@ vec3 background(vec2 page) {
     return u_mode.y > 0.5 ? pq_to_sdr(c) : c;
   }
   vec3 c = texture2D(u_tex, clamp(uv, 0.001, 0.999)).rgb;
+  if (u_mode.x > 2.5) return mix(c, u_scrim.rgb, u_scrim.a);
   return scrimmed(c, page);
 }
 // a ring of taps around the position: the frost
