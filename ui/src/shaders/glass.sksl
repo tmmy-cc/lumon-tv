@@ -1,7 +1,7 @@
 // Liquid glass as a Skia runtime effect (SkSL), the port of glass.frag for the backdrop filter of WebKit: a drop of glass with a
 // flat top. The picture behind it (the backdrop of the element, as WebKit paints it below the layer) is not disturbed inside the
 // inner border and is bent, split and frosted more and more from the inner border to the outer one (the edge).
-// profile() has the same formula as edgeProfile() in liquid-glass.ts and as profile() in glass.frag.
+// profile() and LENS have the same values as edgeProfile() in liquid-glass.ts and as profile() and LENS in glass.frag.
 //
 // What differs from the GLSL:
 //  - the picture is the child shader `backdrop` (the image filter input), sampled with eval() at coordinates in the pixels of the
@@ -22,9 +22,11 @@ float sdRound(float2 p, float2 half_size, float r) {
   return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
 
-// the disturbance: 0 at the inner border s = 0 with zero slope, 1 at the outer border s = 1
+// the disturbance: 0 at the inner border s = 0 with zero slope and zero curvature (no crease where the flat top meets the bevel), 1 at the outer
+// border s = 1
+const float LENS = 0.03;
 float profile(float s) {
-  return 0.5 * s * s + 0.5 * pow(s, 8.0);
+  return 0.4 * s * s * s + 0.6 * pow(s, 8.0);
 }
 
 float3 bg(float2 at) {
@@ -81,7 +83,8 @@ half4 main(float2 coord) {
   // the picture is seen from beyond the edge: at the rim it is pulled in from outside, the more the nearer the edge
   float2 shift = n * bend * strength;
   float frost = mix(look2.x, look2.y, bend);
-  float2 at = coord;
+  // a gentle lens over the whole panel (the picture is a little larger inside it), as in glass.frag
+  float2 at = coord - c * LENS;
   float3 col;
   if (bend < 0.004) {
     // the flat top: the picture is not disturbed and the frost is a pixel or two, which one tap gives
