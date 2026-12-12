@@ -25,6 +25,7 @@ mod options;
 mod pass;
 mod ring;
 mod source;
+mod stats;
 mod wpe;
 
 use std::cell::{Cell, RefCell};

@@ -14,6 +14,17 @@ use crate::source::{KernelSource, TestSource, VideoFrame, VideoSource};
 use std::cell::RefCell;
 use std::ffi::{c_int, c_void, CString};
 
+/// Where the time of the last frame went, in the order of the pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Parts {
+    /// Polling and decoding the video picture, when the frame took one.
+    pub video: Option<std::time::Duration>,
+    /// Drawing the glass of all panels into the layer, when it was drawn again.
+    pub layer: Option<std::time::Duration>,
+    /// The copy of the layer, the draw of the page and the wait for the GPU.
+    pub blit: std::time::Duration,
+}
+
 /// What the glass shows behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -117,8 +128,12 @@ pub struct Compositor {
     layer: Target,
     layer_key: Option<LayerKey>,
     source: Option<Box<dyn VideoSource>>,
-    /// The id of the picture the source offered at the last poll (0: none).
-    seen_video: u64,
+    pub parts: Parts,
+    /// The time of the last `refresh`.
+    pub refresh_parts: Parts,
+    seen_draw: Option<u64>,
+    layer_gen: u64,
+    shown_gen: u64,
     slots: Vec<Slot>,
     pages: Vec<PageImage>,
     test_name: String,
@@ -162,19 +177,54 @@ impl Compositor {
         };
         let test_name = format!("{}, source: {}", egl.renderer, source.as_ref().map_or("none", |s| s.name()));
         eprintln!("lumon-shell: glass pass on {test_name}, {}x{}, {} output buffers", size.0, size.1, SLOTS);
-        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, source, seen_video: 0, slots, pages: Vec::new(), test_name })
+        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, source, parts: Parts::default(), refresh_parts: Parts::default(), seen_draw: None, layer_gen: 0, shown_gen: 0, slots, pages: Vec::new(), test_name })
     }
 
-    /// Polls the source: true when it offers another picture than at the last poll (or lost it).
-    pub fn video_changed(&mut self) -> Result<bool> {
-        let Some(source) = self.source.as_mut() else { return Ok(false) };
+    /// Polls the source and draws the glass again when the picture or the panels differ from what the layer shows. True when
+    /// the layer changed, which makes the display out of date until a frame is composed from it. This is the work that can
+    /// run while the display waits for a flip.
+    pub fn refresh(&mut self, panels: &[DrawPanel], want_video: bool) -> Result<bool> {
         let saved = self.egl.enter()?;
-        let frame = source.frame(&self.egl);
+        let result = self.refresh_in_context(panels, want_video);
         self.egl.leave(saved);
-        let id = frame?.map_or(0, |f| f.id);
-        let changed = id != self.seen_video;
-        self.seen_video = id;
+        result
+    }
+
+    fn refresh_in_context(&mut self, panels: &[DrawPanel], want_video: bool) -> Result<bool> {
+        let t0 = std::time::Instant::now();
+        let mut parts = Parts::default();
+        let video = match self.source.as_mut() {
+            Some(source) if want_video => {
+                let video = source.frame(&self.egl)?;
+                parts.video = (video.map(|v| v.id) != self.seen_draw).then(|| t0.elapsed());
+                video
+            }
+            _ => None,
+        };
+        let changed = unsafe { self.update_layer(panels, video, &mut parts)? };
+        self.refresh_parts = parts;
         Ok(changed)
+    }
+
+    /// Whether the layer has been drawn since the last composed frame.
+    pub fn layer_pending(&self) -> bool {
+        self.layer_gen != self.shown_gen
+    }
+
+    /// Draws the layer when its key differs; true when it did.
+    unsafe fn update_layer(&mut self, panels: &[DrawPanel], video: Option<VideoFrame>, parts: &mut Parts) -> Result<bool> {
+        let key = LayerKey { panels: panels.to_vec(), video: video.map(|v| (v.id, v.size, v.pq)) };
+        self.seen_draw = video.map(|v| v.id);
+        if self.layer_key.as_ref() == Some(&key) {
+            return Ok(false);
+        }
+        let t = std::time::Instant::now();
+        self.draw_layer(panels, video)?;
+        (self.egl.gl.finish)();
+        self.layer_key = Some(key);
+        self.layer_gen += 1;
+        parts.layer = Some(t.elapsed());
+        Ok(true)
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -220,17 +270,15 @@ impl Compositor {
     }
 
     unsafe fn draw(&mut self, page: *mut c_void, slot: usize, panels: &[DrawPanel], want_video: bool) -> Result<()> {
-        let video = match self.source.as_mut() {
-            Some(source) if want_video => source.frame(&self.egl)?,
-            _ => None,
-        };
+        let video = if want_video { self.source.as_ref().and_then(|s| s.current()) } else { None };
         let gl = self.egl.gl;
         let page_texture = self.page_texture(page)?;
-        let key = LayerKey { panels: panels.to_vec(), video: video.map(|v| (v.id, v.size, v.pq)) };
-        if self.layer_key.as_ref() != Some(&key) {
-            self.draw_layer(panels, video)?;
-            self.layer_key = Some(key);
-        }
+        let mut parts = Parts::default();
+        // normally the layer is up to date (`refresh`); a change of panels since then is drawn here
+        self.update_layer(panels, video, &mut parts)?;
+        self.shown_gen = self.layer_gen;
+        self.parts = parts;
+        let t2 = std::time::Instant::now();
         let (sw, sh) = self.size;
         (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.slots[slot].target.fbo);
         (gl.viewport)(0, 0, sw, sh);
@@ -259,6 +307,7 @@ impl Compositor {
         (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
         (gl.disable)(GL_SCISSOR_TEST);
         (gl.finish)();
+        self.parts.blit = t2.elapsed();
         let error = (gl.get_error)();
         if error != GL_NO_ERROR {
             return Err(format!("the glass frame left {}", self.egl.error_text()));
