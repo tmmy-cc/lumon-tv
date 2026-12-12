@@ -7,7 +7,8 @@
 //  - the picture is the child shader `backdrop` (the image filter input), sampled with eval() at coordinates in the pixels of the
 //    filter's local space; the filter is set up so that these are the layer pixels of the element, y down
 //  - there is no video, PQ or page scrim branch: the backdrop is whatever lies below the element
-//  - the output is the glass without an alpha of its own at the border: WebKit clips the result to the rounded rectangle of the
+//  - where the backdrop is transparent the glass is translucent (the "none" source of glass.frag), where it is opaque the glass is opaque
+//  - the output has no alpha of its own at the border: WebKit clips the result to the rounded rectangle of the
 //    element with an anti-aliased clip, so the outside is not drawn here
 //  - the shader draws the glass only; the opacity of the element is applied by the compositor to the whole result
 uniform shader backdrop;
@@ -98,5 +99,12 @@ half4 main(float2 coord) {
   col = mix(col, tint, look2.z);
   col += look2.w;
   col += glow;
-  return half4(half3(clamp(col, 0.0, 1.0)), 1.0);
+  // where nothing lies behind the element (a transparent page over the video layer) there is nothing to bend: a translucent dark panel with the
+  // same rim and glow, as the "none" source of glass.frag; where the backdrop is opaque this is the glass above
+  float cover = backdrop.eval(coord).a;
+  float body = 0.70 + 0.12 * s * s;
+  float alpha_t = clamp(body + glow, 0.0, 1.0);
+  float3 pre_t = min(float3(0.05) * body + float3(glow), float3(alpha_t));
+  float3 pre_g = clamp(col, 0.0, 1.0);
+  return half4(half3(mix(pre_t, pre_g, cover)), half(mix(alpha_t, 1.0, cover)));
 }
