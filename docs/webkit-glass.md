@@ -144,7 +144,7 @@ for the shell.
   (`headless-smoke.py`, ctypes) with Mesa's softpipe GL in place of the Mali library, and compares the frame with the Skia harness
   (`compare-capture.py`). The patched compositor draws the glass: the mean difference inside the panel is 0.02 of 255, the 99th percentile
   1.0, the flat top and the area outside the panel are identical; the picture is `glass-harness/reference/webkit-nix-headless.png`.
-  Mesa's llvmpipe is not usable in the container: its JIT emits SVE/SME instructions for the host CPU (Apple M4) and the process dies with
+  Mesa's llvmpipe is not usable in the container: its JIT emits SVE/SME instructions for the host CPU (an aarch64 core with SVE and SME) and the process dies with
   SIGILL; softpipe has no JIT. The closure has no `shared-mime-info`, so a `file://` page has no type; the UI is served over http by
   `lumon-server`.
 - `tools/webkit/nix-on-box-smoke.sh` runs the closure on the box in `/storage/lumon-nix-test` (bind mounts of `/dev`, `/proc`, `/sys` and
