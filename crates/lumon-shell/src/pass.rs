@@ -244,7 +244,7 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
         let mut guard = c.try_borrow_mut().ok()?;
         let compositor = guard.as_mut()?;
         let panels = glass::to_display(&message, compositor.size(), Instant::now());
-        if panels.is_empty() {
+        if panels.is_empty() && glass::osd_alpha(&message, Instant::now()) <= 0.004 {
             // the pass is up but nothing is on the glass: the page buffer goes to the display as it is
             return None;
         }
@@ -261,6 +261,7 @@ unsafe fn compose_frame(buffer: *mut c_void) -> Option<Result<(usize, *mut c_voi
                 eprintln!("lumon-shell: debug: frame t={t:.3} n={} y={} h={} a={:.2}", panels.len(), f.rect.y, f.rect.h, f.alpha);
             }
         }
+        compositor.osd = if message.source == glass::Source::Video { glass::osd_alpha(&message, Instant::now()) } else { 0.0 };
         let frame = compositor.frame(buffer, &panels, backdrop_of(&message));
         let parts = compositor.parts;
         STATS.with(|s| s.borrow_mut().parts(None, parts.layer, Some(parts.blit)));

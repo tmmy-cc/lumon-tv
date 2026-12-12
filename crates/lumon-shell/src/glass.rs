@@ -105,6 +105,16 @@ pub struct Message {
     pub scrim: Scrim,
     pub panels: Vec<Panel>,
     pub look: Look,
+    /// The player controls' two dark gradients, which the shell draws under the glass (see `osd_alpha`).
+    pub osd: Option<Osd>,
+}
+
+/// The dark gradients of the player controls over the video (the top 320 px and the bottom 440 px of the page): their opacity at the end
+/// of the message and, when the controls fade, how.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Osd {
+    pub a: f32,
+    pub anim: Option<Anim>,
 }
 
 const LIMIT: f64 = 16384.0;
@@ -226,7 +236,15 @@ pub fn parse(text: &str) -> Result<Message, String> {
         }
         Some(_) => return Err("scrim is not an object".into()),
     };
-    Ok(Message { received: Instant::now(), page, source, scrim, panels, look: look(root.get("look"))? })
+    let osd = match root.get("osd").filter(|v| !v.is_null()) {
+        None => None,
+        Some(o) if o.is_object() => Some(Osd {
+            a: optional(o, "a", 1.0, "osd.a")?.clamp(0.0, 1.0),
+            anim: o.get("anim").filter(|v| !v.is_null()).map(|v| anim(v, "osd.anim")).transpose()?,
+        }),
+        Some(_) => return Err("osd is not an object".into()),
+    };
+    Ok(Message { received: Instant::now(), page, source, scrim, panels, look: look(root.get("look"))?, osd })
 }
 
 /// What the page sent.
@@ -343,7 +361,10 @@ pub fn to_display(message: &Message, screen: (i32, i32), now: Instant) -> Vec<Dr
             if alpha <= 0.004 && !running {
                 return None;
             }
-            let osd = p.anim.filter(|a| a.alpha.is_some()).map_or(p.a, |a| p.a.max(a.a0));
+            let osd = match message.osd {
+                Some(o) => o.a.max(o.anim.map_or(0.0, |a| a.a0)),
+                None => p.anim.filter(|a| a.alpha.is_some()).map_or(p.a, |a| p.a.max(a.a0)),
+            };
             Some(DrawPanel {
                 rect: PanelPx {
                     x: (p.x * sx).round() as i32,
@@ -362,10 +383,16 @@ pub fn to_display(message: &Message, screen: (i32, i32), now: Instant) -> Vec<Dr
         .collect()
 }
 
+/// The opacity of the gradients of the controls `now`; 0 when the page sends none.
+pub fn osd_alpha(message: &Message, now: Instant) -> f32 {
+    let elapsed = now.saturating_duration_since(message.received).as_secs_f32() * 1000.0;
+    message.osd.map_or(0.0, |o| o.anim.map_or(o.a, |a| a.at(elapsed, o.a).1))
+}
+
 /// Whether a panel of the message still has an animation to run `now`.
 pub fn animating(message: &Message, now: Instant) -> bool {
     let elapsed = now.saturating_duration_since(message.received).as_secs_f32() * 1000.0;
-    message.panels.iter().any(|p| p.anim.is_some_and(|a| !a.finished(elapsed)))
+    message.panels.iter().any(|p| p.anim.is_some_and(|a| !a.finished(elapsed))) || message.osd.and_then(|o| o.anim).is_some_and(|a| !a.finished(elapsed))
 }
 
 /// Where a picture lands on the display when it is fitted inside it: scale and offset (`containFit` in `liquid-glass.ts`).
@@ -407,6 +434,19 @@ mod tests {
     }
 
     const ANIM: &str = r#"{"v":1,"page":{"w":1920,"h":1080},"source":"video","panels":[{"x":110,"y":768,"w":72,"h":72,"r":36,"a":1,"anim":{"dx":0,"dy":40,"a0":0,"pos":{"ms":380,"ease":"cubic-bezier(0.2, 0.8, 0.2, 1)","t":4},"alpha":{"ms":260,"ease":"ease"}}}]}"#;
+
+    #[test]
+    fn the_gradients_of_the_controls_fade_on_the_clock_of_the_message() {
+        let text = r#"{"v":1,"page":{"w":1920,"h":1080},"source":"video","panels":[],"osd":{"a":0,"anim":{"a0":1,"alpha":{"ms":260,"ease":"linear"}}}}"#;
+        let m = parse(text).unwrap();
+        let at = |ms: u64| osd_alpha(&m, m.received + std::time::Duration::from_millis(ms));
+        assert!((at(0) - 1.0).abs() < 1e-3 && (at(130) - 0.5).abs() < 1e-3 && at(300).abs() < 1e-3);
+        assert!(animating(&m, m.received) && !animating(&m, m.received + std::time::Duration::from_millis(300)));
+        assert_eq!(osd_alpha(&parse(GOOD).unwrap(), Instant::now()), 0.0);
+        assert!(parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[],"osd":3}"#).is_err());
+        let still = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":50,"h":50}],"osd":{"a":0.4}}"#).unwrap();
+        assert_eq!(to_display(&still, (1920, 1080), still.received)[0].osd, 0.4);
+    }
 
     #[test]
     fn a_panel_may_describe_its_transition_once() {
