@@ -255,10 +255,10 @@ impl PanelPx {
 }
 
 /// The share of a panel's shorter side between its edge and the inner border (`BEZEL_SHARE` in `liquid-glass.ts`).
-pub const BEZEL_SHARE: f32 = 0.15;
+pub const BEZEL_SHARE: f32 = 0.25;
 
 impl Look {
-    /// The look for a panel of `w` x `h` px of the page (`lookFor` in `liquid-glass.ts`): the bevel is 15 % of the shorter side,
+    /// The look for a panel of `w` x `h` px of the page (`lookFor` in `liquid-glass.ts`): the bevel is 25 % of the shorter side,
     /// and the shift and the frost at the edge grow with it. `self` is the reference look for a bevel of `self.bezel`.
     pub fn for_panel(&self, w: f32, h: f32) -> Look {
         let bezel = BEZEL_SHARE * w.min(h);
@@ -419,20 +419,20 @@ mod tests {
         let panels = to_display(&m, (1920, 1080));
         assert_eq!(panels.len(), 1);
         assert_eq!(panels[0].rect, PanelPx { x: 150, y: 75, w: 600, h: 300, radius: 30.0 });
-        // bevel 15 % of 200 = 30 page px = 45 display px
-        assert!(near(panels[0].look.bezel, 45.0));
+        // bevel 25 % of 200 = 50 page px = 75 display px
+        assert!(near(panels[0].look.bezel, 75.0));
     }
 
     #[test]
     fn the_look_follows_the_size_of_the_panel_like_look_for_in_the_page() {
         let base = Look::default();
         let l = base.for_panel(400.0, 400.0);
-        assert!(near(l.bezel, 60.0) && near(l.strength, 85.0) && near(l.frost_edge, 6.0) && l.frost == 2.0 && l.dispersion == 0.12);
+        assert!(near(l.bezel, 100.0) && near(l.strength, 170.0 * 100.0 / 120.0) && near(l.frost_edge, 10.0) && l.frost == 2.0 && l.dispersion == 0.12);
         // a small panel: the frost at the edge never falls below the frost inside
         let small = base.for_panel(40.0, 200.0);
-        assert!(near(small.bezel, 6.0) && near(small.frost_edge, 2.0));
+        assert!(near(small.bezel, 10.0) && near(small.frost_edge, 2.0));
         let big = base.for_panel(800.0, 800.0).scaled(1.5);
-        assert!(near(big.bezel, 180.0) && near(big.strength, 255.0) && near(big.frost_edge, 18.0));
+        assert!(near(big.bezel, 300.0) && near(big.strength, 170.0 * 200.0 / 120.0 * 1.5) && near(big.frost_edge, 30.0));
     }
 
     #[test]
