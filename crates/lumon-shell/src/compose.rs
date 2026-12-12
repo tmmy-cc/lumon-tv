@@ -265,6 +265,11 @@ impl Compositor {
     }
 
     unsafe fn copy_page(&mut self, page: *mut c_void) -> Result<()> {
+        // a buffer that has just come from the web process may still be rendered by the GPU
+        let fence = (api_fns().wpe_buffer_get_rendering_fence)(page);
+        if fence >= 0 && !wait_fence(fence, 200) {
+            return Err("the page buffer was not ready within 200 ms".into());
+        }
         let texture = self.page_texture(page)?;
         let gl = self.egl.gl;
         if self.snapshot.is_none() {
