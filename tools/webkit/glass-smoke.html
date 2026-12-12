@@ -17,3 +17,32 @@
   document.getElementById("renderer").textContent = gl ? gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) : "no WebGL";
 </script>
 <div id="glass"></div>
+<div id="bar" style="position:absolute;left:0;top:30px;height:10px;width:0;background:#fff"></div>
+<script>
+  // ?anim=1: the arguments of lumon-glass() are animated with the Web Animations API. First the animation is paused and set to 16 progress
+  // values in turn (the white bar at the top is progress * 1000 + 1 px wide, so that a capture tells its progress); then a CSS transition
+  // between the two looks runs for good (a change of the filter every 2 s, transition 1.5 s).
+  if (new URLSearchParams(location.search).has("anim")) {
+    const from = "lumon-glass(0.25 1.4167 0.12 2 0.1 0.24 0.03)", to = "lumon-glass(0.25 0 0 2 0.1 0 0)";
+    const glass = document.getElementById("glass"), bar = document.getElementById("bar");
+    const animation = glass.animate([{ backdropFilter: from }, { backdropFilter: to }], { duration: 1000, fill: "both" });
+    animation.pause();
+    const steps = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 0.8, 0.6, 0.4, 0.2, 0];
+    let index = 0;
+    const tick = () => {
+      if (index < steps.length) {
+        animation.currentTime = steps[index] * 1000;
+        bar.style.width = steps[index] * 1000 + 1 + "px";
+        index++;
+        setTimeout(tick, 1200);
+        return;
+      }
+      animation.cancel();
+      bar.style.width = "0";
+      glass.style.transition = "backdrop-filter 1.5s linear";
+      let on = false;
+      setInterval(() => { on = !on; glass.style.backdropFilter = on ? to : from; }, 2000);
+    };
+    tick();
+  }
+</script>
