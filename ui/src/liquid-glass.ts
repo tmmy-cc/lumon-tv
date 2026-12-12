@@ -60,3 +60,12 @@ export function edgeProfile(s: number): number {
 export function borderPosition(distanceInside: number, bezel: number): number {
   return 1 - Math.min(Math.max(distanceInside / bezel, 0), 1);
 }
+
+/** The look for an object of the given size: the bevel is a share of the object's shorter side, so that a small object keeps a
+ * flat top (the distance between the borders never exceeds 30 % of the shorter side, and the bevel is 120 px at most, 20 px at
+ * least) and the shift at the outer border follows the bevel. */
+export function lookFor(w: number, h: number, radius: number, base: GlassLook = defaultLook): GlassLook {
+  const bezel = Math.min(Math.max(0.3 * Math.min(w, h), 20), base.bezel);
+  const ratio = bezel / base.bezel;
+  return { ...base, radius: Math.min(radius, Math.min(w, h) / 2), bezel, strength: base.strength * ratio, frostEdge: Math.max(base.frost, base.frostEdge * ratio) };
+}

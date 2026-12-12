@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { borderPosition, containFit, coverFit, edgeProfile } from "./liquid-glass.ts";
+import { borderPosition, containFit, coverFit, defaultLook, edgeProfile, lookFor } from "./liquid-glass.ts";
 
 const frag = readFileSync(new URL("./shaders/glass.frag", import.meta.url), "utf8");
 const vert = readFileSync(new URL("./shaders/glass.vert", import.meta.url), "utf8");
@@ -56,4 +56,15 @@ test("the shader files have their entry points and the uniforms the renderer set
   assert.match(vert, /void main/);
   assert.match(frag, /void main/);
   for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv"]) assert.ok(frag.includes(`uniform`) && frag.includes(name), name);
+});
+
+test("a small object keeps a flat top: the bevel is a share of its shorter side", () => {
+  const menu = lookFor(640, 230, 28);
+  assert.ok(menu.bezel <= 0.3 * 230 + 1e-9);
+  assert.ok(menu.strength < defaultLook.strength);
+  const big = lookFor(1500, 900, 48);
+  assert.equal(big.bezel, defaultLook.bezel);
+  assert.equal(big.strength, defaultLook.strength);
+  const tiny = lookFor(40, 40, 48);
+  assert.ok(tiny.radius <= 20 && tiny.bezel >= 12 - 1e-9 && tiny.bezel <= 0.3 * 40 + 8);
 });

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FRAGMENT, VERTEX } from "./glass-shaders.ts";
-import { containFit, coverFit, defaultLook, SOURCE, type GlassLook } from "./liquid-glass.ts";
+import { containFit, coverFit, lookFor, SOURCE, type GlassLook } from "./liquid-glass.ts";
 import { subscribeFrames, type VideoFrame } from "./video-frame.ts";
 
 /** Whether the page can run the shader: a WebGL context is there (the CPU renderer of the Ultralight shell has none). */
@@ -143,7 +143,7 @@ export function LiquidGlass({ src, video = false, radius = 48, tick = 0 }: { src
       console.warn(String(error));
       return;
     }
-    const look = { ...defaultLook, radius };
+    const look = lookFor(size.w, size.h, radius);
     const origin = { x: size.x, y: size.y };
     const draw = (backdrop: Backdrop) => {
       try {
