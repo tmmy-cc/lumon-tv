@@ -34,6 +34,8 @@ uniform sampler2D tuv;
 uniform vec4 geom;
 uniform vec4 flags;
 uniform float argb;
+uniform float tone;
+//PQ_TO_SDR
 float flip(float w, float mask, float bit) {
     float m = mod(floor(mask / bit), 2.0);
     float d = mod(floor(w / bit), 2.0);
@@ -71,9 +73,34 @@ void main() {
     if (flags.z < 0.5)      rgb = vec3(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb);
     else if (flags.z < 1.5) rgb = vec3(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb);
     else                    rgb = vec3(y + 1.4746 * cr, y - 0.164553 * cb - 0.571353 * cr, y + 1.8814 * cb);
-    gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), 1.0);
+    vec3 o = clamp(rgb, 0.0, 1.0);
+    // a PQ coded picture is tone mapped once here, so that the glass pass samples plain SDR R'G'B'
+    if (tone > 0.5) o = pq_to_sdr(o);
+    gl_FragColor = vec4(o, 1.0);
 }
 ";
+
+/// The decode pass with `pq_to_sdr` of the glass shader (`ui/src/shaders/glass.frag`, the one source of the tone mapping) put in.
+pub fn fragment_source() -> String {
+    FRAGMENT.replace("//PQ_TO_SDR", pq_to_sdr_function())
+}
+
+/// Whether the chroma pairs are V first after the un-swap, which is what the pass wants to know. The `format` of the module names the
+/// order of the two bytes of a pair as they lie in memory (NV21: V at the lower address). The endian mask of the plane reverses the bytes
+/// of every group, and with bit 0 set (mask 7) that reverses the two bytes of each pair too: the logical pair is then the other way round.
+/// (Measured on the box with a clip of colour bars: red, green, yellow, blue, magenta and cyan come out right with this rule, and as blue,
+/// green, cyan, red, magenta and yellow without it.)
+pub fn chroma_v_first(format: u32, endian: u32) -> bool {
+    (format == VFD_FORMAT_NV21) != (endian & 1 != 0)
+}
+
+/// The text of `pq_to_sdr` in the shader of the glass.
+pub fn pq_to_sdr_function() -> &'static str {
+    const GLASS: &str = include_str!("../../../ui/src/shaders/glass.frag");
+    let start = GLASS.find("vec3 pq_to_sdr(").expect("the glass shader has pq_to_sdr");
+    let end = start + GLASS[start..].find("\n}\n").expect("pq_to_sdr ends") + 2;
+    &GLASS[start..end]
+}
 
 /// The position in memory of byte `p` of a line for the canvas endian mask (the reference of the shader).
 pub fn source_position(p: usize, endian: u32) -> usize {
@@ -107,6 +134,8 @@ pub struct Params {
     pub matrix: u32,
     pub endian: u32,
     pub argb: bool,
+    /// The planes carry a PQ coded picture: the pass tone maps it to SDR (BT.2020 to the primaries of the display).
+    pub pq: bool,
 }
 
 pub struct Decoded {
@@ -156,7 +185,9 @@ pub struct Decoder {
     texture: u32,
     size: (u32, u32),
     variant: Option<Variant>,
-    loc: [i32; 5],
+    loc: [i32; 6],
+    /// Tone map a PQ picture in the pass (on by default); the test client turns it off to read the PQ coded R'G'B'.
+    pub tone_map: bool,
 }
 
 static QUAD: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
@@ -213,7 +244,7 @@ impl Saved {
 impl Decoder {
     /// Compiles the pass in the current context.
     pub fn new(gl: &Gl) -> Result<Decoder, String> {
-        let program = gl.program(VERTEX, FRAGMENT)?;
+        let program = gl.program(VERTEX, &fragment_source())?;
         let mut vbo = 0;
         unsafe {
             (gl.gen_buffers)(1, &mut vbo);
@@ -221,8 +252,8 @@ impl Decoder {
             (gl.buffer_data)(GL_ARRAY_BUFFER, std::mem::size_of_val(&QUAD) as isize, QUAD.as_ptr() as *const c_void, GL_STATIC_DRAW);
             (gl.bind_buffer)(GL_ARRAY_BUFFER, 0);
         }
-        let loc = ["ty", "tuv", "geom", "flags", "argb"].map(|n| gl.uniform(program, n));
-        Ok(Decoder { program, vbo, fbo: 0, texture: 0, size: (0, 0), variant: None, loc })
+        let loc = ["ty", "tuv", "geom", "flags", "argb", "tone"].map(|n| gl.uniform(program, n));
+        Ok(Decoder { program, vbo, fbo: 0, texture: 0, size: (0, 0), variant: None, loc, tone_map: true })
     }
 
     fn target(&mut self, gl: &Gl, w: u32, h: u32) -> Result<(), String> {
@@ -265,6 +296,7 @@ impl Decoder {
             (gl.uniform4f)(self.loc[2], p.width as f32, p.height as f32, texels(p.width) as f32, (p.height / 2) as f32);
             (gl.uniform4f)(self.loc[3], f32::from(u8::from(p.nv21)), f32::from(u8::from(p.full_range)), p.matrix as f32, (p.endian & 7) as f32);
             (gl.uniform1f)(self.loc[4], f32::from(u8::from(p.argb)));
+            (gl.uniform1f)(self.loc[5], f32::from(u8::from(p.pq)));
             (gl.bind_buffer)(GL_ARRAY_BUFFER, self.vbo);
             (gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, 0, 0, std::ptr::null());
             (gl.enable_vertex_attrib_array)(0);
@@ -327,11 +359,12 @@ impl Decoder {
             let params = Params {
                 width: f.width,
                 height: f.height,
-                nv21: f.format == VFD_FORMAT_NV21,
+                nv21: chroma_v_first(f.format, f.uv_endian),
                 full_range: f.range == 1,
                 matrix: f.matrix,
                 endian: f.y_endian,
                 argb: v.fourcc == DRM_FORMAT_ARGB8888,
+                pq: self.tone_map && f.signal == 1,
             };
             let mut tex = [0u32; 2];
             unsafe { (gl.gen_textures)(2, tex.as_mut_ptr()) };
@@ -414,6 +447,50 @@ pub fn set_sampling(gl: &Gl, target: u32) {
 
 #[cfg(test)]
 mod tests {
+    /// The chroma of a pixel the way the decode pass fetches it: the two logical bytes of its pair, from the memory the decoder wrote.
+    fn chroma_of_pair(memory: &[u8], pair: usize, endian: u32, format: u32) -> (u8, u8) {
+        let c0 = memory[source_position(2 * pair, endian)];
+        let c1 = memory[source_position(2 * pair + 1, endian)];
+        if chroma_v_first(format, endian) { (c1, c0) } else { (c0, c1) }
+    }
+
+    #[test]
+    fn the_chroma_order_follows_the_format_of_the_memory_and_the_endian_of_the_plane() {
+        use crate::frame::{VFD_FORMAT_NV21, VFD_FORMAT_NV12};
+        assert!(!chroma_v_first(VFD_FORMAT_NV21, 7), "NV21 in memory, mask 7: the logical pair is U first");
+        assert!(chroma_v_first(VFD_FORMAT_NV12, 7));
+        assert!(chroma_v_first(VFD_FORMAT_NV21, 0) && !chroma_v_first(VFD_FORMAT_NV12, 0));
+        assert!(chroma_v_first(VFD_FORMAT_NV21, 6), "bit 0 clear: the pair is not reversed");
+        // a plane the decoder wrote as NV21 (V at the lower address of each pair) with mask 7 and with mask 0: the pass finds (U, V)
+        for endian in [0u32, 7] {
+            let mut memory = vec![0u8; 16];
+            for pair in 0..8 {
+                let (u, v) = (10 + pair as u8, 200 + pair as u8);
+                // the pair as the decoder wrote it into the group, in memory order
+                memory[2 * pair] = v;
+                memory[2 * pair + 1] = u;
+            }
+            // the picture pairs in the order the pass fetches them: pair j of a group of four comes from the mirrored place
+            let mut found = Vec::new();
+            for pair in 0..8 {
+                found.push(chroma_of_pair(&memory, pair, endian, VFD_FORMAT_NV21));
+            }
+            for (u, v) in &found {
+                assert!((10..18).contains(u) && (200..208).contains(v), "endian {endian}: {found:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_decode_pass_has_the_tone_mapping_of_the_glass_shader() {
+        let f = super::pq_to_sdr_function();
+        assert!(f.starts_with("vec3 pq_to_sdr(vec3 c) {") && f.ends_with('}'), "{f}");
+        assert!(f.contains("bt2020_to_709") && f.contains("78.84375"));
+        let source = super::fragment_source();
+        assert!(source.contains(f) && !source.contains("//PQ_TO_SDR"));
+        assert!(source.contains("if (tone > 0.5) o = pq_to_sdr(o);"));
+    }
+
     use super::*;
 
     #[test]

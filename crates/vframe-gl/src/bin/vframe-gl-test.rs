@@ -124,18 +124,67 @@ fn fake(s: &Session, out: &str, args: &[String]) -> Result<(), String> {
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, 0x2600);
         }
     }
-    let params = Params { width: w as u32, height: h as u32, nv21, full_range: false, matrix: 1, endian, argb: false };
+    let params = Params { width: w as u32, height: h as u32, nv21, full_range: false, matrix: 1, endian, argb: false, pq: false };
     decoder.decode_textures(gl, &params, tex[0], tex[1])?;
     let rgba = decoder.read_back(gl);
     write_ppm(out, &rgba, w as u32, h as u32)?;
     check_halves("fake", &rgba, w)
 }
 
+/// A neutral grey ramp (luma ramp, chroma 128) through the pass, as PQ and as SDR: the output must have R = G = B.
+fn neutral(s: &Session, args: &[String]) -> Result<(), String> {
+    let gl = &s.gl;
+    let (w, h) = (64usize, 36usize);
+    let matrix: u32 = arg(args, "--matrix").and_then(|e| e.parse().ok()).unwrap_or(2);
+    let mut worst = 0i32;
+    for pq in [false, true] {
+        let mut y = vec![0u8; w * h];
+        for row in 0..h {
+            for col in 0..w {
+                y[row * w + col] = 16 + (row * 219 / (h - 1)) as u8;
+            }
+        }
+        let uv = vec![128u8; w * h / 2];
+        let swap = |plane: Vec<u8>| plane.chunks(w).flat_map(|line| swap_for_memory(line, 7)).collect::<Vec<u8>>();
+        let (y, uv) = (swap(y), swap(uv));
+        let mut decoder = Decoder::new(gl)?;
+        let mut tex = [0u32; 2];
+        unsafe {
+            (gl.gen_textures)(2, tex.as_mut_ptr());
+            for (unit, (t, data, rows)) in [(tex[0], &y, h), (tex[1], &uv, h / 2)].into_iter().enumerate() {
+                (gl.active_texture)(GL_TEXTURE0 + unit as u32);
+                (gl.bind_texture)(GL_TEXTURE_2D, t);
+                (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+                (gl.tex_image_2d)(GL_TEXTURE_2D, 0, GL_RGBA as i32, texels(w as u32) as i32, rows as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, data.as_ptr() as *const _);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, 0x2600);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, 0x2600);
+            }
+        }
+        let params = Params { width: w as u32, height: h as u32, nv21: false, full_range: false, matrix, endian: 7, argb: false, pq };
+        decoder.decode_textures(gl, &params, tex[0], tex[1])?;
+        let rgba = decoder.read_back(gl);
+        println!("{} grey ramp, matrix {matrix}: row R G B", if pq { "PQ" } else { "SDR" });
+        for row in (0..h).step_by(5) {
+            let i = (row * w + 10) * 4;
+            let (r, g, b) = (i32::from(rgba[i]), i32::from(rgba[i + 1]), i32::from(rgba[i + 2]));
+            println!("  {row:>2}: {r:>3} {g:>3} {b:>3}");
+        }
+        for row in 0..h {
+            let i = (row * w + 10) * 4;
+            let (r, g, b) = (i32::from(rgba[i]), i32::from(rgba[i + 1]), i32::from(rgba[i + 2]));
+            worst = worst.max((r - g).abs()).max((g - b).abs());
+        }
+    }
+    println!("largest difference between two channels of a grey: {worst}");
+    if worst <= 1 { println!("neutral: OK"); Ok(()) } else { Err("neutral: the grey ramp has a cast".into()) }
+}
+
 #[cfg(target_os = "linux")]
 fn udmabuf(s: &Session, out: &str, args: &[String]) -> Result<(), String> {
     let (w, h) = (64usize, 36usize);
     let endian: u32 = arg(args, "--endian").and_then(|e| e.parse().ok()).unwrap_or(7);
-    let (y, uv) = memory_planes(w, h, false, endian);
+    // format 1 names NV12 in memory; the mask reverses the pair, so the logical planes are V first
+    let (y, uv) = memory_planes(w, h, vframe_gl::decode::chroma_v_first(1, endian), endian);
     let (y_fd, uv_fd) = unsafe {
         let memfd = libc::memfd_create(c"vframe-gl-test".as_ptr(), libc::MFD_ALLOW_SEALING);
         if memfd < 0 || libc::ftruncate(memfd, 8192) < 0 {
@@ -254,6 +303,7 @@ fn grab(s: &Session, out: &str, args: &[String]) -> Result<(), String> {
         (external(s, &frame)?, frame.info.width, frame.info.height)
     } else {
         let mut decoder = Decoder::new(&s.gl)?;
+        decoder.tone_map = !args.iter().any(|a| a == "--raw");
         let d = decoder.decode(&s.gl, s.display, &frame)?;
         let rgba = decoder.read_back(&s.gl);
         (rgba, d.width, d.height)
@@ -331,6 +381,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "fake" => fake(&session, args.get(1).ok_or("fake OUT.ppm")?, args),
+        "neutral" => neutral(&session, args),
         "udmabuf" => udmabuf(&session, args.get(1).ok_or("udmabuf OUT.ppm")?, args),
         "grab" => grab(&session, args.get(1).ok_or("grab OUT.ppm")?, args),
         "soak" => soak(&session, args.get(1).ok_or("soak SECONDS")?.parse().map_err(|e| format!("seconds: {e}"))?, args),
