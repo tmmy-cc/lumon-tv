@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>glass test</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; font: 28px sans-serif; color: #fff; }
+  .panel { position: absolute; box-sizing: border-box; padding: 24px; text-shadow: 0 1px 4px #000; }
+  .own { background: rgba(10, 12, 20, 0.7); border-radius: 28px; }
+  #status { position: absolute; left: 24px; bottom: 24px; background: rgba(0, 0, 0, 0.6); padding: 8px 14px; }
+</style>
+<div id="a" class="panel" style="left:160px;top:120px;width:700px;height:380px">Glass panel one: text stays sharp above the glass</div>
+<div id="b" class="panel" style="left:1000px;top:600px;width:640px;height:300px">Panel two</div>
+<div id="c" class="panel" style="left:80px;top:700px;width:260px;height:260px">Small</div>
+<div id="status"></div>
+<script>
+// Posts the panels to the shell (protocol v1) and draws them itself while the shell does not draw the glass.
+// ?move=1 moves the first panel every frame; ?hide=1 sends an empty list.
+const query = new URLSearchParams(location.search);
+const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.glass;
+const panels = ["a", "b", "c"].map((id) => document.getElementById(id));
+const status = document.getElementById("status");
+let active = false;
+function rects() {
+  return panels.map((p) => { const r = p.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, r: 28 }; });
+}
+function post() {
+  if (!handler) return;
+  const list = query.has("hide") ? [] : rects();
+  handler.postMessage(JSON.stringify({ v: 1, page: { w: innerWidth, h: innerHeight }, source: "video", panels: list }));
+}
+function show() {
+  panels.forEach((p) => p.classList.toggle("own", !active));
+  status.textContent = handler ? `shell glass: ${active ? "active" : "off"}${window.lumonGlass && window.lumonGlass.reason ? " (" + window.lumonGlass.reason + ")" : ""}` : "no glass handler";
+}
+window.addEventListener("lumonglass", (e) => { active = e.detail.active; show(); });
+show();
+post();
+let t = 0;
+function frame() {
+  if (query.has("move")) {
+    t += 1;
+    panels[0].style.left = 160 + 300 * (0.5 + 0.5 * Math.sin(t / 60)) + "px";
+    post();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
