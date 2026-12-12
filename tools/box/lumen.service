@@ -8,6 +8,8 @@ Wants=network-online.target
 Environment=LUMEN_STANDALONE=1
 # a start after "Exit to Kodi" must not leave Kodi allowed
 ExecStartPre=-/bin/rm -f /run/lumen-allow-kodi
+# the boot animation of CoreELEC runs until Kodi stops it; without Kodi it would keep drawing and use most of a core
+ExecStartPre=-/usr/bin/killall splash-image
 ExecStart=/bin/sh /storage/wpe/storage/supervise.sh /storage/wpe index.html?video=1 0 /storage/videos/none.mkv
 Restart=always
 RestartSec=3
