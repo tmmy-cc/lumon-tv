@@ -55,7 +55,7 @@ test("the shader uses the same profile as edgeProfile", () => {
 test("the shader files have their entry points and the uniforms the renderer sets", () => {
   assert.match(vert, /void main/);
   assert.match(frag, /void main/);
-  for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv"]) assert.ok(frag.includes(`uniform`) && frag.includes(name), name);
+  for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv", "u_hide"]) assert.ok(frag.includes(`uniform`) && frag.includes(name), name);
 });
 
 test("the bevel is 15 % of the object's shorter side and the shift follows it", () => {
