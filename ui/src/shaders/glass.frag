@@ -66,9 +66,10 @@ float sdRound(vec2 p, vec2 half_size, float r) {
   vec2 q = abs(p) - half_size + r;
   return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
-// the disturbance: 0 at the inner border s = 0 with zero slope, 1 at the outer border s = 1 (edgeProfile in liquid-glass.ts)
+// the disturbance: 0 at the inner border s = 0 with zero slope and zero curvature (no crease where the flat top meets the bevel), 1 at the outer border s = 1 (edgeProfile in liquid-glass.ts)
+const float LENS = 0.03;
 float profile(float s) {
-  return 0.5 * s * s + 0.5 * pow(s, 8.0);
+  return 0.4 * s * s * s + 0.6 * pow(s, 8.0);
 }
 // the two dark gradients that the controls of the player draw over the video (the top 320 px and the bottom 440 px of the page), so that the glass
 // bends the picture as dimmed as its surroundings
@@ -152,7 +153,9 @@ void main() {
   // the picture is seen from beyond the edge: at the rim it is pulled in from outside, the more the nearer the edge
   vec2 shift = n * bend * strength;
   float frost = mix(u_look2.x, u_look2.y, bend);
-  vec2 at = u_origin + p;
+  // a gentle lens over the whole panel (the picture is a little larger inside it): the middle keeps a small disturbance that grows
+  // smoothly into the bevel, so there is no edge where the picture starts to move
+  vec2 at = u_origin + p - c * LENS;
   vec3 col;
   if (bend < 0.004) {
     // the flat top: the picture is not disturbed and the frost is a pixel or two, which one bilinear tap gives

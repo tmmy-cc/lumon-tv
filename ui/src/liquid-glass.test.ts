@@ -36,6 +36,8 @@ test("the disturbance is zero at the inner border, grows towards the edge and ne
   }
   // the slope at the inner border is zero: the flat top meets the bevel without a seam
   assert.ok(edgeProfile(0.01) < 0.0001);
+  // and no curvature either: the profile stays below a cubic near the start
+  assert.ok(edgeProfile(0.1) < 0.0005 && edgeProfile(0.2) < 0.0035);
   // steeper near the rim than at the start of the bevel
   assert.ok(edgeProfile(1) - edgeProfile(0.9) > 4 * (edgeProfile(0.5) - edgeProfile(0.4)));
 });
@@ -49,7 +51,7 @@ test("the position along the bevel is 0 inside the inner border and 1 at the edg
 });
 
 test("the shader uses the same profile as edgeProfile", () => {
-  assert.match(frag, /float profile\(float s\) \{\s*return 0\.5 \* s \* s \+ 0\.5 \* pow\(s, 8\.0\);/);
+  assert.match(frag, /float profile\(float s\) \{\s*return 0\.4 \* s \* s \* s \+ 0\.6 \* pow\(s, 8\.0\);/);
 });
 
 test("the shader files have their entry points and the uniforms the renderer sets", () => {
@@ -82,4 +84,9 @@ test("the glass dimming runs from the tuned look to a dark glass", () => {
   assert.equal(dimToDarken(NaN), 0.24);
   let last = 0;
   for (let p = 0; p <= 100; p += 10) { assert.ok(dimToDarken(p) >= last); last = dimToDarken(p); }
+});
+
+test("the whole panel carries a small lens, so that the middle is not perfectly flat", () => {
+  assert.match(frag, /const float LENS = 0\.0\d+;/);
+  assert.match(frag, /vec2 at = u_origin \+ p - c \* LENS;/);
 });

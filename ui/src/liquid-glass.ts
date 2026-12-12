@@ -49,11 +49,11 @@ export const defaultLook: GlassLook = { radius: 48, bezel: 120, strength: 170, d
 export const SOURCE = { none: 0, art: 1, video: 2 } as const;
 
 /** The disturbance between the inner and the outer border: `s` is 0 at the inner border and 1 at the outer one. It is 0 at the
- * inner border with a zero slope (the flat top meets the bevel without a seam), rises gently and then steeply towards the
+ * inner border with zero slope and zero curvature (the flat top meets the bevel without a crease), rises gently and then steeply towards the
  * rim. The same formula is in the shader (`profile`). */
 export function edgeProfile(s: number): number {
   const t = Math.min(Math.max(s, 0), 1);
-  return 0.5 * t * t + 0.5 * Math.pow(t, 8);
+  return 0.4 * t * t * t + 0.6 * Math.pow(t, 8);
 }
 
 /** The position along the depth: 0 at the inner border (and everywhere inside it), 1 at the outer border. */
