@@ -8,11 +8,22 @@
 //! top), which the glass vertex stage produces with `FLIP_Y`.
 
 use crate::egl::*;
-use crate::glass::{contain_fit, DrawPanel};
+use crate::glass::{contain_fit, DrawPanel, Look, PanelPx, Scrim};
 use crate::ring::Ring;
 use crate::source::{KernelSource, TestSource, VideoFrame, VideoSource};
 use std::cell::RefCell;
 use std::ffi::{c_int, c_void, CString};
+
+/// Where the time of the last frame went, in the order of the pass.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Parts {
+    /// Polling and decoding the video picture, when the frame took one.
+    pub video: Option<std::time::Duration>,
+    /// Drawing the glass of all panels into the layer, when it was drawn again.
+    pub layer: Option<std::time::Duration>,
+    /// The copy of the layer, the draw of the page and the wait for the GPU.
+    pub blit: std::time::Duration,
+}
 
 /// What the glass shows behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,10 +40,21 @@ pub const GLASS_VERT: &str = include_str!("../../../ui/src/shaders/glass.vert");
 pub const GLASS_FRAG: &str = include_str!("../../../ui/src/shaders/glass.frag");
 
 const BLIT_VERT: &str = "attribute vec2 a_pos;\nvarying vec2 v_uv;\nvoid main() {\n  v_uv = a_pos * 0.5 + 0.5;\n  gl_Position = vec4(a_pos, 0.0, 1.0);\n}\n";
-const BLIT_FRAG: &str = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nvoid main() {\n  gl_FragColor = texture2D(u_tex, v_uv);\n}\n";
+const BLIT_FRAG: &str = "precision mediump float;\nvarying vec2 v_uv;\nuniform sampler2D u_tex;\nuniform float u_alpha;\nvoid main() {\n  gl_FragColor = texture2D(u_tex, v_uv) * u_alpha;\n}\n";
 
-/// The byte offset of `render_buffer` in `WPEViewClass`: the 128 bytes of `GObjectClass` and `buffers_changed` come first.
-pub const RENDER_BUFFER_OFFSET: usize = 136;
+/// The vfuncs of `WPEViewClass` after `GObjectClass`: `buffers_changed`, then `render_buffer`, then seven more, then 32 padding pointers.
+pub const VIEW_VFUNCS_AFTER_RENDER_BUFFER: usize = 7;
+pub const VIEW_PADDING: usize = 32;
+
+/// The byte offset of `render_buffer` in `WPEViewClass`, from the size of `GObjectClass` (which GLib has grown over time).
+pub fn render_buffer_offset(object_class_size: usize) -> usize {
+    object_class_size + 8
+}
+
+/// The size `WPEViewClass` must have when `render_buffer` is at `offset`; a mismatch means the layout is not the one assumed.
+pub fn view_class_size(offset: usize) -> usize {
+    offset + 8 * (1 + VIEW_VFUNCS_AFTER_RENDER_BUFFER + VIEW_PADDING)
+}
 /// The buffers of the output ring.
 const SLOTS: usize = 3;
 /// The page buffers that stay imported (WebKit cycles through a few).
@@ -67,11 +89,32 @@ pub fn parse_modifier(text: Option<&str>) -> u64 {
     parsed.unwrap_or(MODIFIER_INVALID)
 }
 
-/// What the layer shows; the layer is drawn again when this changes.
+/// What the glass is asked to show behind it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Backdrop {
+    /// Nothing: the glass is translucent.
+    None,
+    /// The picture of the video source.
+    Video,
+    /// The snapshot of the page, with the scrim the dialog puts over it.
+    Page(Scrim),
+}
+
+/// What the layer shows now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shown {
+    None,
+    Video(VideoFrame),
+    /// The snapshot (generation) and the scrim (colour 0..255 and opacity).
+    Page(u64, [f32; 4]),
+}
+
+/// What the layer shows; the layer is drawn again when this changes. The opacity of the panels is not part of it: it is applied
+/// when a frame is made.
 #[derive(Clone, Debug, PartialEq)]
 struct LayerKey {
-    panels: Vec<DrawPanel>,
-    video: Option<(u64, (i32, i32), bool)>,
+    panels: Vec<(PanelPx, Look)>,
+    shown: Shown,
 }
 
 struct Program {
@@ -105,9 +148,17 @@ pub struct Compositor {
     blit: Program,
     layer: Target,
     layer_key: Option<LayerKey>,
+    /// The copy of a page buffer that the glass shows when it is asked to show the page; `snapshot_gen` counts the copies.
+    snapshot: Option<Target>,
+    snapshot_gen: u64,
+    has_snapshot: bool,
     source: Option<Box<dyn VideoSource>>,
-    /// The id of the picture the source offered at the last poll (0: none).
-    seen_video: u64,
+    pub parts: Parts,
+    /// The time of the last `refresh`.
+    pub refresh_parts: Parts,
+    seen_draw: Option<u64>,
+    layer_gen: u64,
+    shown_gen: u64,
     slots: Vec<Slot>,
     pages: Vec<PageImage>,
     test_name: String,
@@ -151,19 +202,103 @@ impl Compositor {
         };
         let test_name = format!("{}, source: {}", egl.renderer, source.as_ref().map_or("none", |s| s.name()));
         eprintln!("lumon-shell: glass pass on {test_name}, {}x{}, {} output buffers", size.0, size.1, SLOTS);
-        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, source, seen_video: 0, slots, pages: Vec::new(), test_name })
+        Ok(Compositor { egl, size, glass, blit, layer, layer_key: None, snapshot: None, snapshot_gen: 0, has_snapshot: false, source, parts: Parts::default(), refresh_parts: Parts::default(), seen_draw: None, layer_gen: 0, shown_gen: 0, slots, pages: Vec::new(), test_name })
     }
 
-    /// Polls the source: true when it offers another picture than at the last poll (or lost it).
-    pub fn video_changed(&mut self) -> Result<bool> {
-        let Some(source) = self.source.as_mut() else { return Ok(false) };
+    /// Polls the source and draws the glass again when the picture or the panels differ from what the layer shows. True when
+    /// the layer changed, which makes the display out of date until a frame is composed from it. This is the work that can
+    /// run while the display waits for a flip.
+    pub fn refresh(&mut self, panels: &[DrawPanel], backdrop: Backdrop) -> Result<bool> {
         let saved = self.egl.enter()?;
-        let frame = source.frame(&self.egl);
+        let result = self.refresh_in_context(panels, backdrop);
         self.egl.leave(saved);
-        let id = frame?.map_or(0, |f| f.id);
-        let changed = id != self.seen_video;
-        self.seen_video = id;
+        result
+    }
+
+    fn refresh_in_context(&mut self, panels: &[DrawPanel], backdrop: Backdrop) -> Result<bool> {
+        let t0 = std::time::Instant::now();
+        let mut parts = Parts::default();
+        let shown = match backdrop {
+            Backdrop::Video => match self.source.as_mut() {
+                Some(source) => {
+                    let video = source.frame(&self.egl)?;
+                    parts.video = (video.map(|v| v.id) != self.seen_draw).then(|| t0.elapsed());
+                    video.map_or(Shown::None, Shown::Video)
+                }
+                None => Shown::None,
+            },
+            other => self.shown_of(other),
+        };
+        let changed = unsafe { self.update_layer(panels, shown, &mut parts)? };
+        self.refresh_parts = parts;
         Ok(changed)
+    }
+
+    /// What the layer shows for a backdrop, from what the sources hold now (no polling).
+    fn shown_of(&self, backdrop: Backdrop) -> Shown {
+        match backdrop {
+            Backdrop::None => Shown::None,
+            Backdrop::Video => self.source.as_ref().and_then(|s| s.current()).map_or(Shown::None, Shown::Video),
+            Backdrop::Page(s) if self.has_snapshot => Shown::Page(self.snapshot_gen, [s.rgb[0], s.rgb[1], s.rgb[2], s.a]),
+            Backdrop::Page(_) => Shown::None,
+        }
+    }
+
+    /// Copies a page buffer on the GPU into the snapshot that the glass shows when asked for the page.
+    pub fn snapshot(&mut self, page: *mut c_void) -> Result<()> {
+        let saved = self.egl.enter()?;
+        let result = unsafe { self.copy_page(page) };
+        self.egl.leave(saved);
+        result
+    }
+
+    unsafe fn copy_page(&mut self, page: *mut c_void) -> Result<()> {
+        let texture = self.page_texture(page)?;
+        let gl = self.egl.gl;
+        if self.snapshot.is_none() {
+            self.snapshot = Some(new_texture_target(&self.egl, self.size, None)?);
+        }
+        let target = self.snapshot.as_ref().expect("made above");
+        let (sw, sh) = self.size;
+        (gl.bind_framebuffer)(GL_FRAMEBUFFER, target.fbo);
+        (gl.viewport)(0, 0, sw, sh);
+        (gl.disable)(GL_SCISSOR_TEST);
+        (gl.disable)(GL_BLEND);
+        (gl.use_program)(self.blit.id);
+        (gl.uniform1i)(self.blit.uniform(&gl, "u_tex"), 0);
+        (gl.uniform1f)(self.blit.uniform(&gl, "u_alpha"), 1.0);
+        quad_attribute(&gl);
+        (gl.active_texture)(GL_TEXTURE0);
+        (gl.bind_texture)(GL_TEXTURE_2D, texture);
+        (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+        (gl.finish)();
+        if (gl.get_error)() != GL_NO_ERROR {
+            return Err(format!("the snapshot left {}", self.egl.error_text()));
+        }
+        self.snapshot_gen += 1;
+        self.has_snapshot = true;
+        Ok(())
+    }
+
+    /// Whether the layer has been drawn since the last composed frame.
+    pub fn layer_pending(&self) -> bool {
+        self.layer_gen != self.shown_gen
+    }
+
+    /// Draws the layer when its key differs; true when it did.
+    unsafe fn update_layer(&mut self, panels: &[DrawPanel], shown: Shown, parts: &mut Parts) -> Result<bool> {
+        let key = LayerKey { panels: panels.iter().map(|p| (p.rect, p.look)).collect(), shown };
+        self.seen_draw = if let Shown::Video(v) = shown { Some(v.id) } else { None };
+        if self.layer_key.as_ref() == Some(&key) {
+            return Ok(false);
+        }
+        let t = std::time::Instant::now();
+        self.draw_layer(panels, shown)?;
+        (self.egl.gl.finish)();
+        self.layer_key = Some(key);
+        self.layer_gen += 1;
+        parts.layer = Some(t.elapsed());
+        Ok(true)
     }
 
     pub fn size(&self) -> (i32, i32) {
@@ -172,7 +307,7 @@ impl Compositor {
 
     /// Draws one frame: the glass of `panels` over the picture of the source (without one the glass is translucent), then `page` over it.
     /// Returns the slot and the WPEBuffer of the finished frame, which the caller hands to WPE's `render_buffer`.
-    pub unsafe fn frame(&mut self, page: *mut c_void, panels: &[DrawPanel], want_video: bool) -> Result<(usize, *mut c_void)> {
+    pub unsafe fn frame(&mut self, page: *mut c_void, panels: &[DrawPanel], backdrop: Backdrop) -> Result<(usize, *mut c_void)> {
         let fns = api_fns();
         if (fns.g_type_check_instance_is_a)(page, (fns.wpe_buffer_dma_buf_get_type)()) == 0 {
             return Err("the page buffer is not a dma-buf".into());
@@ -188,7 +323,7 @@ impl Compositor {
         let slot = RING.with(|r| r.borrow_mut().acquire()).ok_or("all output buffers are on the display")?;
         let result = match self.egl.enter() {
             Ok(saved) => {
-                let r = self.draw(page, slot, panels, want_video);
+                let r = self.draw(page, slot, panels, backdrop);
                 self.egl.leave(saved);
                 r
             }
@@ -208,18 +343,16 @@ impl Compositor {
         RING.with(|r| r.borrow_mut().release_slot(slot));
     }
 
-    unsafe fn draw(&mut self, page: *mut c_void, slot: usize, panels: &[DrawPanel], want_video: bool) -> Result<()> {
-        let video = match self.source.as_mut() {
-            Some(source) if want_video => source.frame(&self.egl)?,
-            _ => None,
-        };
+    unsafe fn draw(&mut self, page: *mut c_void, slot: usize, panels: &[DrawPanel], backdrop: Backdrop) -> Result<()> {
+        let shown = self.shown_of(backdrop);
         let gl = self.egl.gl;
         let page_texture = self.page_texture(page)?;
-        let key = LayerKey { panels: panels.to_vec(), video: video.map(|v| (v.id, v.size, v.pq)) };
-        if self.layer_key.as_ref() != Some(&key) {
-            self.draw_layer(panels, video)?;
-            self.layer_key = Some(key);
-        }
+        let mut parts = Parts::default();
+        // normally the layer is up to date (`refresh`); a change of panels since then is drawn here
+        self.update_layer(panels, shown, &mut parts)?;
+        self.shown_gen = self.layer_gen;
+        self.parts = parts;
+        let t2 = std::time::Instant::now();
         let (sw, sh) = self.size;
         (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.slots[slot].target.fbo);
         (gl.viewport)(0, 0, sw, sh);
@@ -230,16 +363,19 @@ impl Compositor {
         (gl.clear)(GL_COLOR_BUFFER_BIT);
         (gl.use_program)(self.blit.id);
         (gl.uniform1i)(self.blit.uniform(&gl, "u_tex"), 0);
+        let alpha = self.blit.uniform(&gl, "u_alpha");
         quad_attribute(&gl);
         (gl.active_texture)(GL_TEXTURE0);
-        // the glass under the page: a copy of the panels' areas
+        // the glass under the page: a copy of the panels' areas, each at its opacity
         (gl.bind_texture)(GL_TEXTURE_2D, self.layer.texture);
         for p in panels {
             if let Some(r) = p.rect.scissor(self.size, 0) {
                 (gl.scissor)(r.x, r.y, r.w, r.h);
+                (gl.uniform1f)(alpha, p.alpha);
                 (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
             }
         }
+        (gl.uniform1f)(alpha, 1.0);
         // the page over it, pre-multiplied
         (gl.scissor)(0, 0, sw, sh);
         (gl.enable)(GL_BLEND);
@@ -248,6 +384,7 @@ impl Compositor {
         (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
         (gl.disable)(GL_SCISSOR_TEST);
         (gl.finish)();
+        self.parts.blit = t2.elapsed();
         let error = (gl.get_error)();
         if error != GL_NO_ERROR {
             return Err(format!("the glass frame left {}", self.egl.error_text()));
@@ -256,7 +393,7 @@ impl Compositor {
     }
 
     /// The glass of all panels into the layer.
-    unsafe fn draw_layer(&mut self, panels: &[DrawPanel], video: Option<VideoFrame>) -> Result<()> {
+    unsafe fn draw_layer(&mut self, panels: &[DrawPanel], shown: Shown) -> Result<()> {
         let gl = self.egl.gl;
         let (sw, sh) = self.size;
         (gl.bind_framebuffer)(GL_FRAMEBUFFER, self.layer.fbo);
@@ -273,14 +410,24 @@ impl Compositor {
         (gl.uniform1i)(program.uniform(&gl, "u_tex"), 0);
         (gl.uniform1i)(program.uniform(&gl, "u_uv"), 1);
         (gl.active_texture)(GL_TEXTURE0);
-        let (mode, image, cover, pq) = match video {
-            Some(v) => {
+        let mut scrim = [0.0f32; 4];
+        let (mode, image, cover, pq) = match shown {
+            Shown::Video(v) => {
                 (gl.bind_texture)(GL_TEXTURE_2D, v.texture);
                 let fit = contain_fit((v.size.0 as f32, v.size.1 as f32), (sw as f32, sh as f32));
                 (2.0, (v.size.0 as f32, v.size.1 as f32), (fit.scale, fit.x, fit.y), if v.pq { 1.0 } else { 0.0 })
             }
-            None => (0.0, (1.0, 1.0), (1.0, 0.0, 0.0), 0.0),
+            Shown::Page(_, s) => {
+                // the snapshot has the size of the display and no fit; the shader mixes the scrim in
+                if let Some(t) = &self.snapshot {
+                    (gl.bind_texture)(GL_TEXTURE_2D, t.texture);
+                }
+                scrim = [s[0] / 255.0, s[1] / 255.0, s[2] / 255.0, s[3]];
+                (3.0, (sw as f32, sh as f32), (1.0, 0.0, 0.0), 0.0)
+            }
+            Shown::None => (0.0, (1.0, 1.0), (1.0, 0.0, 0.0), 0.0),
         };
+        (gl.uniform4f)(program.uniform(&gl, "u_scrim"), scrim[0], scrim[1], scrim[2], scrim[3]);
         (gl.uniform4f)(program.uniform(&gl, "u_cover"), cover.0, cover.1, cover.2, 1.0);
         (gl.uniform2f)(program.uniform(&gl, "u_image"), image.0, image.1);
         (gl.uniform2f)(program.uniform(&gl, "u_mode"), mode, pq);
@@ -488,11 +635,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_buffer_is_after_the_gobject_class_and_buffers_changed() {
-        // GObjectClass: GTypeClass, construct_properties, eight function pointers, two gsize, pspecs, three padding pointers
-        let g_object_class = 8 + 8 + 8 * 8 + 8 + 8 + 8 + 3 * 8;
-        assert_eq!(g_object_class, 128);
-        assert_eq!(RENDER_BUFFER_OFFSET, g_object_class + 8);
+    fn render_buffer_follows_buffers_changed_after_the_gobject_class() {
+        // GLib 2.8x: GTypeClass, construct_properties, eight function pointers, flags, n_construct_properties, pspecs, n_pspecs, three padding pointers
+        let g_object_class = 8 + 8 + 8 * 8 + 8 + 8 + 8 + 8 + 3 * 8;
+        assert_eq!(g_object_class, 136);
+        assert_eq!(render_buffer_offset(g_object_class), 144);
+        // render_buffer, lock, unlock, two cursor functions, opaque rectangles, can_be_mapped, get_accessible, 32 pointers of padding
+        assert_eq!(view_class_size(144), 144 + 8 * 40);
     }
 
     #[test]

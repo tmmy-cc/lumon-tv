@@ -21,6 +21,8 @@ pub trait VideoSource {
     fn name(&self) -> &str;
     /// The newest picture; None while the source has none. The GL context is current.
     fn frame(&mut self, egl: &Egl) -> Result<Option<VideoFrame>>;
+    /// The picture the last `frame` returned, without asking again.
+    fn current(&self) -> Option<VideoFrame>;
 }
 
 /// The pixels of the test picture, RGBA, `w` x `h`: a colour gradient with a grid, bars along the top and a bright disc, so
@@ -140,6 +142,10 @@ impl VideoSource for KernelSource {
         }
         Ok(self.last)
     }
+
+    fn current(&self) -> Option<VideoFrame> {
+        self.last
+    }
 }
 
 pub struct TestSource {
@@ -171,7 +177,11 @@ impl VideoSource for TestSource {
     }
 
     fn frame(&mut self, _egl: &Egl) -> Result<Option<VideoFrame>> {
-        Ok(Some(VideoFrame { texture: self.texture, size: self.size, pq: false, id: 1 }))
+        Ok(self.current())
+    }
+
+    fn current(&self) -> Option<VideoFrame> {
+        Some(VideoFrame { texture: self.texture, size: self.size, pq: false, id: 1 })
     }
 }
 

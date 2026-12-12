@@ -14,8 +14,22 @@
 //! - `panels` lists the rectangles from the back to the front; an empty list takes the glass away. `r` is the corner radius.
 //! - `look` is optional, and so is each of its fields; the defaults are those of `defaultLook` in `liquid-glass.ts`.
 //!
+//! Further fields and messages (all optional, the version stays 1):
+//!
+//! - a panel may carry `a`, its opacity from 0 to 1 (default 1): the page fades its panels and posts the position every frame
+//!   of a transition. A panel at 0 is not drawn.
+//! - `source` may be `"page"`: the glass shows a snapshot of the page that the shell took before (see below) instead of the
+//!   video. `scrim` (`{"r":6,"g":7,"b":10,"a":0.78}`, the defaults) is the colour and opacity that the dialog puts over the
+//!   page, mixed into the snapshot by the shader because the snapshot is taken without the scrim. Without a snapshot the glass
+//!   is translucent.
+//! - `{"v":1,"op":"snapshot","id":N}` (N > 0) asks for a snapshot of the page. The page sends it after it rendered a frame
+//!   without the dialog and waits for `window.lumonGlass.snapshot === N` (the event `lumonglass` carries it) before it shows
+//!   the dialog. The shell takes the next page frame that it presents, or the last one when none comes within 100 ms, copies it
+//!   on the GPU and keeps the copy while the glass is up. `id` 0 drops the snapshot (the dialog closed); a panels message whose
+//!   source is not `"page"` drops it too. A snapshot request starts the glass pass like a panel does.
+//!
 //! The shell answers on every message and on every change of its state by running a script in the page that sets
-//! `window.lumonGlass = {active, reason}` and dispatches the event `lumonglass` (detail: the same object). While `active`
+//! `window.lumonGlass = {active, reason, snapshot}` and dispatches the event `lumonglass` (detail: the same object). While `active`
 //! is false the page draws its panels itself; while it is true the shell draws the glass under the page and the page
 //! draws its panels transparent. The handler exists only when the shell offers the glass.
 
@@ -49,6 +63,21 @@ impl Default for Look {
 pub enum Source {
     None,
     Video,
+    /// A snapshot of the page that the shell took.
+    Page,
+}
+
+/// The scrim of a dialog over the page: colour 0..255 and opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scrim {
+    pub rgb: [f32; 3],
+    pub a: f32,
+}
+
+impl Default for Scrim {
+    fn default() -> Scrim {
+        Scrim { rgb: [6.0, 7.0, 10.0], a: 0.78 }
+    }
 }
 
 /// A panel in px of the page.
@@ -59,12 +88,15 @@ pub struct Panel {
     pub w: f32,
     pub h: f32,
     pub r: f32,
+    /// Opacity, 0..1.
+    pub a: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
     pub page: (f32, f32),
     pub source: Source,
+    pub scrim: Scrim,
     pub panels: Vec<Panel>,
     pub look: Look,
 }
@@ -122,6 +154,7 @@ pub fn parse(text: &str) -> Result<Message, String> {
     let source = match root.get("source").and_then(Value::as_str) {
         None | Some("none") => Source::None,
         Some("video") => Source::Video,
+        Some("page") => Source::Page,
         Some(other) => return Err(format!("unknown source {other}")),
     };
     let list = root.get("panels").and_then(Value::as_array).ok_or("no panels list")?;
@@ -136,9 +169,52 @@ pub fn parse(text: &str) -> Result<Message, String> {
             return Err(format!("panel {i} has no size"));
         }
         let r = optional(p, "r", 0.0, &format!("panel {i}.r"))?.clamp(0.0, 0.5 * w.min(h));
-        panels.push(Panel { x, y, w, h, r });
+        let a = optional(p, "a", 1.0, &format!("panel {i}.a"))?.clamp(0.0, 1.0);
+        panels.push(Panel { x, y, w, h, r, a });
     }
-    Ok(Message { page, source, panels, look: look(root.get("look"))? })
+    let scrim = match root.get("scrim").filter(|v| !v.is_null()) {
+        None => Scrim::default(),
+        Some(o) if o.is_object() => {
+            let d = Scrim::default();
+            Scrim {
+                rgb: [
+                    optional(o, "r", d.rgb[0], "scrim.r")?.clamp(0.0, 255.0),
+                    optional(o, "g", d.rgb[1], "scrim.g")?.clamp(0.0, 255.0),
+                    optional(o, "b", d.rgb[2], "scrim.b")?.clamp(0.0, 255.0),
+                ],
+                a: optional(o, "a", d.a, "scrim.a")?.clamp(0.0, 1.0),
+            }
+        }
+        Some(_) => return Err("scrim is not an object".into()),
+    };
+    Ok(Message { page, source, scrim, panels, look: look(root.get("look"))? })
+}
+
+/// What the page sent.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Incoming {
+    Panels(Message),
+    /// A snapshot of the page was asked for (`id` > 0) or dropped (0).
+    Snapshot(u64),
+}
+
+/// Reads a message of the page, whatever it asks for.
+pub fn parse_incoming(text: &str) -> Result<Incoming, String> {
+    if text.len() > MAX_BYTES {
+        return Err(format!("the message has {} bytes", text.len()));
+    }
+    let root: Value = serde_json::from_str(text).map_err(|e| format!("not JSON: {e}"))?;
+    match root.get("op").and_then(Value::as_str) {
+        None => parse(text).map(Incoming::Panels),
+        Some("snapshot") => {
+            if root.get("v").and_then(Value::as_u64) != Some(1) {
+                return Err("no protocol version 1".into());
+            }
+            let id = root.get("id").and_then(Value::as_u64).ok_or("the snapshot has no id")?;
+            Ok(Incoming::Snapshot(id))
+        }
+        Some(other) => Err(format!("unknown op {other}")),
+    }
 }
 
 /// A panel in px of the display. `x` and `y` count from the top left corner.
@@ -201,6 +277,8 @@ impl Look {
 pub struct DrawPanel {
     pub rect: PanelPx,
     pub look: Look,
+    /// Opacity, 0..1 (a panel that is not opaque is drawn at full strength into the layer and blended in when the frame is made).
+    pub alpha: f32,
 }
 
 /// The panels of a message in px of the display, whose size is `screen`. Panels that do not touch the display are left out.
@@ -220,8 +298,9 @@ pub fn to_display(message: &Message, screen: (i32, i32)) -> Vec<DrawPanel> {
                 radius: p.r * s,
             },
             look: message.look.for_panel(p.w, p.h).scaled(s),
+            alpha: p.a,
         })
-        .filter(|p| p.rect.scissor(screen, 0).is_some())
+        .filter(|p| p.alpha > 0.004 && p.rect.scissor(screen, 0).is_some())
         .collect()
 }
 
@@ -239,9 +318,9 @@ pub fn contain_fit(image: (f32, f32), page: (f32, f32)) -> Fit {
 }
 
 /// The script that tells the page what the glass is doing. `reason` is plain text of the shell and goes into a JSON string.
-pub fn status_script(active: bool, reason: Option<&str>) -> String {
+pub fn status_script(active: bool, reason: Option<&str>, snapshot: u64) -> String {
     let reason = reason.map_or("null".to_string(), |r| Value::String(r.to_string()).to_string());
-    format!("window.lumonGlass={{active:{active},reason:{reason}}};window.dispatchEvent(new CustomEvent(\"lumonglass\",{{detail:window.lumonGlass}}));")
+    format!("window.lumonGlass={{active:{active},reason:{reason},snapshot:{snapshot}}};window.dispatchEvent(new CustomEvent(\"lumonglass\",{{detail:window.lumonGlass}}));")
 }
 
 #[cfg(test)]
@@ -259,8 +338,41 @@ mod tests {
         let m = parse(GOOD).unwrap();
         assert_eq!(m.page, (1920.0, 1080.0));
         assert_eq!(m.source, Source::Video);
-        assert_eq!(m.panels, vec![Panel { x: 120.0, y: 80.0, w: 600.0, h: 300.0, r: 28.0 }]);
+        assert_eq!(m.panels, vec![Panel { x: 120.0, y: 80.0, w: 600.0, h: 300.0, r: 28.0, a: 1.0 }]);
         assert_eq!(m.look, Look::default());
+    }
+
+    #[test]
+    fn a_panel_has_an_opacity_and_one_that_is_gone_is_not_drawn() {
+        let m = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":100,"h":100,"a":0.5},{"x":200,"y":0,"w":100,"h":100,"a":0},{"x":400,"y":0,"w":100,"h":100,"a":7}]}"#).unwrap();
+        assert_eq!(m.panels.iter().map(|p| p.a).collect::<Vec<_>>(), vec![0.5, 0.0, 1.0]);
+        let drawn = to_display(&m, (1920, 1080));
+        assert_eq!(drawn.iter().map(|p| p.alpha).collect::<Vec<_>>(), vec![0.5, 1.0]);
+        assert!(parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[{"x":0,"y":0,"w":9,"h":9,"a":"x"}]}"#).is_err());
+    }
+
+    #[test]
+    fn the_page_source_comes_with_a_scrim_that_has_defaults() {
+        let m = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"source":"page","panels":[]}"#).unwrap();
+        assert_eq!((m.source, m.scrim), (Source::Page, Scrim { rgb: [6.0, 7.0, 10.0], a: 0.78 }));
+        let m = parse(r#"{"v":1,"page":{"w":1920,"h":1080},"source":"page","panels":[],"scrim":{"r":0,"a":2}}"#).unwrap();
+        assert_eq!(m.scrim, Scrim { rgb: [0.0, 7.0, 10.0], a: 1.0 });
+        assert!(parse(r#"{"v":1,"page":{"w":1920,"h":1080},"panels":[],"scrim":4}"#).is_err());
+    }
+
+    #[test]
+    fn a_snapshot_request_or_drop_is_told_from_a_panels_message() {
+        assert_eq!(parse_incoming(r#"{"v":1,"op":"snapshot","id":7}"#), Ok(Incoming::Snapshot(7)));
+        assert_eq!(parse_incoming(r#"{"v":1,"op":"snapshot","id":0}"#), Ok(Incoming::Snapshot(0)));
+        assert!(matches!(parse_incoming(GOOD), Ok(Incoming::Panels(_))));
+        for (text, part) in [
+            (r#"{"v":1,"op":"snapshot"}"#, "no id"),
+            (r#"{"op":"snapshot","id":1}"#, "version"),
+            (r#"{"v":1,"op":"blur","id":1}"#, "unknown op"),
+            (r#"{"v":1,"op":"snapshot","id":-3}"#, "no id"),
+        ] {
+            assert!(parse_incoming(text).unwrap_err().contains(part), "{text}");
+        }
     }
 
     #[test]
@@ -345,9 +457,9 @@ mod tests {
 
     #[test]
     fn the_status_script_sets_the_state_and_dispatches_the_event() {
-        let on = status_script(true, None);
-        assert!(on.starts_with("window.lumonGlass={active:true,reason:null};"));
+        let on = status_script(true, None, 7);
+        assert!(on.starts_with("window.lumonGlass={active:true,reason:null,snapshot:7};"));
         assert!(on.contains("new CustomEvent(\"lumonglass\""));
-        assert!(status_script(false, Some("a \"b\"\n")).contains("reason:\"a \\\"b\\\"\\n\"}"));
+        assert!(status_script(false, Some("a \"b\"\n"), 0).contains("reason:\"a \\\"b\\\"\\n\",snapshot:0}"));
     }
 }

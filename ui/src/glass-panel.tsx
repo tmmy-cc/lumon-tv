@@ -218,13 +218,17 @@ if (typeof document !== "undefined") {
   document.addEventListener("animationcancel", end, true);
 }
 
+const RESET = "\u0000";
+
 /** A canvas of the page, below the content of its layer, and the panels that draw into it. A layer redraws, at most once per
  * animation frame, when a panel comes, goes or moves, or when an image or a video frame it needs arrives. */
 class Layer {
   private panels = new Set<Panel>();
   private canvas: HTMLCanvasElement | null = null;
   private renderer: GlassRenderer | null = null;
-  private signature = "";
+  /** What the canvas shows now; `RESET` after a change of the canvas or the renderer, which differs from the signature of an empty layer so that
+   * an empty layer is drawn (cleared) too. */
+  private signature = RESET;
   private images = new Map<string, HTMLImageElement | null>();
   private frame: VideoFrame | null = null;
   private unsubscribe: (() => void) | null = null;
@@ -239,7 +243,7 @@ class Layer {
       canvas.dataset.drawn = "0";
       console.warn(String(error));
     }
-    this.signature = "";
+    this.signature = RESET;
     this.invalidate();
   }
 
@@ -281,17 +285,17 @@ class Layer {
 
   /** Draws again whatever the signature says. */
   redraw(): void {
-    this.signature = "";
+    this.signature = RESET;
     this.invalidate();
   }
 
   /** The panels over the video of this layer, in page px, back to front. */
-  videoRects(): { x: number; y: number; w: number; h: number; r: number }[] {
-    const out: { x: number; y: number; w: number; h: number; r: number }[] = [];
+  videoRects(): { x: number; y: number; w: number; h: number; r: number; a: number }[] {
+    const out: { x: number; y: number; w: number; h: number; r: number; a: number }[] = [];
     for (const panel of [...this.panels].sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))) {
-      // the shell's protocol has no fade: a panel that is half faded or less is left out
+      // `a` is the opacity of the element (the fade of the controls); the shell draws the glass at that opacity
       const m = panel.video ? measure(panel.el) : null;
-      if (m && m.alpha > 0.5) out.push({ x: Math.round(m.rect.x * 10) / 10, y: Math.round(m.rect.y * 10) / 10, w: Math.round(m.rect.w * 10) / 10, h: Math.round(m.rect.h * 10) / 10, r: panel.radius * m.scale });
+      if (m) out.push({ x: Math.round(m.rect.x * 10) / 10, y: Math.round(m.rect.y * 10) / 10, w: Math.round(m.rect.w * 10) / 10, h: Math.round(m.rect.h * 10) / 10, r: panel.radius * m.scale, a: Math.round(m.alpha * 100) / 100 });
     }
     return out;
   }
@@ -304,7 +308,7 @@ class Layer {
     if (!this.images.has(src)) {
       this.images.set(src, null);
       const image = new Image();
-      image.onload = () => { this.images.set(src, image); this.signature = ""; this.invalidate(); };
+      image.onload = () => { this.images.set(src, image); this.signature = RESET; this.invalidate(); };
       image.src = src;
       // an image of the cache is complete at once
       if (image.complete && image.naturalWidth > 0) this.images.set(src, image);
@@ -368,7 +372,7 @@ let nativeSent = "";
 function postNative(): void {
   const handler = nativeHandler();
   if (!handler) return;
-  const rects: { x: number; y: number; w: number; h: number; r: number }[] = [];
+  const rects: { x: number; y: number; w: number; h: number; r: number; a: number }[] = [];
   for (const name of ["base", "top"]) for (const r of layers[name]?.videoRects() ?? []) rects.push(r);
   const list = rects.slice(0, NATIVE_MAX);
   const text = JSON.stringify({ v: 1, page: PAGE, source: "video", panels: list });
