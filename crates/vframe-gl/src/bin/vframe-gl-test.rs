@@ -11,10 +11,11 @@
 //! does not un-swap). `--endian N` replaces the mask the module reports, `--swap-uv` flips the chroma order. The
 //! picture is read back only to write the file and to check a sample of frames in `soak`.
 
+use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
 use std::fs::File;
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 use vframe_gl::decode::*;
 use vframe_gl::egl::*;
