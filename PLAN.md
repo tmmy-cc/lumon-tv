@@ -74,6 +74,27 @@ The browser reads input devices through libinput. Arrow keys on a keyboard drive
 in the browser on the Mac; the box's Bluetooth remote and the Switch controller have not
 been tried against it.
 
+## 9. Glass inside WebKit
+
+The feasibility is settled in [docs/webkit-glass.md](docs/webkit-glass.md): the patches compile, the SkSL matches the WebGL render.
+Open, in this order:
+
+1. Build and try (about 2 days): one full build of the patched `libWPEWebKit` on an aarch64 host with 8 or more cores and 12 GB
+   (4 to 8 hours the first time, minutes for a change of the patches with a warm ccache), a test page with `backdrop-filter:
+   lumon-glass()` on the box, the SkSL against the Skia of the web process (m154), the frame cost of the 1540x940 panel on the Mali G310.
+2. The page glass in CSS (about 3 days): `GlassPanel` and the snapshot of dialogs give way to the filter; the shell draws glass only
+   over the video until step 4.
+3. Packaging (about 1.5 days): `build-rootfs-next.sh` installs the built `libwpewebkit-2.0-1` instead of the Debian one, a pinned
+   rebuild when Debian updates `wpewebkit`.
+4. The video as the root backdrop of the glass (about 7 days, the risk of the plan): the shell hands the plane descriptors of
+   `/dev/vframe_dmabuf` to the web process over a Unix socket; the compositor imports them as 4-byte-texel images, runs `vframe.sksl`
+   once per picture into an RGBA8 image and paints it under the backdrop subtree of the glass layers, a `CompositionReason::VideoFrame`
+   per picture damages those layers. The alternative of splitting the page into layer buffers for a glass pass in the shell touches the web
+   process, the IPC, the WPE Platform API and the shell, and gives up the direct scanout of the page buffer; it is not planned.
+
+Decisions: a patched WebKit to maintain (about 550 added lines in 18 files, conflicts to expect in `SkiaCompositingLayer*` at every
+update of Debian's package), a build host, and whether the video glass goes this way or stays with the shell.
+
 ## Naming and a system of its own
 
 - Rename the repository and the crates from lumen-player (`lumen-server`, `lumen.service`, the paths under
