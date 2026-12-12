@@ -58,14 +58,14 @@ test("the shader files have their entry points and the uniforms the renderer set
   for (const name of ["u_tex", "u_uv", "u_size", "u_origin", "u_cover", "u_image", "u_look", "u_look2", "u_mode", "u_yuv", "u_hide"]) assert.ok(frag.includes(`uniform`) && frag.includes(name), name);
 });
 
-test("the bevel is 15 % of the object's shorter side and the shift follows it", () => {
+test("the bevel is 25 % of the object's shorter side and the shift follows it", () => {
   const menu = lookFor(640, 230, 28);
-  assert.ok(Math.abs(menu.bezel - 0.15 * 230) < 1e-9);
+  assert.ok(Math.abs(menu.bezel - 0.25 * 230) < 1e-9);
   assert.ok(Math.abs(menu.strength / menu.bezel - defaultLook.strength / defaultLook.bezel) < 1e-9);
   const big = lookFor(1500, 900, 48);
-  assert.ok(Math.abs(big.bezel - 135) < 1e-9);
-  // the flat top is what is left inside the inner border: 70 % of the shorter side
-  assert.ok(Math.abs((230 - 2 * menu.bezel) / 230 - 0.7) < 1e-9);
+  assert.ok(Math.abs(big.bezel - 225) < 1e-9);
+  // the flat top is what is left inside the inner border: half of the shorter side
+  assert.ok(Math.abs((230 - 2 * menu.bezel) / 230 - 0.5) < 1e-9);
   assert.ok(lookFor(40, 40, 48).radius <= 20);
 });
 

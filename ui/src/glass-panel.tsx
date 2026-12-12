@@ -428,16 +428,31 @@ function waitForSnapshot(id: number, ms: number): Promise<boolean> {
 }
 
 /** The rectangles to cut out of the screen and the scrim: the page panels that the shell draws. Empty without one. */
-let holes: Rect[] = [];
-function setHoles(next: Rect[]): void {
-  const key = (r: Rect[]) => r.map((h) => `${h.x},${h.y},${h.w},${h.h}`).join("|");
-  if (key(next) === key(holes)) return;
-  holes = next;
-  // the stage has its own dark background: it must not cover what the shell draws in the hole
-  document.getElementById("stage")?.classList.toggle("holed", next.length > 0);
+type Hole = Rect & { r?: number };
+let holeKey = "";
+/** Cuts holes where the shell draws glass under the page: in the screen beneath a dialog (and its scrim), and in the dark gradients of
+ * the player controls (the shell puts the same gradients on the picture it bends, so the glass is not tinted a second time). */
+function setHoles(dialog: Hole[], gradients: Hole[]): void {
+  const key = (r: Hole[]) => r.map((h) => `${h.x},${h.y},${h.w},${h.h},${h.r}`).join("|");
+  const next = `${key(dialog)}#${key(gradients)}`;
+  if (next === holeKey) return;
+  holeKey = next;
+  // the stage has its own dark background: it must not cover what the shell draws in a dialog's hole
+  document.getElementById("stage")?.classList.toggle("holed", dialog.length > 0);
   let style = document.getElementById("glass-hole") as HTMLStyleElement | null;
   if (!style) { style = document.createElement("style"); style.id = "glass-hole"; document.head.appendChild(style); }
-  style.textContent = next.length === 0 ? "" : `.scene, .dialog-scrim { clip-path: path(evenodd, "M0 0H${PAGE.w}V${PAGE.h}H0Z ${next.map(roundedPath).join(" ")}"); }`;
+  let css = "";
+  if (dialog.length > 0) css += `.scene, .dialog-scrim { clip-path: path(evenodd, "M0 0H${PAGE.w}V${PAGE.h}H0Z ${dialog.map(roundedPath).join(" ")}"); }\n`;
+  if (gradients.length > 0) {
+    // the path of an element is in its own coordinates
+    for (const sel of [".scrim-top", ".scrim-bottom"]) {
+      const el = document.querySelector<HTMLElement>(sel);
+      if (!el) continue;
+      const own = gradients.map((h) => roundedPath({ ...h, x: h.x - el.offsetLeft, y: h.y - el.offsetTop }));
+      css += `${sel} { clip-path: path(evenodd, "M0 0H${el.offsetWidth}V${el.offsetHeight}H0Z ${own.join(" ")}"); }\n`;
+    }
+  }
+  style.textContent = css;
 }
 /** A rounded rectangle as an SVG path, one pixel inside the glass so that the edge of the glass covers the cut. */
 function roundedPath(h: Rect & { r?: number }): string {
@@ -458,7 +473,7 @@ export function useSnapshotGate(open: boolean): boolean {
       if (snapshot.requested) send(handler, JSON.stringify({ v: 1, op: "snapshot", id: 0 }));
       snapshot.requested = false;
       snapshot.mode = "off";
-      setHoles([]);
+      setHoles([], []);
       setReady(false);
       return;
     }
@@ -507,10 +522,13 @@ if (typeof window !== "undefined") {
 
 /** The screen beneath a dialog is cut out of the page where the shell draws the dialog's glass from its snapshot. */
 function updateHoles(): void {
-  if (snapshot.mode !== "page" || !nativeActive()) return setHoles([]);
-  const out: (Rect & { r?: number })[] = [];
-  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(true) ?? []) out.push({ x: r.x, y: r.y, w: r.w, h: r.h, r: r.r });
-  setHoles(out);
+  if (!nativeActive()) return setHoles([], []);
+  const page = snapshot.mode === "page";
+  const out: Hole[] = [];
+  for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(page) ?? []) out.push({ x: r.x, y: r.y, w: r.w, h: r.h, r: r.r });
+  // the dialogs over a screen cut the screen out; the panels over the video cut the gradients of the controls out
+  if (page) setHoles(out, []);
+  else setHoles([], out);
 }
 
 const layers: Record<string, Layer> = {};

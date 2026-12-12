@@ -72,9 +72,9 @@ export function dimToDarken(percent: number): number {
 }
 
 /** The share of the object's shorter side between the outer border (its edge) and the inner border, where the flat top ends. */
-export const BEZEL_SHARE = 0.15;
+export const BEZEL_SHARE = 0.25;
 
-/** The look for an object of the given size: the bevel is 15 % of its shorter side, so every object has a flat top whatever its
+/** The look for an object of the given size: the bevel is 25 % of its shorter side, so every object has a flat top whatever its
  * size, and the shift and the frost at the outer border scale with the bevel (the reference look is the one for a bevel of
  * `base.bezel`). */
 export function lookFor(w: number, h: number, radius: number, base: GlassLook = defaultLook): GlassLook {

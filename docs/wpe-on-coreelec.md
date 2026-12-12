@@ -172,7 +172,7 @@ follows the video (20 reads of any size take 0.83 s for a 24 fps film) and one r
 
 The dialogs and menus are drawn as a drop of glass by a fragment shader on the GPU (WebGL in the page, `ui/src/shaders/glass.vert`
 and `glass.frag`, placement in `ui/src/liquid-glass.ts`, renderer in `ui/src/glass-panel.tsx`). The top of the drop is flat: inside
-the inner border (`bezel`, 15 % of the object's shorter side inside its edge) the picture behind it is not disturbed. From the inner to the outer border the
+the inner border (`bezel`, 25 % of the object's shorter side inside its edge) the picture behind it is not disturbed. From the inner to the outer border the
 picture is looked up at a position shifted along the edge normal (up to 170 px at the edge), with a stronger split of the colour
 channels and a wider frost the nearer the edge; the profile is `edgeProfile` (zero slope at the inner border, steep at the rim).
 - Over a screen the glass bends the artwork behind it (cover fit and the page's scrims, so it shows what is really there).
