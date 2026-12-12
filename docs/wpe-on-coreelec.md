@@ -23,16 +23,8 @@ lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--gl
 - `--mode` sets the display mode before WebKit opens the display (the DRM platform of WPE keeps the mode it finds);
   `--alpha` makes the page background transparent, so that the video plane below shows through the player screen.
   The page buffers are `AR24` (ARGB8888) on plane `osd0`, whose pixel blend mode is Pre-multiplied.
-- `--glass` offers the page liquid glass over the video (the supervisor passes it unless `GLASS=0`); the picture behind the glass
-  is the frame of the video layer, decoded on the GPU from `/dev/vframe_dmabuf` when that opens, and the glass is translucent
-  otherwise. `--glass-test` offers it with a procedural picture where the video would be. The page registers its panels through the script message handler `glass` (protocol v1 in
-  `crates/lumon-shell/src/glass.rs`: `{"v":1,"page":{"w","h"},"source":"video"|"none","panels":[{"x","y","w","h","r"}],"look":{...}}`,
-  answered by `window.lumonGlass = {active, reason}` and the event `lumonglass`). While a panel is visible the shell draws the
-  glass of the shared shaders (`ui/src/shaders`) and each page buffer into its own GBM buffers on the GPU and sends those
-  through the view's own `render_buffer`; without panels the page buffers go to the plane as before. A failing frame shows the
-  page buffer as it is and the pass is tried again after 1, 2 s and given up after three failures in a row. The shell holds
-  the page buffer of the last composed frame; when a new video picture arrives while the page is still, it commits the frame
-  again through the view, with the flip hidden from WebKit and page frames deferred until it has flipped.
+- `--glass` offers the page liquid glass over the video and over a snapshot of the page (the supervisor passes it unless `GLASS=0`;
+  `--glass-test` shows a procedural picture where the video would be); see "The glass layer of the shell" below.
 - No input: the page reads the keys of the remote and the controller from the server (`/api/input`).
 - A refused frame (WebKit logs `Failed to render frame` and stops presenting) makes the view again; six within a minute
   end the shell with status 3, and the supervisor starts it again. A web process that ends is loaded again.
@@ -45,6 +37,57 @@ lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--gl
 
 The environment in `supervise.sh`: `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` (no bubblewrap in the chroot) and
 `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` (Skia rasterises on the GPU).
+
+### The glass layer of the shell
+
+With `--glass` the view has a script message handler `glass` (`window.webkit.messageHandlers.glass`; it exists only then). The page
+posts one JSON text per change (`postMessage(JSON.stringify(message))`, at most 16 KiB, `"v":1`); a wrong message is logged and ignored as
+a whole. The shell answers every message, and every change of its state, by running a script in the page that sets
+`window.lumonGlass = {active, reason, snapshot}` and dispatches the event `lumonglass` (`detail`: the same object).
+
+Panels (`crates/lumon-shell/src/glass.rs`):
+
+```
+{"v":1,"page":{"w":1920,"h":1080},"source":"video"|"page"|"none",
+ "scrim":{"r":6,"g":7,"b":10,"a":0.78},
+ "panels":[{"x":110,"y":768,"w":72,"h":72,"r":36,"a":1}],
+ "look":{"bezel":120,"strength":170,"dispersion":0.12,"frost":2,"frostEdge":12,"darken":0.24,"lift":0.03}}
+```
+
+- `page` is the size of the page in CSS px; panels and look are in the same px. `panels` runs from the back to the front, at most 16;
+  `r` is the corner radius, `a` the opacity of the element (0..1, default 1), a panel at 0 is not drawn. `look` is the base look, every
+  field optional; the shell derives the bevel (15 % of the shorter side) per panel like `lookFor` in `liquid-glass.ts`. `scrim` is
+  used by `source:"page"` only.
+- `source:"video"` shows the frame on the video layer, decoded on the GPU from `/dev/vframe_dmabuf` (HDR tone mapped by the shader);
+  without that frame the glass is translucent. `source:"page"` shows the snapshot of the page that the shell holds (see below) with the
+  scrim mixed in, and is translucent while the shell holds none. `"none"` is translucent.
+- `active` is true while the shell draws the glass; the page then draws those panels transparent. While it is false the page draws
+  its own glass. `reason` names why the glass is off after a failure. The shell starts its pass with the first panel (about half a
+  second), keeps it until the page reloads and retries after 1 s and 2 s when it fails, giving up after three failures in a row. Frames
+  without a panel go to the display as they are.
+- Each panel is drawn from the newest message when the next page frame is presented. A page that moves or fades a panel posts the
+  measured rectangle and opacity on every animation frame of the transition.
+
+Snapshot of the page, for dialogs and menus that open over the cards and rows of a screen:
+
+1. The page renders one frame without the dialog and its scrim and waits two animation frames, so that this frame is on the display.
+2. It posts `{"v":1,"op":"snapshot","id":N}` with `N` > 0 and a new number for each dialog.
+3. The shell copies the page buffer that is on the display on the GPU into a texture of its own, as soon as the display has flipped to
+   it (no CPU copy), and answers with `window.lumonGlass.snapshot === N`. It gives the request up after 1.5 s and then answers with
+   `snapshot: 0` and a `reason`; the first request after a start also sets the pass up, which takes about half a second.
+4. The page waits for `snapshot === N` for at most 600 ms. Then it shows the dialog and its scrim and posts the panels of the dialog
+   with `"source":"page"` and the `scrim` of its CSS (`rgba(6,7,10,0.78)` in the app). When the snapshot did not come, it shows the dialog
+   with its own artwork glass.
+5. The shell bends the snapshot at the panels: the same refraction, dispersion and frost as over the video, flat inside the inner
+   border. The picture is the page without the dialog, so the scene beneath must not change while the dialog is open (the clock does).
+6. When the dialog closes the page posts `{"v":1,"op":"snapshot","id":0}` (or panels with another `source`); the shell drops the snapshot.
+
+`tools/wpe/glass-test.html` is a reference page for both: `?dialog=1&auto=1` opens and closes a dialog over a grid of cards every
+4 s, key `d` toggles it; without `dialog` it shows three panels over the video (`?move=1` moves one, `?hide=1` sends an empty list).
+`LUMEN_GLASS_DEBUG=1` (through `EXTRA_ENV`) logs each composed frame (time, first panel position and opacity), deferred page frames and
+the end of extra commits; every two seconds of glass activity the shell logs a `glass:` line with the pictures, page frames, extra
+commits and the time of decode, glass layer and blit, how far the glass picture is behind the video layer and the time from a new
+picture to the flip that shows it.
 
 ## GPU stack
 
