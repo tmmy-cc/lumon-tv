@@ -29,7 +29,8 @@ export const de: Record<string, string> = {
   "Portuguese": "Portugiesisch", "Russian": "Russisch", "Dutch": "Niederländisch", "Swedish": "Schwedisch", "Danish": "Dänisch", "Norwegian": "Norwegisch", "Finnish": "Finnisch", "Polish": "Polnisch", "Turkish": "Türkisch",
   // settings
   "Video": "Video", "Playback": "Wiedergabe", "Ratings": "Bewertungen", "Jellyfin": "Jellyfin", "About": "Info", "Region": "Region",
-  "Dolby Vision, HDR10+ and how profile 7 files play.": "Dolby Vision, HDR10+ und wie Profil-7-Dateien abgespielt werden.",
+  "Dolby Vision, HDR10+, liquid glass and how profile 7 files play.": "Dolby Vision, HDR10+, Liquid Glass und wie Profil-7-Dateien abgespielt werden.",
+  "Liquid glass": "Liquid Glass", "Glass that bends the picture behind it. Off keeps the simple frosted look.": "Glas, das das Bild dahinter bricht. Aus behält die einfache Milchglas-Optik.", "This screen cannot run the glass shader; the simple frosted look is used.": "Dieser Bildschirm kann den Glas-Shader nicht ausführen; es wird die einfache Milchglas-Optik verwendet.",
   "Passthrough of Dolby and DTS formats, downmix and night mode.": "Durchleitung von Dolby- und DTS-Formaten, Downmix und Nachtmodus.",
   "IMDb, Rotten Tomatoes and Metacritic scores of your titles.": "IMDb-, Rotten-Tomatoes- und Metacritic-Wertungen deiner Titel.",
   "Sign in to play your library.": "Melde dich an, um deine Bibliothek abzuspielen.",

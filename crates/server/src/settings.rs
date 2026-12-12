@@ -43,6 +43,8 @@ pub struct Settings {
     pub downmix_stereo: bool,
     /// Compress the dynamic range of decoded audio, for quiet listening.
     pub night_mode: bool,
+    /// Draw the dialogs, menus and buttons as liquid glass (a shader); off keeps the simple frosted look.
+    pub liquid_glass: bool,
 }
 
 impl Default for Settings {
@@ -68,6 +70,7 @@ impl Default for Settings {
             date_format: "mdy".to_string(),
             downmix_stereo: false,
             night_mode: false,
+            liquid_glass: true,
         }
     }
 }
@@ -317,6 +320,9 @@ mod tests {
         assert!(!base.merged(&json!({ "convertDvTo81": "yes" })).convert_dv_to_81, "a string is not a boolean");
         assert!(!base.merged(&json!({ "dolbyVision": false })).dolby_vision);
         assert!(base.merged(&json!({ "nightMode": true })).night_mode);
+        assert!(Settings::default().liquid_glass, "the liquid glass is on by default");
+        assert!(!base.merged(&json!({ "liquidGlass": false })).liquid_glass);
+        assert!(base.merged(&json!({ "liquidGlass": "off" })).liquid_glass, "a string is not a boolean");
         assert!(!base.merged(&json!({ "passthroughTruehd": false })).passthrough_truehd);
         assert_eq!(base.merged(&json!({ "delayDtsMs": -150 })).delay_dts_ms, -150);
         assert_eq!(base.merged(&json!({ "subtitleSize": "large" })).subtitle_size, "large");

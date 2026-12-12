@@ -7,7 +7,7 @@ import {
   type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
-import { GlassCanvas, glassSupported, LiquidGlass, preloadGlassArt } from "./glass-panel";
+import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassEnabled } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
@@ -253,6 +253,7 @@ function settingRowsEn(s: State): SettingRow[] {
       toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
       toggle("convertDvTo81", "Convert profile 7 to 8.1", "Drops the enhancement layer (FEL) and converts the metadata. Seeks cleanly; off keeps both layers.", d.dolbyVision && v.dolbyVision),
       toggle("hdr10Plus", "HDR10+", d.hdr10Plus ? "Output HDR10+ dynamic metadata." : "The display does not support HDR10+.", d.hdr10Plus),
+      toggle("liquidGlass", "Liquid glass", glassCapable() ? "Glass that bends the picture behind it. Off keeps the simple frosted look." : "This screen cannot run the glass shader; the simple frosted look is used."  , glassCapable()),
     ];
   }
   if (s.settingsPage === "audio") {
@@ -297,7 +298,7 @@ function settingRowsEn(s: State): SettingRow[] {
     ];
   }
   return [
-    { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+ and how profile 7 files play." },
+    { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+, liquid glass and how profile 7 files play." },
     { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
     { kind: "link", id: "playback", label: "Playback", desc: t("A title counts as watched with {n}% or less left.", { n: v.watchedThresholdPct }) },
     { kind: "link", id: "region", label: "Region", desc: "Language, time zone, time and date formats." },
@@ -1321,6 +1322,8 @@ export function App() {
     return () => clearInterval(id);
   }, []);
 
+  // the setting of the liquid glass is read by the elements while they render
+  setGlassEnabled((s.settings ?? defaultSettings).liquidGlass);
   const backdrop = backdropId(s);
   return (
     <div id="stage" className={cx(params.get("still") ? "still" : undefined, Boolean(params.get("video")) && s.route === "player" && "on-video")} style={{ transform: `scale(${scale})` }}>

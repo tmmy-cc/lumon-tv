@@ -3,9 +3,9 @@ import { FRAGMENT, VERTEX } from "./glass-shaders.ts";
 import { containFit, coverFit, lookFor, SOURCE } from "./liquid-glass.ts";
 import { subscribeFrames, type VideoFrame } from "./video-frame.ts";
 
-/** Whether the page can run the shader: a WebGL context is there (the CPU renderer of the Ultralight shell has none). */
+/** Whether the screen can run the shader: a WebGL context is there (the CPU renderer of the Ultralight shell has none). */
 let glSupport: boolean | null = null;
-export function glassSupported(): boolean {
+export function glassCapable(): boolean {
   if (glSupport === null) {
     try {
       glSupport = new URLSearchParams(location.search).get("noglass") ? false : Boolean(document.createElement("canvas").getContext("webgl"));
@@ -14,6 +14,18 @@ export function glassSupported(): boolean {
     }
   }
   return glSupport;
+}
+
+/** The setting "Liquid glass" (on by default); the page sets it from the settings while it renders. */
+let glassEnabled = true;
+export function setGlassEnabled(on: boolean): void {
+  glassEnabled = on;
+}
+
+/** Whether the elements are drawn as liquid glass: the screen can and the user wants it. Otherwise the simple frosted look of the
+ * style sheet stays. */
+export function glassSupported(): boolean {
+  return glassEnabled && glassCapable();
 }
 
 const PAGE = { w: 1920, h: 1080 };
