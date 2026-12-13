@@ -112,16 +112,23 @@
               # The environment of the incremental WebKit build (tools/webkit/dev-build.sh, `tools/nix/linux-builder.sh dev`): the derivation
               # of wpewebkit-glass with its phases not run, so the compiler, the hooks (separate debug info among them), the inputs, the
               # patches and `cmakeFlags` are the ones of the release build, and the compiles go through ccache in the volume of the builder.
+              # Linking uses lld for faster rebuilds; the release package keeps GNU ld.
               devShells.webkit = (mkWebkit { patches = webkitPatches; ccacheDir = "/work/ccache"; }).overrideAttrs (old: {
                 nativeBuildInputs = old.nativeBuildInputs ++ (with pkgsNix; [
                   gdb
                   git
                   gnutar
                   gzip
+                  llvmPackages.bintools
                   patchelf
                   strace
                   xz
                 ]);
+                cmakeFlags = old.cmakeFlags ++ [
+                  "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld"
+                  "-DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld"
+                  "-DCMAKE_MODULE_LINKER_FLAGS=-fuse-ld=lld"
+                ];
               });
             };
 
