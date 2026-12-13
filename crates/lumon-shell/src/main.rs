@@ -27,6 +27,7 @@ mod pass;
 mod ring;
 mod source;
 mod stats;
+mod video_feed;
 mod wpe;
 
 use std::cell::{Cell, RefCell};
@@ -315,6 +316,17 @@ fn main() {
         }
     });
     *FLIPS.lock().unwrap() = Some(flips::FlipLog::new(refresh));
+    let _video_feed = if options.video_backdrop || std::env::var_os("LUMON_VIDEO_BACKDROP").is_some_and(|v| !v.is_empty() && v != "0") {
+        match video_feed::VideoFeed::start() {
+            Ok(feed) => Some(feed),
+            Err(e) => {
+                eprintln!("lumon-shell: video backdrop did not start: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     let loaded = match Api::load() {
         Ok(loaded) => loaded,
         Err(e) => {
