@@ -69,7 +69,11 @@
           ];
           pkgsNix = import inputs.nixpkgs {
             inherit system;
-            config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "mali-g310" "libMali.valhall.g310.so" ];
+            config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
+              "mali-g310"
+              "libMali.valhall.g310.so"
+              "libamcodec"
+            ];
           };
           nixRoute =
             if system != "aarch64-linux" then { packages = { }; devShells = { }; } else
@@ -78,6 +82,7 @@
               # evaluation stays pure without it, so the release build of the flake does not depend on the builder.
               ccacheDir = let dir = builtins.getEnv "LUMON_CCACHE_DIR"; in if dir == "" then null else dir;
               mali-g310 = pkgsNix.callPackage ./nix/mali-g310.nix { };
+              libamcodec = pkgsNix.callPackage ./nix/libamcodec.nix { };
               # libepoxy opens libEGL.so.1 by the path it was built with: the vendor library of the box
               libepoxy = pkgsNix.libepoxy.overrideAttrs (_: {
                 doCheck = false;
@@ -93,13 +98,31 @@
                 inherit mali-g310 rustSource;
                 wpewebkit = wpewebkit-glass;
               };
+              lumon-server-nix = pkgsNix.callPackage ./nix/lumon-server.nix {
+                inherit libamcodec rustSource;
+                lumon-ui = ui;
+              };
+              lumon-nixos = inputs.nixpkgs.lib.nixosSystem {
+                system = "aarch64-linux";
+                specialArgs = {
+                  lumonServer = lumon-server-nix;
+                  lumonShell = lumon-shell-nix;
+                  lumonUi = ui;
+                };
+                modules = [
+                  ./nix/nixos/configuration.nix
+                ];
+              };
+              lumon-nixos-bundle = pkgsNix.callPackage ./nix/nixos/usb-image.nix {
+                toplevel = lumon-nixos.config.system.build.toplevel;
+              };
               # coreutils for /usr/bin/env, which the supervisor of the box runs in its root file system
               closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix pkgsNix.coreutils ]; };
               wpewebkit-plain = mkWebkit { patches = [ ]; };
             in
             {
               packages = {
-                inherit mali-g310 wpewebkit-glass wpewebkit-plain lumon-shell-nix;
+                inherit mali-g310 libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-nixos-bundle;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
                 # run in a chroot (tools/webkit/deploy-nix-closure.sh).
                 lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
@@ -182,5 +205,7 @@
 
           formatter = pkgs.nixpkgs-fmt;
         };
+
+      flake.nixosModules.lumon = import ./nix/nixos/module.nix;
     });
 }
