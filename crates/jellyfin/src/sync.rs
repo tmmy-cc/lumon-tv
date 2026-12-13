@@ -47,6 +47,9 @@ impl Library {
                 (Some(ms), Some(min)) if min > 0 => Some((ms as f64 / (min as f64 * 60_000.0)).clamp(0.0, 1.0)),
                 _ => None,
             };
+            if played || item.resume_ms.is_some() {
+                item.last_played = Some(crate::utc_now_iso8601());
+            }
         }
     }
 
@@ -110,6 +113,7 @@ impl Library {
             self.last_sync = None;
             self.schema = SCHEMA;
         }
+        let sync_started = crate::utc_now_iso8601();
         let changed = client.items_since(self.last_sync.as_deref())?;
         let user_data = client.all_user_data()?;
 
@@ -128,9 +132,7 @@ impl Library {
         for (id, data) in &user_data {
             self.apply_user_data(id, data);
         }
-        if newest.is_some() {
-            self.last_sync = newest;
-        }
+        self.last_sync = newest.or(Some(sync_started));
         Ok(Delta { upserted, removed })
     }
 
