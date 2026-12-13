@@ -37,7 +37,7 @@ export const de: Record<string, string> = {
   "Sign in to play your library.": "Melde dich an, um deine Bibliothek abzuspielen.",
   "Lumon TV, its version and your library.": "Lumon TV, die Version und deine Bibliothek.",
   "Language, time zone, time and date formats.": "Sprache, Zeitzone, Zeit- und Datumsformat.",
-  "Convert profile 7 to 8.1": "Profil 7 in 8.1 umwandeln", "HDR10+": "HDR10+", "Dolby Vision": "Dolby Vision",
+  "Convert Dolby Vision profile 7 to 8.1": "Dolby Vision Profil 7 in 8.1 umwandeln", "HDR10+": "HDR10+", "Dolby Vision": "Dolby Vision",
   "Output Dolby Vision when the file has it. Off plays the HDR10 layer.": "Dolby Vision ausgeben, wenn die Datei es hat. Aus spielt die HDR10-Ebene.",
   "The display does not support Dolby Vision.": "Das Display unterstützt kein Dolby Vision.", "Output HDR10+ dynamic metadata.": "HDR10+-Metadaten ausgeben.", "The display does not support HDR10+.": "Das Display unterstützt kein HDR10+.",
   "Dolby TrueHD / Atmos": "Dolby TrueHD / Atmos", "Dolby Digital Plus": "Dolby Digital Plus", "Dolby Digital": "Dolby Digital", "DTS-HD / DTS:X": "DTS-HD / DTS:X", "DTS": "DTS",

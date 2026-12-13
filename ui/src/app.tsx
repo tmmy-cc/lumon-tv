@@ -252,7 +252,7 @@ function settingRowsEn(s: State): SettingRow[] {
   if (s.settingsPage === "video") {
     return [
       toggle("dolbyVision", "Dolby Vision", d.dolbyVision ? "Output Dolby Vision when the file has it. Off plays the HDR10 layer." : "The display does not support Dolby Vision.", d.dolbyVision),
-      toggle("convertDvTo81", "Convert profile 7 to 8.1", "Drops the enhancement layer (FEL) and converts the metadata. Seeks cleanly; off keeps both layers.", d.dolbyVision && v.dolbyVision),
+      toggle("convertDvTo81", "Convert Dolby Vision profile 7 to 8.1", "Drops the enhancement layer (FEL) and converts the metadata. Off keeps both layers.", d.dolbyVision && v.dolbyVision),
       toggle("hdr10Plus", "HDR10+", d.hdr10Plus ? "Output HDR10+ dynamic metadata." : "The display does not support HDR10+.", d.hdr10Plus),
       { kind: "number", key: "glassDim", label: "Glass dimming", desc: glassCapable() ? "How dark the glass is. Lightest keeps the picture behind it bright; more dims it, for glass over glass." : "This screen cannot run the glass shader.", value: v.glassDim, min: 0, max: 100, step: 10, unit: "%" },
       toggle("liquidGlass", "Liquid glass", glassCapable() ? "Glass that bends the picture behind it. Off keeps the simple frosted look." : "This screen cannot run the glass shader; the simple frosted look is used."  , glassCapable()),
