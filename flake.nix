@@ -65,6 +65,7 @@
             "0002-css-lumon-glass-function.patch"
             "0003-skia-lumon-glass-backdrop-filter.patch"
             "0004-skia-lumon-video-backdrop.patch"
+            "0005-wpe-drm-wait-rendering-fence.patch"
           ];
           pkgsNix = import inputs.nixpkgs {
             inherit system;

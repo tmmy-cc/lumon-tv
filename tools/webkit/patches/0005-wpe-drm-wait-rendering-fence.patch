@@ -1,0 +1,43 @@
+Description: wpe-drm: wait on rendering fence before atomic commit and finish when fences are unavailable
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.cpp
+@@ -35,6 +35,8 @@
+ #include "WPEToplevelDRM.h"
+ #include "WPEViewDRMPrivate.h"
+ #include <drm_fourcc.h>
++#include <errno.h>
++#include <poll.h>
+ #include <glib-unix.h>
+ #include <optional>
+ #include <wtf/FastMalloc.h>
+@@ -273,9 +275,11 @@ WPE::DRM::Plane::Properties primaryPlaneProperties(const WPE::DRM::Plane& plane,
+     properties.srcH.second = (static_cast<uint64_t>(gbm_bo_get_height(buffer.bufferObject())) << 16);
+     if (properties.fbDamageClips.first && damageID)
+         properties.fbDamageClips.second = damageID.value();
+-    if (properties.inFenceFD.first) {
+-        if (const auto& inFenceFD = buffer.fenceFD())
+-            properties.inFenceFD.second = inFenceFD.value();
++    if (const auto& inFenceFD = buffer.fenceFD()) {
++        // Wait on the GPU rendering fence before scanning out; Amlogic Meson DRM 5.15 either lacks
++        // IN_FENCE_FD or commits without waiting, which otherwise scans out half-rendered Mali tiles.
++        struct pollfd pfd { inFenceFD.value(), POLLIN, 0 };
++        while (poll(&pfd, 1, 1000) < 0 && errno == EINTR) { }
+     }
+     return properties;
+ }
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -255,8 +255,8 @@ void AcceleratedSurface::RenderTargetShareableBuffer::sync(bool useExplicitSync)
+         m_renderingFenceFD = fence->exportFD();
+         if (!m_renderingFenceFD)
+             fence->clientWait();
+-    } else if (!m_surface->useSkia())
+-        glFlush();
++    } else
++        glFinish();
+ }
+ 
+ void AcceleratedSurface::RenderTargetShareableBuffer::setReleaseFenceFD(UnixFileDescriptor&& releaseFence)
