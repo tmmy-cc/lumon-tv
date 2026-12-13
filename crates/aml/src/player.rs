@@ -608,6 +608,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     // a resume point is a seek before the first segment: the loop below opens the file again at that position
     let mut target_us = options.start_us;
     let mut segment = if options.start_us > 0 { None } else { Some((demuxer, first)) };
+    let mut decoder_used = false;
     let outcome = loop {
         let (demuxer, first) = match segment.take() {
             Some(open) => open,
@@ -646,12 +647,16 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                     break Ok(());
                 };
                 // the codec and the video queue stay open across seeks (including profile 7 FEL stream mode),
-                // resetting via codec_reset with pre_decode_buf_level gating as CoreELEC's Kodi does
-                decoder.reset();
+                // resetting via codec_reset with pre_decode_buf_level gating as CoreELEC's Kodi does;
+                // skip the reset when the decoder was just opened for an initial resume point
+                if decoder_used {
+                    decoder.reset();
+                }
                 eprintln!("player: seek to {} ms prepared in {} ms", target_us / 1000, started.elapsed().as_millis());
                 (demuxer, first)
             }
         };
+        decoder_used = true;
         match play_segment(shared, &output, &mut decoder, audio_out.as_ref(), demuxer, first, target_us) {
             Ok(SegmentEnd::Seek(position)) => target_us = position,
             Ok(SegmentEnd::Done) => break Ok(()),
