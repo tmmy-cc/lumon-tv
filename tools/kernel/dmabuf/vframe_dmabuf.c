@@ -2,10 +2,12 @@
 /*
  * Exports the planes of the frame on the video layer as dma-bufs, so that the GPU reads the decoder's own buffer.
  *
- * The frame comes from ext_get_cur_video_frame, as in amvideocap_cpu. With double_write_mode 3 the decoder gives
- * every frame an uncompressed 8-bit NV12/NV21 copy in canvas0_config. The dma-buf holds a reference on each page of a
- * plane, so the pages are not given to anyone else while the GPU maps them; only pages that no one else uses (no
- * mapping, no page cache, no slab, no user memory) are accepted.
+ * The frame comes from vf_peek("amvideo") (falling back to ext_get_cur_video_frame). With double_write_mode 3 the
+ * decoder gives every frame an uncompressed 8-bit NV12/NV21 copy in canvas0_config. Only pages that belong to
+ * codec_mm (allocated, no mapping, no page cache, no slab, no user memory) are accepted. We deliberately do NOT
+ * take get_page() references on codec_mm CMA pages: Amlogic's aml_cma_free() aborts freeing a CMA block if any
+ * page has refcount > 1, yet cma_release() still clears cma->bitmap, which permanently leaks those pages and
+ * livelocks Amlogic's cma_alloc() (which does not advance start on -EBUSY). The dma-buf is read-only for the GPU.
  */
 #include <linux/module.h>
 #include <linux/miscdevice.h>
@@ -119,55 +121,34 @@ static int check_snap(const struct snap *s)
 	return 0;
 }
 
-/* One exported plane: the pages it covers, each held with a reference. */
+/* One exported plane: contiguous physical range inside codec_mm CMA. */
 struct plane_buf {
-	struct page **pages;
+	unsigned long first_pfn;
 	unsigned int npages;
 };
-
-static void drop_pages(struct page **pages, unsigned int n)
-{
-	unsigned int i;
-
-	for (i = 0; i < n; i++)
-		put_page(pages[i]);
-}
 
 /* A page that only the decoder uses: allocated, not in a mapping, not user memory, not the page cache, not slab. */
 static bool page_is_codec_memory(struct page *page)
 {
-	return !PageSlab(page) && !PageAnon(page) && !PageLRU(page) && !page->mapping && !PageCompound(page) &&
-	       !PageBuddy(page);
+	return page_ref_count(page) > 0 && !PageSlab(page) && !PageAnon(page) && !PageLRU(page) && !page->mapping &&
+	       !PageCompound(page) && !PageBuddy(page);
 }
 
 static struct sg_table *vfd_map(struct dma_buf_attachment *attach, enum dma_data_direction dir)
 {
 	struct plane_buf *pb = attach->dmabuf->priv;
 	struct sg_table *sgt;
-	struct scatterlist *sg;
-	unsigned int i, start = 0;
 	int ret;
 
 	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
 	if (!sgt)
 		return ERR_PTR(-ENOMEM);
-	/* the pages of a plane are consecutive: one entry per run */
-	for (i = 1, start = 0; i <= pb->npages; i++)
-		if (i == pb->npages || page_to_pfn(pb->pages[i]) != page_to_pfn(pb->pages[i - 1]) + 1)
-			start++;
-	ret = sg_alloc_table(sgt, start, GFP_KERNEL);
+	ret = sg_alloc_table(sgt, 1, GFP_KERNEL);
 	if (ret) {
 		kfree(sgt);
 		return ERR_PTR(ret);
 	}
-	sg = sgt->sgl;
-	for (i = 1, start = 0; i <= pb->npages; i++) {
-		if (i == pb->npages || page_to_pfn(pb->pages[i]) != page_to_pfn(pb->pages[i - 1]) + 1) {
-			sg_set_page(sg, pb->pages[start], (i - start) * PAGE_SIZE, 0);
-			sg = sg_next(sg);
-			start = i;
-		}
-	}
+	sg_set_page(sgt->sgl, pfn_to_page(pb->first_pfn), pb->npages * PAGE_SIZE, 0);
 	/* the decoder writes the frame through its own DMA, the CPU never touches it: no cache maintenance */
 	ret = dma_map_sgtable(attach->dev, sgt, dir, DMA_ATTR_SKIP_CPU_SYNC);
 	if (ret) {
@@ -189,8 +170,6 @@ static void vfd_release(struct dma_buf *buf)
 {
 	struct plane_buf *pb = buf->priv;
 
-	drop_pages(pb->pages, pb->npages);
-	kvfree(pb->pages);
 	kfree(pb);
 	atomic_dec(&exports);
 }
@@ -216,33 +195,28 @@ static struct dma_buf *export_plane(u64 phys, u32 bytes, u32 *offset, u32 *size)
 		atomic_dec(&exports);
 		return ERR_PTR(-EBUSY);
 	}
-	pb = kzalloc(sizeof(*pb), GFP_KERNEL);
-	if (!pb)
-		goto fail_count;
-	pb->pages = kvmalloc_array(n, sizeof(*pb->pages), GFP_KERNEL);
-	if (!pb->pages)
-		goto fail_pb;
 	for (i = 0; i < n; i++) {
 		struct page *page;
 
 		err = -EAGAIN;
 		if (!pfn_valid(first + i)) {
 			pr_info_ratelimited("vframe_dmabuf: pfn %#lx has no struct page\n", first + i);
-			goto fail_pages;
+			goto fail_count;
 		}
 		page = pfn_to_page(first + i);
-		if (!page_ref_add_unless(page, 1, 0)) {
-			pr_info_ratelimited("vframe_dmabuf: pfn %#lx is free\n", first + i);
-			goto fail_pages;
-		}
-		pb->pages[i] = page;
-		pb->npages = i + 1;
 		if (!page_is_codec_memory(page)) {
 			pr_info_ratelimited("vframe_dmabuf: pfn %#lx belongs to someone else: flags %#lx refs %d mapping %p\n",
 					    first + i, page->flags, page_ref_count(page), page->mapping);
-			goto fail_pages;
+			goto fail_count;
 		}
 	}
+	pb = kzalloc(sizeof(*pb), GFP_KERNEL);
+	if (!pb) {
+		err = -ENOMEM;
+		goto fail_count;
+	}
+	pb->first_pfn = first;
+	pb->npages = n;
 	info.ops = &vfd_ops;
 	info.size = (size_t)n * PAGE_SIZE;
 	info.flags = O_RDONLY | O_CLOEXEC;
@@ -252,17 +226,13 @@ static struct dma_buf *export_plane(u64 phys, u32 bytes, u32 *offset, u32 *size)
 	buf = dma_buf_export(&info);
 	if (IS_ERR(buf)) {
 		err = PTR_ERR(buf);
-		goto fail_pages;
+		kfree(pb);
+		goto fail_count;
 	}
 	*offset = in_page;
 	*size = info.size;
 	return buf;
 
-fail_pages:
-	drop_pages(pb->pages, pb->npages);
-	kvfree(pb->pages);
-fail_pb:
-	kfree(pb);
 fail_count:
 	atomic_dec(&exports);
 	return ERR_PTR(err);
