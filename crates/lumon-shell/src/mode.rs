@@ -82,7 +82,69 @@ struct CreateDumb {
     size: u64,
 }
 
+/// `drmModeObjectProperties`.
+#[repr(C)]
+struct ObjectProperties {
+    count_props: u32,
+    props: *mut u32,
+    prop_values: *mut u64,
+}
+
+/// `drmModePropertyRes` prefix up to `name`.
+#[repr(C)]
+struct PropertyRes {
+    prop_id: u32,
+    flags: u32,
+    name: [c_char; 32],
+}
+
+const DRM_MODE_OBJECT_CONNECTOR: u32 = 0xC0C0_C0C0;
 const DRM_MODE_CONNECTED: u32 = 1;
+
+/// Whether the 1000/1001 fractional refresh-rate policy should be enabled for `vrefresh`.
+/// Film modes (24 Hz -> 23.976 Hz) default to fractional unless `LUMON_FRAC_RATE=0`; other modes follow `LUMON_FRAC_RATE=1`.
+pub fn want_frac_rate(vrefresh: u32, env_override: Option<&str>) -> bool {
+    match env_override {
+        Some("1") => matches!(vrefresh, 24 | 30 | 60),
+        Some("0") => false,
+        _ => vrefresh == 24,
+    }
+}
+
+/// Sets the Amlogic `FRAC_RATE_POLICY` DRM connector property (with sysfs fallback) before modeset.
+unsafe fn set_frac_rate_policy(drm: &Library, fd: c_int, connector_id: u32, enabled: bool) {
+    let val = u64::from(enabled);
+    let mut set_via_drm = false;
+    if let (Ok(get_props), Ok(free_props), Ok(get_prop), Ok(free_prop), Ok(set_prop)) = (
+        drm.get::<unsafe extern "C" fn(c_int, u32, u32) -> *mut ObjectProperties>(b"drmModeObjectGetProperties\0"),
+        drm.get::<unsafe extern "C" fn(*mut ObjectProperties)>(b"drmModeFreeObjectProperties\0"),
+        drm.get::<unsafe extern "C" fn(c_int, u32) -> *mut PropertyRes>(b"drmModeGetProperty\0"),
+        drm.get::<unsafe extern "C" fn(*mut PropertyRes)>(b"drmModeFreeProperty\0"),
+        drm.get::<unsafe extern "C" fn(c_int, u32, u32, u64) -> c_int>(b"drmModeConnectorSetProperty\0"),
+    ) {
+        let props = get_props(fd, connector_id, DRM_MODE_OBJECT_CONNECTOR);
+        if !props.is_null() {
+            for i in 0..(*props).count_props as usize {
+                let prop_id = *(*props).props.add(i);
+                let prop = get_prop(fd, prop_id);
+                if !prop.is_null() {
+                    let name = CStr::from_ptr((*prop).name.as_ptr()).to_string_lossy();
+                    if name == "FRAC_RATE_POLICY" {
+                        set_via_drm = set_prop(fd, connector_id, prop_id, val) == 0;
+                    }
+                    free_prop(prop);
+                    if set_via_drm {
+                        break;
+                    }
+                }
+            }
+            free_props(props);
+        }
+    }
+    if !set_via_drm {
+        let _ = std::fs::write("/sys/class/amhdmitx/amhdmitx0/frac_rate_policy", if enabled { "1" } else { "0" });
+    }
+}
 /// `DRM_IOCTL_MODE_CREATE_DUMB` = `_IOWR('d', 0xB2, struct drm_mode_create_dumb)`.
 const IOCTL_CREATE_DUMB: u64 = (3 << 30) | ((std::mem::size_of::<CreateDumb>() as u64) << 16) | (0x64 << 8) | 0xB2;
 
@@ -138,6 +200,8 @@ pub fn set(card: &str, wanted: &str) -> Result<(OwnedFd, u32), String> {
                         let mut dumb = CreateDumb { width: mode.hdisplay as u32, height: mode.vdisplay as u32, bpp: 32, ..Default::default() };
                         let mut fb = 0u32;
                         let id = (*connector).connector_id;
+                        let frac_env = std::env::var("LUMON_FRAC_RATE").ok();
+                        set_frac_rate_policy(&drm, raw, id, want_frac_rate(mode.vrefresh, frac_env.as_deref()));
                         result = if ioctl(raw, IOCTL_CREATE_DUMB, &mut dumb as *mut CreateDumb as *mut c_void) != 0 {
                             Err("cannot create a buffer for the mode".to_string())
                         } else if add_fb(raw, dumb.width, dumb.height, 24, 32, dumb.pitch, dumb.handle, &mut fb) != 0 {
@@ -197,5 +261,14 @@ mod tests {
         assert_eq!(std::mem::size_of::<ModeInfo>(), 68);
         assert_eq!(std::mem::size_of::<CreateDumb>(), 32);
         assert_eq!(IOCTL_CREATE_DUMB, 0xC02064B2);
+    }
+
+    #[test]
+    fn frac_rate_policy_defaults_on_for_24hz_and_honors_override() {
+        assert!(want_frac_rate(24, None));
+        assert!(!want_frac_rate(60, None));
+        assert!(!want_frac_rate(24, Some("0")));
+        assert!(want_frac_rate(60, Some("1")));
+        assert!(!want_frac_rate(50, Some("1")));
     }
 }
