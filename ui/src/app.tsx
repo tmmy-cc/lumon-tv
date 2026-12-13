@@ -56,9 +56,11 @@ export type State = {
   row: number;
   cols: number[];
   detailId: string;
-  detailZone: "button" | "episodes";
+  detailZone: "button" | "seasons" | "episodes";
   /** The button of the details page that has the focus: 0 plays (resumes), 1 plays from the beginning. */
   detailBtn: 0 | 1;
+  /** Selected season number on a multi-season series detail page (`null` = auto). */
+  season: number | null;
   ep: number;
   osd: boolean;
   pzone: "transport" | "scrub";
@@ -101,7 +103,7 @@ export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtit
 export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
   zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
-  detailId: "", detailZone: "button", detailBtn: 0, ep: 0,
+  detailId: "", detailZone: "button", detailBtn: 0, season: null, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, about: null, locale: null, save: null,
@@ -205,7 +207,7 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, s.rows.length - 1) };
   if (k === "c") { const item = s.rows[s.row].items[s.cols[s.row]]; return openItemMenu(s, item, item.id, item.id); }
-  if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", detailBtn: 0, ep: 0, detail: null };
+  if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", detailBtn: 0, season: null, ep: 0, detail: null };
   return s;
 }
 
@@ -386,10 +388,27 @@ export type EpisodeCard = { key: string; id: string; title: string; subtitle: st
 
 const premiereText = formatDate;
 
+export function seriesSeasons(s: State): number[] {
+  const live = s.detail?.episodes ?? [];
+  const set = new Set<number>();
+  for (const e of live) set.add(e.season ?? 1);
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+export function activeSeason(s: State): number | null {
+  const seasons = seriesSeasons(s);
+  if (seasons.length <= 1) return seasons[0] ?? null;
+  if (s.season != null && seasons.includes(s.season)) return s.season;
+  const started = (s.detail?.episodes ?? []).find((e) => (e.progress ?? 0) > 0);
+  return started?.season ?? seasons[0];
+}
+
 export function episodeCards(s: State): EpisodeCard[] {
   const live = s.detail?.episodes ?? [];
   if (live.length) {
-    return live.map((e) => ({ key: e.id, id: e.id, title: `${e.episode ?? ""}.  ${e.title}`, subtitle: `${fmtRuntime(e.runtimeMin)}  ·  ${premiereText(e.premiere)}`, progress: e.progress, played: e.played, resumeMs: e.resumeMs }));
+    const season = activeSeason(s);
+    const filtered = seriesSeasons(s).length > 1 && season != null ? live.filter((e) => (e.season ?? 1) === season) : live;
+    return filtered.map((e) => ({ key: e.id, id: e.id, title: `${e.episode ?? ""}.  ${e.title}`, subtitle: `${fmtRuntime(e.runtimeMin)}  ·  ${premiereText(e.premiere)}`, progress: e.progress, played: e.played, resumeMs: e.resumeMs }));
   }
   return fixtureEpisodes.map((e) => ({ key: String(e.n), id: s.detailId, title: `${e.n}.  ${e.title}`, subtitle: `${e.runtime}  ·  ${e.date}`, progress: e.progress }));
 }
@@ -423,12 +442,23 @@ export function resumeEpisode(s: State): number {
 function detailKey(s: State, k: string): State {
   const item = itemById(s.detailId);
   const isSeries = item?.kind === "series";
+  const seasons = seriesSeasons(s);
+  const hasSeasons = isSeries && seasons.length > 1;
   const cards = episodeCards(s);
   if (k === "Escape" || k === "Backspace") return { ...s, route: "home" };
+  if (s.detailZone === "seasons") {
+    const cur = activeSeason(s) ?? seasons[0];
+    const idx = Math.max(0, seasons.indexOf(cur));
+    if (k === "ArrowLeft") return { ...s, season: seasons[clamp(idx - 1, 0, seasons.length - 1)], ep: 0 };
+    if (k === "ArrowRight") return { ...s, season: seasons[clamp(idx + 1, 0, seasons.length - 1)], ep: 0 };
+    if (k === "ArrowUp") return { ...s, detailZone: "button" };
+    if (k === "ArrowDown" || k === "Enter") return { ...s, detailZone: "episodes", ep: 0 };
+    return s;
+  }
   if (s.detailZone === "episodes") {
     if (k === "ArrowLeft") return { ...s, ep: clamp(s.ep - 1, 0, cards.length - 1) };
     if (k === "ArrowRight") return { ...s, ep: clamp(s.ep + 1, 0, cards.length - 1) };
-    if (k === "ArrowUp") return { ...s, detailZone: "button" };
+    if (k === "ArrowUp") return { ...s, detailZone: hasSeasons ? "seasons" : "button" };
     if (k === "c") { const e = s.detail?.episodes.find((x) => x.id === cards[s.ep]?.id); return openItemMenu(s, e, s.detailId, e?.id ?? s.detailId); }
     if (k === "Enter") return startPlayer(s, cards[s.ep]?.id ?? s.detailId);
     return s;
@@ -437,7 +467,7 @@ function detailKey(s: State, k: string): State {
   if (k === "ArrowRight" && s.detailBtn === 0 && restartTarget(s)) return { ...s, detailBtn: 1 };
   if (k === "ArrowLeft" && s.detailBtn === 1) return { ...s, detailBtn: 0 };
   if (k === "Enter" && s.detailBtn === 1) { const id = restartTarget(s); return id ? { ...startPlayer(s, id), fromStart: true } : s; }
-  if (k === "ArrowDown" && isSeries) return { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
+  if (k === "ArrowDown" && isSeries) return hasSeasons ? { ...s, detailZone: "seasons" } : { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
   if (k === "Enter") return startPlayer(s, isSeries ? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
   return s;
 }
@@ -914,10 +944,12 @@ function Detail({ s }: { s: State }) {
   if (!base) return <div className="page detail" />;
   const item = s.detail?.item ?? base;
   const isSeries = item.kind === "series";
+  const seasons = seriesSeasons(s);
+  const curSeason = activeSeason(s);
   const cards = episodeCards(s);
   const first = cards[resumeEpisode(s)];
   const started = (first?.progress ?? 0) > 0;
-  const firstEpisode = s.detail?.episodes[resumeEpisode(s)];
+  const firstEpisode = s.detail?.episodes.find((e) => e.id === first?.id) ?? s.detail?.episodes[resumeEpisode(s)];
   const resuming = !isSeries && (item.resumeMs ?? 0) >= 10000;
   const label = isSeries ? `${t(started ? "Resume" : "Play")} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : resuming ? `${t("Resume")} ${fmtClock(item.resumeMs ?? 0)}` : t("Play");
   return (
@@ -926,7 +958,7 @@ function Detail({ s }: { s: State }) {
       <div className="page-in" key={item.id}>
         <Logo item={item} cls="logo" />
         <div className="meta">
-          <span>{isSeries ? `${t("{n} episodes", { n: cards.length })}  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
+          <span>{isSeries ? `${t("{n} episodes", { n: s.detail?.episodes.length || cards.length })}  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
           {item.officialRating && <span className="badge">{item.officialRating}</span>}
         </div>
         <div className="meta marks">
@@ -939,10 +971,19 @@ function Detail({ s }: { s: State }) {
           <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{label}</div>
           {restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
         </div>
+        {isSeries && seasons.length > 1 && (
+          <div className="pills" style={{ left: 110, top: 598, gap: 12 }}>
+            {seasons.map((n) => (
+              <div key={n} className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "seasons" && curSeason === n && "f")} style={{ height: 42, padding: "0 20px", fontSize: 19, opacity: curSeason === n ? 1 : 0.62 }}>
+                {t("Season {n}", { n })}
+              </div>
+            ))}
+          </div>
+        )}
         {isSeries && (
           <>
             <div className="rows" style={{ top: 0 }}>
-              <div className="row" style={{ top: 584 }}>
+              <div className="row" style={{ top: seasons.length > 1 ? 610 : 584 }}>
                 <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 74 }}>
                   {cards.map((e, i) => (
                     <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}

@@ -70,5 +70,5 @@ export const de: Record<string, string> = {
   // sentences with parts
   "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
   "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
-  "{n} episodes": "{n} Folgen",
+  "{n} episodes": "{n} Folgen", "Season {n}": "Staffel {n}",
 };
