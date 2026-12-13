@@ -50,6 +50,7 @@
 , wayland
 , patches ? [ ]
 , lumonGlassSksl ? null
+, lumonVframeSksl ? null
 , ccacheDir ? null
 , precompiledHeaders ? true
 }:
@@ -73,7 +74,9 @@ clangStdenv.mkDerivation (finalAttrs: {
   postPatch = ''
     patchShebangs .
   '' + lib.optionalString (lumonGlassSksl != null) ''
-    bash ${../tools/webkit/gen-shader-header.sh} ${lumonGlassSksl} Source/WebCore/platform/graphics/skia/LumonGlassShader.h
+    bash ${../tools/webkit/gen-shader-header.sh} ${lumonGlassSksl} Source/WebCore/platform/graphics/skia/LumonGlassShader.h lumonGlassSkSL
+  '' + lib.optionalString (lumonVframeSksl != null) ''
+    bash ${../tools/webkit/gen-shader-header.sh} ${lumonVframeSksl} Source/WebCore/platform/graphics/skia/LumonVframeShader.h lumonVframeSkSL
   '';
 
   nativeBuildInputs = lib.optional (ccacheDir != null) ccache ++ [

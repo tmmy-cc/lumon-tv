@@ -1,0 +1,627 @@
+Description: skia: decode dma-buf video frames as root backdrop for lumon-glass()
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebCore/platform/Skia.cmake
++++ b/Source/WebCore/platform/Skia.cmake
+@@ -16,6 +16,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/graphics/skia/GraphicsContextSkia.h
+     platform/graphics/skia/ImageBufferSkiaBackend.h
+     platform/graphics/skia/PathSkia.h
++    platform/graphics/skia/LumonVideoBackdrop.h
+     platform/graphics/skia/SkiaBackingStore.h
+     platform/graphics/skia/SkiaCompositingLayer.h
+     platform/graphics/skia/SkiaCompositingLayer3DRenderingContext.h
+--- a/Source/WebCore/platform/SourcesSkia.txt
++++ b/Source/WebCore/platform/SourcesSkia.txt
+@@ -53,6 +53,7 @@ platform/graphics/skia/ImageBufferSkiaUnacceleratedBackend.cpp
+ platform/graphics/skia/ImageUtilitiesSkia.cpp
+ platform/graphics/skia/IntRectSkia.cpp
+ platform/graphics/skia/NativeImageSkia.cpp
++platform/graphics/skia/LumonVideoBackdrop.cpp @no-unify
+ platform/graphics/skia/PathSkia.cpp
+ platform/graphics/skia/PatternSkia.cpp
+ platform/graphics/skia/PlatformDisplaySkia.cpp @no-unify
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.h
+@@ -0,0 +1,100 @@
++/*
++ * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.
++ */
++
++#pragma once
++
++#if USE(COORDINATED_GRAPHICS) && USE(SKIA)
++
++#include "FloatSize.h"
++#include <atomic>
++#include <cstdint>
++#include <mutex>
++#include <thread>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkImage.h>
++#include <skia/core/SkRefCnt.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/Function.h>
++
++class SkCanvas;
++
++namespace WebCore {
++
++// Receives dma-buf handles of the hardware video layer from lumon-shell over a Unix SEQPACKET
++// socket (LUMON_VIDEO_SOCKET), decodes each new picture once on the GPU with vframe.sksl into
++// an RGBA8 SkImage, and draws it as the backdrop under transparent player pages for lumon-glass().
++class LumonVideoBackdrop {
++public:
++    struct FrameMsg {
++        uint32_t magic;
++        uint32_t active;
++        uint64_t pts;
++        uint32_t width;
++        uint32_t height;
++        uint32_t videoWidth;
++        uint32_t videoHeight;
++        uint32_t format;
++        uint32_t range;
++        uint32_t matrix;
++        uint32_t signal;
++        uint32_t yOffset;
++        uint32_t yPitch;
++        uint32_t uvOffset;
++        uint32_t uvPitch;
++        uint32_t yEndian;
++        uint32_t uvEndian;
++    };
++
++    WEBCORE_EXPORT static LumonVideoBackdrop& singleton();
++
++    WEBCORE_EXPORT void setNotify(Function<void()>&&);
++    WEBCORE_EXPORT void releaseGpuResources();
++
++    uint64_t generation() const { return m_generation.load(std::memory_order_acquire); }
++    void setDemand(bool needed);
++    void paint(SkCanvas&, const FloatSize& viewportSize);
++
++private:
++    friend class NeverDestroyed<LumonVideoBackdrop>;
++    LumonVideoBackdrop();
++    void readerLoop(const char* socketPath);
++    void sendDemandByteLocked(int sockFd, bool needed);
++    bool decodePending(const FrameMsg&, int yFd, int uvFd);
++
++    std::mutex m_lock;
++    std::mutex m_notifyLock;
++    Function<void()> m_notify;
++    std::atomic<uint64_t> m_generation { 0 };
++    int m_sockFd { -1 };
++    bool m_demand { false };
++    bool m_pendingValid { false };
++    bool m_pendingClear { false };
++    FrameMsg m_pendingMsg { };
++    int m_pendingYFd { -1 };
++    int m_pendingUvFd { -1 };
++
++    // Compositor-thread-only GPU state.
++    sk_sp<SkImage> m_decodedImage;
++    uint32_t m_videoWidth { 0 };
++    uint32_t m_videoHeight { 0 };
++    bool m_loggedFirstDecode { false };
++};
++
++} // namespace WebCore
++
++#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.cpp
+@@ -0,0 +1,391 @@
++/*
++ * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.
++ */
++
++#include "config.h"
++#include "LumonVideoBackdrop.h"
++
++#if USE(COORDINATED_GRAPHICS) && USE(SKIA)
++
++#include "GLDisplay.h"
++#include "LumonVframeShader.h"
++#include "PlatformDisplay.h"
++#include <algorithm>
++#include <cerrno>
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <drm_fourcc.h>
++#include <epoxy/egl.h>
++#include <epoxy/gl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
++#include <skia/core/SkCanvas.h>
++#include <skia/core/SkColorSpace.h>
++#include <skia/core/SkPaint.h>
++#include <skia/core/SkSurface.h>
++#include <skia/effects/SkRuntimeEffect.h>
++#include <skia/gpu/ganesh/GrBackendSurface.h>
++#include <skia/gpu/ganesh/GrDirectContext.h>
++#include <skia/gpu/ganesh/SkImageGanesh.h>
++#include <skia/gpu/ganesh/SkSurfaceGanesh.h>
++#include <skia/gpu/ganesh/gl/GrGLBackendSurface.h>
++#include <skia/gpu/ganesh/gl/GrGLTypes.h>
++WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
++#include <wtf/NeverDestroyed.h>
++
++namespace WebCore {
++
++static constexpr uint32_t kFrameMagic = 0x4C564631; // "LVF1"
++static constexpr uint32_t kVfdFormatNV21 = 2;
++
++static sk_sp<SkRuntimeEffect> vframeEffect()
++{
++    static NeverDestroyed<sk_sp<SkRuntimeEffect>> effect = [] {
++        auto result = SkRuntimeEffect::MakeForShader(SkString(lumonVframeSkSL));
++        if (!result.effect)
++            WTFLogAlways("lumon-video: vframe shader failed to compile: %s", result.errorText.c_str());
++        return result.effect;
++    }();
++    return effect.get();
++}
++
++LumonVideoBackdrop& LumonVideoBackdrop::singleton()
++{
++    static NeverDestroyed<LumonVideoBackdrop> instance;
++    return instance.get();
++}
++
++LumonVideoBackdrop::LumonVideoBackdrop()
++{
++    const char* socketPath = getenv("LUMON_VIDEO_SOCKET");
++    if (!socketPath || !*socketPath)
++        return;
++    std::thread([this, path = std::string(socketPath)] {
++        readerLoop(path.c_str());
++    }).detach();
++}
++
++void LumonVideoBackdrop::setNotify(Function<void()>&& notify)
++{
++    std::lock_guard<std::mutex> locker(m_notifyLock);
++    m_notify = WTF::move(notify);
++}
++
++void LumonVideoBackdrop::releaseGpuResources()
++{
++    m_decodedImage = nullptr;
++    m_videoWidth = 0;
++    m_videoHeight = 0;
++}
++
++void LumonVideoBackdrop::sendDemandByteLocked(int sockFd, bool needed)
++{
++    if (sockFd < 0)
++        return;
++    uint8_t byte = needed ? 1 : 0;
++    (void)send(sockFd, &byte, 1, MSG_NOSIGNAL | MSG_DONTWAIT);
++}
++
++void LumonVideoBackdrop::setDemand(bool needed)
++{
++    std::lock_guard<std::mutex> locker(m_lock);
++    if (m_demand == needed)
++        return;
++    m_demand = needed;
++    sendDemandByteLocked(m_sockFd, needed);
++}
++
++void LumonVideoBackdrop::readerLoop(const char* socketPath)
++{
++    while (true) {
++        int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++        if (fd < 0) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(500));
++            continue;
++        }
++        struct sockaddr_un addr { };
++        addr.sun_family = AF_UNIX;
++        if (strlen(socketPath) >= sizeof(addr.sun_path)) {
++            close(fd);
++            return;
++        }
++        strncpy(addr.sun_path, socketPath, sizeof(addr.sun_path) - 1);
++        if (connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) < 0) {
++            close(fd);
++            std::this_thread::sleep_for(std::chrono::milliseconds(200));
++            continue;
++        }
++
++        {
++            std::lock_guard<std::mutex> locker(m_lock);
++            m_sockFd = fd;
++            sendDemandByteLocked(fd, m_demand);
++        }
++
++        while (true) {
++            FrameMsg msg { };
++            struct iovec iov { &msg, sizeof(msg) };
++            alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int) * 2)] { };
++            struct msghdr hdr { };
++            hdr.msg_iov = &iov;
++            hdr.msg_iovlen = 1;
++            hdr.msg_control = control;
++            hdr.msg_controllen = sizeof(control);
++
++            ssize_t n = recvmsg(fd, &hdr, MSG_CMSG_CLOEXEC);
++            if (n <= 0) {
++                if (n < 0 && errno == EINTR)
++                    continue;
++                break;
++            }
++
++            int fds[2] = { -1, -1 };
++            int fdCount = 0;
++            for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&hdr); cmsg; cmsg = CMSG_NXTHDR(&hdr, cmsg)) {
++                if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
++                    size_t dataBytes = cmsg->cmsg_len - CMSG_LEN(0);
++                    int count = static_cast<int>(dataBytes / sizeof(int));
++                    int* received = reinterpret_cast<int*>(CMSG_DATA(cmsg));
++                    for (int i = 0; i < count; ++i) {
++                        if (fdCount < 2)
++                            fds[fdCount++] = received[i];
++                        else
++                            close(received[i]);
++                    }
++                }
++            }
++
++            if (static_cast<size_t>(n) != sizeof(msg) || msg.magic != kFrameMagic) {
++                for (int i = 0; i < fdCount; ++i)
++                    close(fds[i]);
++                continue;
++            }
++
++            if (msg.active && fdCount == 2) {
++                {
++                    std::lock_guard<std::mutex> locker(m_lock);
++                    if (m_pendingYFd >= 0)
++                        close(m_pendingYFd);
++                    if (m_pendingUvFd >= 0)
++                        close(m_pendingUvFd);
++                    m_pendingMsg = msg;
++                    m_pendingYFd = fds[0];
++                    m_pendingUvFd = fds[1];
++                    m_pendingValid = true;
++                    m_pendingClear = false;
++                    m_generation.fetch_add(1, std::memory_order_release);
++                }
++            } else {
++                for (int i = 0; i < fdCount; ++i)
++                    close(fds[i]);
++                {
++                    std::lock_guard<std::mutex> locker(m_lock);
++                    if (m_pendingYFd >= 0)
++                        close(m_pendingYFd);
++                    if (m_pendingUvFd >= 0)
++                        close(m_pendingUvFd);
++                    m_pendingYFd = -1;
++                    m_pendingUvFd = -1;
++                    m_pendingValid = false;
++                    m_pendingClear = true;
++                    m_generation.fetch_add(1, std::memory_order_release);
++                }
++            }
++
++            std::lock_guard<std::mutex> notifyLocker(m_notifyLock);
++            if (m_notify)
++                m_notify();
++        }
++
++        {
++            std::lock_guard<std::mutex> locker(m_lock);
++            if (m_sockFd == fd)
++                m_sockFd = -1;
++        }
++        close(fd);
++        std::this_thread::sleep_for(std::chrono::milliseconds(200));
++    }
++}
++
++bool LumonVideoBackdrop::decodePending(const FrameMsg& msg, int yFd, int uvFd)
++{
++    auto closeFds = [&] {
++        if (yFd >= 0)
++            close(yFd);
++        if (uvFd >= 0)
++            close(uvFd);
++    };
++
++    auto effect = vframeEffect();
++    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
++    if (!effect || !grContext || !msg.width || !msg.height) {
++        closeFds();
++        return false;
++    }
++
++    const uint32_t texels = (msg.width + 3) / 4;
++    const uint32_t chromaRows = (msg.height + 1) / 2;
++    auto& glDisplay = PlatformDisplay::sharedDisplay().glDisplay();
++
++    auto importPlane = [&](int fd, uint32_t offset, uint32_t pitch, uint32_t rows) -> EGLImage {
++        Vector<EGLAttrib> attribs {
++            EGL_WIDTH, static_cast<EGLAttrib>(texels),
++            EGL_HEIGHT, static_cast<EGLAttrib>(rows),
++            EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLAttrib>(DRM_FORMAT_ABGR8888),
++            EGL_DMA_BUF_PLANE0_FD_EXT, static_cast<EGLAttrib>(fd),
++            EGL_DMA_BUF_PLANE0_OFFSET_EXT, static_cast<EGLAttrib>(offset),
++            EGL_DMA_BUF_PLANE0_PITCH_EXT, static_cast<EGLAttrib>(pitch),
++            EGL_NONE
++        };
++        return glDisplay.createImage(EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
++    };
++
++    EGLImage yEgl = importPlane(yFd, msg.yOffset, msg.yPitch, msg.height);
++    EGLImage uvEgl = yEgl ? importPlane(uvFd, msg.uvOffset, msg.uvPitch, chromaRows) : EGL_NO_IMAGE;
++    if (!yEgl || !uvEgl) {
++        if (yEgl)
++            glDisplay.destroyImage(yEgl);
++        if (uvEgl)
++            glDisplay.destroyImage(uvEgl);
++        closeFds();
++        return false;
++    }
++
++    GLuint textures[2] = { 0, 0 };
++    glGenTextures(2, textures);
++    auto bindImage = [](GLuint tex, EGLImage img) {
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, img);
++    };
++    bindImage(textures[0], yEgl);
++    bindImage(textures[1], uvEgl);
++    glBindTexture(GL_TEXTURE_2D, 0);
++    grContext->resetContext(kTextureBinding_GrGLBackendState);
++
++    GrGLTextureInfo yInfo { GL_TEXTURE_2D, textures[0], GL_RGBA8 };
++    GrGLTextureInfo uvInfo { GL_TEXTURE_2D, textures[1], GL_RGBA8 };
++    auto yBackend = GrBackendTextures::MakeGL(static_cast<int>(texels), static_cast<int>(msg.height), skgpu::Mipmapped::kNo, yInfo);
++    auto uvBackend = GrBackendTextures::MakeGL(static_cast<int>(texels), static_cast<int>(chromaRows), skgpu::Mipmapped::kNo, uvInfo);
++    // Null color space so eval() reads the raw 4 bytes of each texel untouched.
++    auto yImage = SkImages::BorrowTextureFrom(grContext, yBackend, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
++    auto uvImage = SkImages::BorrowTextureFrom(grContext, uvBackend, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
++
++    bool ok = false;
++    if (yImage && uvImage) {
++        auto outInfo = SkImageInfo::Make(static_cast<int>(msg.width), static_cast<int>(msg.height), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
++        auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kYes, outInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
++        if (surface) {
++            const bool swapUv = (msg.format == kVfdFormatNV21) != ((msg.yEndian & 1) != 0);
++            const SkSamplingOptions nearest(SkFilterMode::kNearest, SkMipmapMode::kNone);
++            SkRuntimeShaderBuilder builder(effect);
++            builder.child("ty") = yImage->makeShader(nearest);
++            builder.child("tuv") = uvImage->makeShader(nearest);
++            builder.uniform("geom") = SkV4 { static_cast<float>(msg.width), static_cast<float>(msg.height), static_cast<float>(texels), static_cast<float>(chromaRows) };
++            builder.uniform("flags") = SkV4 { swapUv ? 1.f : 0.f, msg.range ? 1.f : 0.f, static_cast<float>(msg.matrix), static_cast<float>(msg.yEndian & 7) };
++            builder.uniform("tone") = (msg.signal == 1) ? 1.f : 0.f;
++
++            SkPaint paint;
++            paint.setShader(builder.makeShader());
++            paint.setBlendMode(SkBlendMode::kSrc);
++            surface->getCanvas()->drawRect(SkRect::MakeIWH(static_cast<int>(msg.width), static_cast<int>(msg.height)), paint);
++            // Wait for the GPU decode to finish reading the dma-bufs before closing their descriptors.
++            grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
++            m_decodedImage = surface->makeImageSnapshot();
++            m_videoWidth = msg.videoWidth ? msg.videoWidth : msg.width;
++            m_videoHeight = msg.videoHeight ? msg.videoHeight : msg.height;
++            ok = static_cast<bool>(m_decodedImage);
++            if (ok && !m_loggedFirstDecode) {
++                m_loggedFirstDecode = true;
++                WTFLogAlways("lumon-video: decoded first frame %ux%u (video %ux%u, fmt %u, endian %u, signal %u)",
++                    msg.width, msg.height, m_videoWidth, m_videoHeight, msg.format, msg.yEndian, msg.signal);
++            }
++        }
++    }
++
++    yImage = nullptr;
++    uvImage = nullptr;
++    glDeleteTextures(2, textures);
++    glDisplay.destroyImage(yEgl);
++    glDisplay.destroyImage(uvEgl);
++    closeFds();
++    grContext->resetContext(kTextureBinding_GrGLBackendState);
++    return ok;
++}
++
++void LumonVideoBackdrop::paint(SkCanvas& canvas, const FloatSize& viewportSize)
++{
++    FrameMsg msg { };
++    int yFd = -1;
++    int uvFd = -1;
++    bool hasPending = false;
++    bool shouldClear = false;
++    {
++        std::lock_guard<std::mutex> locker(m_lock);
++        if (m_pendingClear) {
++            shouldClear = true;
++            m_pendingClear = false;
++        }
++        if (m_pendingValid) {
++            msg = m_pendingMsg;
++            yFd = m_pendingYFd;
++            uvFd = m_pendingUvFd;
++            m_pendingYFd = -1;
++            m_pendingUvFd = -1;
++            m_pendingValid = false;
++            hasPending = true;
++        }
++    }
++
++    if (shouldClear) {
++        m_decodedImage = nullptr;
++        m_videoWidth = 0;
++        m_videoHeight = 0;
++    }
++    if (hasPending)
++        decodePending(msg, yFd, uvFd);
++
++    if (!m_decodedImage || viewportSize.isEmpty())
++        return;
++
++    SkPaint bgPaint;
++    bgPaint.setColor(SK_ColorBLACK);
++    bgPaint.setBlendMode(SkBlendMode::kSrcOver);
++    canvas.drawRect(SkRect::MakeWH(viewportSize.width(), viewportSize.height()), bgPaint);
++
++    const float vw = static_cast<float>(m_videoWidth ? m_videoWidth : m_decodedImage->width());
++    const float vh = static_cast<float>(m_videoHeight ? m_videoHeight : m_decodedImage->height());
++    const float scale = std::min(viewportSize.width() / vw, viewportSize.height() / vh);
++    const float dstW = vw * scale;
++    const float dstH = vh * scale;
++    const float dstX = (viewportSize.width() - dstW) * 0.5f;
++    const float dstY = (viewportSize.height() - dstH) * 0.5f;
++
++    SkPaint imgPaint;
++    imgPaint.setBlendMode(SkBlendMode::kSrcOver);
++    canvas.drawImageRect(m_decodedImage.get(), SkRect::MakeXYWH(dstX, dstY, dstW, dstH), SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kNone), &imgPaint);
++}
++
++} // namespace WebCore
++
++#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+@@ -217,6 +217,7 @@ private:
+         TransformationMatrix accumulatedReplicaTransform;
+         RefPtr<SkiaCompositingLayer> paintingBackdropForLayer;
+         bool skipAfterBackdrop { false };
++        FloatSize viewportSize;
+         SkiaCompositingLayerImageSetBatch imageSetBatch;
+ 
+         // Painting a backdrop walks the backdrop root's subtree, which reaches the earlier backdrop-filter
+@@ -399,6 +400,7 @@ private:
+     std::unique_ptr<LayerRectTracker> m_layerRectTracker;
+     uint64_t m_layerRectID { 0 };
+     bool m_groupPropertyChanged { false };
++    uint64_t m_lastVideoGeneration { 0 };
+ #endif
+ };
+ 
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -35,6 +35,7 @@
+ #include "CoordinatedTileBuffer.h"
+ #include "FilterOperations.h"
+ #include "FontCache.h"
++#include "LumonVideoBackdrop.h"
+ #include "PlatformDisplay.h"
+ #include "Region.h"
+ #include "SkiaBackingStore.h"
+@@ -591,6 +592,16 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+ 
+         m_layerRectTracker->damageStaleLayerRectsAndAdvanceEntries(*frameDamage);
+         resolveBackdropDamage(collectContext.collectState->backdropRectsInFrame, *frameDamage);
++
++        auto& videoBackdrop = LumonVideoBackdrop::singleton();
++        const bool hasBackdrops = !collectContext.collectState->backdropRectsInFrame.isEmpty();
++        videoBackdrop.setDemand(hasBackdrops);
++        const uint64_t videoGen = videoBackdrop.generation();
++        if (videoGen != m_lastVideoGeneration) {
++            m_lastVideoGeneration = videoGen;
++            for (const auto& rect : collectContext.collectState->backdropRectsInFrame)
++                frameDamage->add(rect);
++        }
+     }
+ #else
+     UNUSED_PARAM(frameDamage);
+@@ -637,6 +648,8 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+ 
+         PaintContext context;
+         context.compositingDamageRegion = WTF::move(damageRegion);
++        const auto baseSize = canvas.getBaseLayerSize();
++        context.viewportSize = FloatSize(baseSize.width(), baseSize.height());
+ 
+         recursivePaint(canvas, context);
+         context.imageSetBatch.flushIfNeeded(canvas);
+@@ -1272,7 +1285,17 @@ void SkiaCompositingLayer::paintBackdrop(SkCanvas& canvas, PaintContext& context
+         SetForScope scopedBlendMode(context.blendMode, std::nullopt);
+         SetForScope scopedReplicaTransform(context.accumulatedReplicaTransform, TransformationMatrix());
+         SetForScope scopedSkipAfterBackdrop(context.skipAfterBackdrop, false);
+-        backdropRoot()->paintSelfAndChildren(canvas, context);
++        auto root = backdropRoot();
++        if (!context.viewportSize.isEmpty()) {
++            SkAutoCanvasRestore videoRestore(&canvas, true);
++            TransformationMatrix toRoot;
++            for (auto* layer = root.ptr(); layer && layer->m_parent; layer = layer->m_parent)
++                toRoot = layer->m_transforms.combined * toRoot;
++            if (auto inv = toRoot.to2dTransform().inverse())
++                canvas.concat(SkM44(*inv));
++            LumonVideoBackdrop::singleton().paint(canvas, context.viewportSize);
++        }
++        root->paintSelfAndChildren(canvas, context);
+     };
+ 
+     // A layer plane that maps to zero area paints nothing - so we can skip the subtree paint.
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -37,6 +37,7 @@
+ #include <WebCore/CoordinatedPlatformLayer.h>
+ #include <WebCore/Damage.h>
+ #include <WebCore/FontCache.h>
++#include <WebCore/LumonVideoBackdrop.h>
+ #include <WebCore/Page.h>
+ #include <WebCore/PlatformDisplay.h>
+ #include <WebCore/Settings.h>
+@@ -128,6 +129,9 @@ ThreadedCompositor::ThreadedCompositor(Client& client, WebPage& webPage, LayerTr
+         if (m_useSkia) {
+             PlatformDisplay::sharedDisplay().setSkiaGLContextForCurrentThread(WTF::move(context));
+             m_threadSafeGrContext = PlatformDisplay::sharedDisplay().skiaGrContext()->threadSafeProxy();
++            WebCore::LumonVideoBackdrop::singleton().setNotify([this] {
++                this->requestComposition(WebCore::CompositionReason::VideoFrame);
++            });
+         } else {
+             m_context = WTF::move(context);
+             m_textureMapper = TextureMapper::create();
+@@ -168,8 +172,11 @@ void ThreadedCompositor::invalidate()
+         m_textureMapper = nullptr;
+         m_surface->willDestroyGLContext();
+         m_context = nullptr;
+-        if (m_useSkia)
++        if (m_useSkia) {
++            WebCore::LumonVideoBackdrop::singleton().setNotify(nullptr);
++            WebCore::LumonVideoBackdrop::singleton().releaseGpuResources();
+             PlatformDisplay::sharedDisplay().setSkiaGLContextForCurrentThread(nullptr);
++        }
+     });
+     m_sceneState = nullptr;
+     m_layerTreeHost = nullptr;

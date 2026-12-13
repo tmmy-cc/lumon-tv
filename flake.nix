@@ -64,6 +64,7 @@
             "0001-filter-operation-lumon-glass.patch"
             "0002-css-lumon-glass-function.patch"
             "0003-skia-lumon-glass-backdrop-filter.patch"
+            "0004-skia-lumon-video-backdrop.patch"
           ];
           pkgsNix = import inputs.nixpkgs {
             inherit system;
@@ -84,6 +85,7 @@
               mkWebkit = { patches, ccacheDir ? null, precompiledHeaders ? true }: pkgsNix.callPackage ./nix/wpewebkit.nix {
                 inherit libepoxy patches ccacheDir precompiledHeaders;
                 lumonGlassSksl = if patches == [ ] then null else ./ui/src/shaders/glass.sksl;
+                lumonVframeSksl = if patches == [ ] then null else ./ui/src/shaders/vframe.sksl;
               };
               wpewebkit-glass = mkWebkit { patches = webkitPatches; inherit ccacheDir; precompiledHeaders = ccacheDir == null; };
               lumon-shell-nix = pkgsNix.callPackage ./nix/lumon-shell.nix {
