@@ -742,7 +742,34 @@ Forwarded: not-needed
      };
  
      // A layer plane that maps to zero area paints nothing - so we can skip the subtree paint.
-@@ -1392,6 +1441,8 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+@@ -1375,23 +1424,32 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
+-    const auto scale = filterSurfaceScale(context);
++    auto scale = filterSurfaceScale(context);
+ 
+     // Align the surface with the device pixels if possible, so the result needs no resampling.
+-    const auto deviceAlignedTransform = alignment == FilterSurfaceAlignment::DevicePixels ? computeDeviceAlignedSurfaceTransform(TransformationMatrix(canvas.getLocalToDevice()).multiply(layerTransform), localBounds) : std::nullopt;
+-    const auto layerToScaled = deviceAlignedTransform.value_or(SkMatrix::Scale(scale.width(), scale.height()));
++    auto deviceAlignedTransform = alignment == FilterSurfaceAlignment::DevicePixels ? computeDeviceAlignedSurfaceTransform(TransformationMatrix(canvas.getLocalToDevice()).multiply(layerTransform), localBounds) : std::nullopt;
++    auto layerToScaled = deviceAlignedTransform.value_or(SkMatrix::Scale(scale.width(), scale.height()));
++    if (!layerToScaled.isTranslate() && !layerPaint.refImageFilter()->makeWithLocalMatrix(layerToScaled)) {
++        // SkRuntimeImageFilter only supports translate-only local matrices; render at 1:1 layer scale
++        // and let drawFiltered apply the layer transform with linear sampling.
++        deviceAlignedTransform = std::nullopt;
++        scale = { 1, 1 };
++        layerToScaled = SkMatrix::I();
++    }
+     const FloatRect scaledBounds = layerToScaled.mapRect(localBounds);
+ 
+     // A surface larger than that loses what is beyond it, as in Chromium.
+     const int maxSurfaceSize = maxFilterSurfaceSize();
+     auto surfaceRect = enclosingIntRect(scaledBounds);
+     surfaceRect.setWidth(std::min(surfaceRect.width(), maxSurfaceSize));
+     surfaceRect.setHeight(std::min(surfaceRect.height(), maxSurfaceSize));
+     if (surfaceRect.isEmpty())
+         return;
+ 
+     // Filter parameters are in layer units, the surface is in scaled pixels relative to its origin.
      auto layerToSurface = layerToScaled;
      layerToSurface.postTranslate(-surfaceRect.x(), -surfaceRect.y());
      auto filter = layerPaint.refImageFilter()->makeWithLocalMatrix(layerToSurface);
