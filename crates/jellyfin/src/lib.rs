@@ -6,9 +6,11 @@
 
 mod model;
 mod sync;
+mod ws;
 
-pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaStream, SubtitleTrack, VideoTrack};
+pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaStream, SubtitleTrack, UserData, VideoTrack};
 pub use sync::{Delta, Library};
+pub use ws::{UserDataUpdate, WsClient, WsEvent};
 
 use model::ApiItem;
 use serde::Deserialize;
@@ -178,9 +180,9 @@ impl Client {
         }
     }
 
-    /// Ids of every movie and series on the server.
-    pub fn all_ids(&self) -> Result<HashSet<String>> {
-        let mut ids = HashSet::new();
+    /// Ids and current `UserData` (watched flag, resume position, last-played timestamp) of every movie and series.
+    pub fn all_user_data(&self) -> Result<std::collections::HashMap<String, UserData>> {
+        let mut out = std::collections::HashMap::new();
         let mut start = 0usize;
         loop {
             let start_text = start.to_string();
@@ -199,12 +201,19 @@ impl Client {
                 .call()?
                 .into_json()?;
             let count = page.items.len();
-            ids.extend(page.items.into_iter().map(|item| item.id.to_lowercase()));
+            for item in page.items {
+                out.insert(item.id.to_lowercase(), item.user_data.unwrap_or_default());
+            }
             start += count;
             if count == 0 || start >= page.total_record_count {
-                return Ok(ids);
+                return Ok(out);
             }
         }
+    }
+
+    /// Ids of every movie and series on the server.
+    pub fn all_ids(&self) -> Result<HashSet<String>> {
+        Ok(self.all_user_data()?.into_keys().collect())
     }
 
     /// The movies and series the user marked as favourites.
@@ -249,6 +258,59 @@ impl Client {
         let request = if played { self.agent.post(&url) } else { self.agent.delete(&url) };
         request.set("X-Emby-Token", &self.token).query("userId", &self.user_id).call()?;
         Ok(())
+    }
+
+    /// Reports playback start to Jellyfin so active sessions and "Played Recently" stay in sync across clients.
+    pub fn report_playback_start(&self, id: &str, position_ms: u64) -> Result<()> {
+        let ticks = position_ms.saturating_mul(10_000);
+        self.agent
+            .post(&format!("{}/Sessions/Playing", self.base))
+            .set("X-Emby-Authorization", AUTH_HEADER)
+            .set("X-Emby-Token", &self.token)
+            .send_json(serde_json::json!({
+                "ItemId": id,
+                "PositionTicks": ticks,
+                "IsPaused": false,
+                "CanSeek": true,
+                "PlayMethod": "DirectPlay",
+            }))?;
+        Ok(())
+    }
+
+    /// Reports live playback progress / pause state to Jellyfin.
+    pub fn report_playback_progress(&self, id: &str, position_ms: u64, paused: bool) -> Result<()> {
+        let ticks = position_ms.saturating_mul(10_000);
+        self.agent
+            .post(&format!("{}/Sessions/Playing/Progress", self.base))
+            .set("X-Emby-Authorization", AUTH_HEADER)
+            .set("X-Emby-Token", &self.token)
+            .send_json(serde_json::json!({
+                "ItemId": id,
+                "PositionTicks": ticks,
+                "IsPaused": paused,
+                "CanSeek": true,
+                "PlayMethod": "DirectPlay",
+            }))?;
+        Ok(())
+    }
+
+    /// Reports playback stop to Jellyfin so resume points and watched/recently-played lists update immediately.
+    pub fn report_playback_stopped(&self, id: &str, position_ms: u64) -> Result<()> {
+        let ticks = position_ms.saturating_mul(10_000);
+        self.agent
+            .post(&format!("{}/Sessions/Playing/Stopped", self.base))
+            .set("X-Emby-Authorization", AUTH_HEADER)
+            .set("X-Emby-Token", &self.token)
+            .send_json(serde_json::json!({
+                "ItemId": id,
+                "PositionTicks": ticks,
+            }))?;
+        Ok(())
+    }
+
+    /// Connects a WebSocket to this Jellyfin server for real-time `UserDataChanged` and `LibraryChanged` events.
+    pub fn connect_websocket(&self) -> Result<WsClient> {
+        WsClient::connect(&self.base, &self.token, "lumon-coreelec")
     }
 
     /// URL of the original file; the server answers range requests, which the player uses to seek.

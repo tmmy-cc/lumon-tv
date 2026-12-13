@@ -158,6 +158,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
             } else if let Ok(item) = client.item(&play_id) {
                 options.start_us = crate::progress::start_ms(item.resume_ms) * 1000;
             }
+            let _ = client.report_playback_start(&play_id, options.start_us / 1000);
             *state.playing.lock().unwrap() = Some(play_id.clone());
         }
         let mut slot = player.lock().unwrap();

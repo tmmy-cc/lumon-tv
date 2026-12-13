@@ -1,4 +1,4 @@
-use crate::{Client, Item, Result};
+use crate::{Client, Item, Result, UserData, UserDataUpdate};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -50,6 +50,44 @@ impl Library {
         }
     }
 
+    /// Applies a `UserData` snapshot from Jellyfin (polling sync) to an existing library item.
+    fn apply_user_data(&mut self, id: &str, user: &UserData) {
+        if let Some(item) = self.items.get_mut(id) {
+            item.played = user.played.unwrap_or(false);
+            item.resume_ms = user.playback_position_ticks.filter(|t| *t > 0).map(|t| t as u64 / 10_000);
+            item.progress = user
+                .played_percentage
+                .filter(|p| *p > 0.0 && *p < 100.0)
+                .map(|p| p / 100.0)
+                .or_else(|| match (item.resume_ms, item.runtime_min) {
+                    (Some(ms), Some(min)) if min > 0 => Some((ms as f64 / (min as f64 * 60_000.0)).clamp(0.0, 1.0)),
+                    _ => None,
+                });
+            item.unwatched = user.unplayed_item_count.filter(|n| *n > 0);
+            item.last_played = user.last_played_date.clone();
+        }
+    }
+
+    /// Applies a real-time `UserDataChanged` push update from the Jellyfin WebSocket.
+    pub fn apply_user_data_update(&mut self, update: &UserDataUpdate) -> bool {
+        let Some(item) = self.items.get_mut(&update.item_id) else {
+            return false;
+        };
+        item.played = update.played;
+        item.resume_ms = update.resume_ms.filter(|ms| *ms > 0);
+        item.progress = match (item.resume_ms, item.runtime_min) {
+            (Some(ms), Some(min)) if min > 0 => Some((ms as f64 / (min as f64 * 60_000.0)).clamp(0.0, 1.0)),
+            _ => None,
+        };
+        if update.unwatched.is_some() || item.kind == "series" {
+            item.unwatched = update.unwatched;
+        }
+        if update.last_played.is_some() {
+            item.last_played = update.last_played.clone();
+        }
+        true
+    }
+
     /// Every item of the library, in no particular order.
     pub fn iter(&self) -> impl Iterator<Item = &Item> {
         self.items.values()
@@ -73,9 +111,9 @@ impl Library {
             self.schema = SCHEMA;
         }
         let changed = client.items_since(self.last_sync.as_deref())?;
-        let ids = client.all_ids()?;
+        let user_data = client.all_user_data()?;
 
-        let removed: Vec<String> = self.items.keys().filter(|id| !ids.contains(*id)).cloned().collect();
+        let removed: Vec<String> = self.items.keys().filter(|id| !user_data.contains_key(*id)).cloned().collect();
         for id in &removed {
             self.items.remove(id);
         }
@@ -84,6 +122,11 @@ impl Library {
         let upserted = changed.len();
         for item in changed {
             self.items.insert(item.id.clone(), item);
+        }
+        // Reconcile watched flags, resume positions and last-played timestamps even for items
+        // whose metadata DateLastSaved did not change (e.g. watched/resumed on another client).
+        for (id, data) in &user_data {
+            self.apply_user_data(id, data);
         }
         if newest.is_some() {
             self.last_sync = newest;

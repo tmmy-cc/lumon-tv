@@ -43,6 +43,7 @@ pub struct UserData {
     pub unplayed_item_count: Option<u32>,
     pub played: Option<bool>,
     pub playback_position_ticks: Option<i64>,
+    pub last_played_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -128,6 +129,9 @@ pub struct Item {
     /// ISO timestamp of when the title was added to the library: the order of "Recently Added".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<String>,
+    /// ISO timestamp of when the user last played this item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<String>,
 }
 
 impl Item {
@@ -174,6 +178,7 @@ impl From<ApiItem> for Item {
             unwatched: user.unplayed_item_count.filter(|n| *n > 0),
             saved: api.date_last_saved,
             added: api.date_created,
+            last_played: user.last_played_date,
         }
     }
 }

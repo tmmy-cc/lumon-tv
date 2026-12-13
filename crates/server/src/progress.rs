@@ -86,6 +86,12 @@ pub fn save_current(app: &App, final_save: bool) {
         Some(Outcome::Reset) if !final_save => None,
         other => other,
     };
+    if final_save || state == "ended" {
+        let stop_ms = if matches!(outcome, Some(Outcome::Reset)) { 0 } else { position_ms };
+        let _ = client.report_playback_stopped(&id, stop_ms);
+    } else {
+        let _ = client.report_playback_progress(&id, position_ms, state == "paused");
+    }
     if let Some(outcome) = outcome {
         record(app, &client, &id, outcome);
     }

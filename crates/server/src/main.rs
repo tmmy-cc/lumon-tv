@@ -318,6 +318,50 @@ async fn main() {
             }
         });
     }
+    // Real-time Jellyfin WebSocket listener for UserDataChanged and LibraryChanged push events.
+    {
+        let (client, library, cache, resync) = (client.clone(), library.clone(), cache.clone(), resync.clone());
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(2);
+            loop {
+                let Some(current) = client.read().unwrap().clone() else {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                };
+                let (library, cache, resync_inner) = (library.clone(), cache.clone(), resync.clone());
+                let res = tokio::task::spawn_blocking(move || -> jellyfin::Result<()> {
+                    let mut ws = current.connect_websocket()?;
+                    eprintln!("jellyfin ws: connected");
+                    loop {
+                        match ws.next_event()? {
+                            Some(jellyfin::WsEvent::UserDataChanged(updates)) => {
+                                let mut lib = library.write().unwrap();
+                                let mut changed = false;
+                                for u in &updates {
+                                    if lib.apply_user_data_update(u) {
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    let _ = lib.save(&cache);
+                                }
+                            }
+                            Some(jellyfin::WsEvent::LibraryChanged) => {
+                                resync_inner.notify_one();
+                            }
+                            Some(jellyfin::WsEvent::KeepAlive) | None => {}
+                        }
+                    }
+                })
+                .await;
+                if let Ok(Err(e)) = res {
+                    eprintln!("jellyfin ws: disconnected ({e}), reconnecting in {}s", backoff.as_secs());
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+            }
+        });
+    }
 
     let ratings_path = env("LUMON_RATINGS").map(PathBuf::from);
     let ratings = Arc::new(RwLock::new(ratings_path.as_deref().map(ratings::Cache::load).unwrap_or_default()));
