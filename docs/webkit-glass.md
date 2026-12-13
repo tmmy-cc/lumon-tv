@@ -126,13 +126,13 @@ tools/nix/linux-builder.sh export lumon-wpe-closure build/lumon-wpe.tar.gz
 | `lumon-wpe-closure` | the closure of `lumon-shell-nix` as `lumon-wpe.tar.gz`: 77 store paths, 437 MB, 149 MB compressed (`wpewebkit` 159 MB, Mali 49 MB, glibc 48 MB, ICU 40 MB, glib 18 MB) |
 
 The release build compiles everything in about 24 minutes. For work on the patches and the shader, the incremental build below rebuilds
-the library in about 80 seconds.
+the library in about 10 seconds.
 
 ## Incremental build
 
 The release build compiles 8860 ninja steps in 24 minutes whatever the change. `tools/nix/linux-builder.sh dev` keeps one source tree and
 one build directory in the Docker volume `lumon-webkit-dev`, so a change of a patch or of the shader recompiles the files it touches and
-links the library again (about 80 seconds).
+links the library again (about 10 seconds).
 
 ```sh
 tools/nix/linux-builder.sh dev build        # sync the tree with tools/webkit/patches and glass.sksl, configure once, ninja
@@ -149,10 +149,11 @@ tools/nix/linux-builder.sh dev status       # the commits of the tree, the ccach
 ### What it is made of
 
 - **Environment.** `devShells.aarch64-linux.webkit` of `flake.nix` is the derivation of `wpewebkit-glass` with its phases not run
-  (`overrideAttrs` adds gdb, git, patchelf, strace, tar and xz). The compiler, the hooks (`separateDebugInfo` among them), the inputs,
-  `cmakeFlags` and the patches are the ones of the release package, so there is one list of each. `linux-builder.sh dev` writes the
-  environment with `nix print-dev-env` on every call and sources `tools/webkit/dev-build.sh` in it, which runs the functions `unpackPhase`,
-  `patchPhase` and `cmakeConfigurePhase` of that derivation.
+  (`overrideAttrs` adds gdb, git, `llvmPackages.bintools`, patchelf, strace, tar and xz, and passes `-fuse-ld=lld` in the linker flags).
+  The compiler, the hooks (`separateDebugInfo` among them), the inputs, `cmakeFlags` and the patches are the ones of the release package,
+  so there is one list of each; linking uses wrapped `lld` for fast rebuilds while the release package keeps GNU ld. `linux-builder.sh dev`
+  writes the environment with `nix print-dev-env` on every call and sources `tools/webkit/dev-build.sh` in it, which runs the functions
+  `unpackPhase`, `patchPhase` and `cmakeConfigurePhase` of that derivation.
 - **Source tree.** `/work/wpewebkit-2.54.3` is a git repository: the tag `upstream` is the tarball and the tag `base` is the tree after
   `postPatch` (the shebang rewriting). `sync` builds the tree for `tools/webkit/patches/*.patch` in a temporary index with `git apply
   --cached`, then writes it with `git read-tree -m -u`, which rewrites the files whose content differs and no others, and commits the
@@ -188,28 +189,28 @@ tools/nix/linux-builder.sh dev status       # the commits of the tree, the ccach
 `dev compare` takes the library of the build (debug stripped) and `libWPEWebKit-2.0.so.1.11.6` of the pure `wpewebkit-glass`. The
 unified and the non-unified build compile different units, so the files are not byte-identical; the comparison is by what the library is.
 
-| | devshell (not unified) | `wpewebkit-glass` (unified) |
+| | devshell (not unified, lld) | `wpewebkit-glass` (unified, GNU ld) |
 |---|---|---|
-| file size | 162 410 288 | 162 009 784 (+0.25 %) |
+| file size | 162 328 520 | 162 009 784 (+0.20 %) |
 | defined dynamic symbols | 1335 | 1335, the same names |
-| undefined dynamic symbols | 2258 | 2258, the same names |
+| undefined dynamic symbols | 2257 | 2258 (`lld` omits the unused `__environ@GLIBC_2.17`) |
 | needed libraries | the same | the same |
 | `LumonGlass` symbols in the symbol table | 43 | 43 |
 | text of `glass.sksl` in the library | equal | equal |
-| `.text`, `.rodata`, `.eh_frame` | 88.33 MB, 4.44 MB, 11.32 MB | -0.43 %, -0.90 %, +1.00 % |
+| `.text`, `.rodata`, `.eh_frame` | 88.33 MB, 4.40 MB, 11.32 MB | -0.43 %, -1.77 %, +0.92 % |
 
 ### Numbers
 
 Colima VM with 8 CPUs and 22 GB, `-j7`, WPE WebKit 2.54.3 with the three patches.
 
-| Devshell, 16 017 ninja steps (not unified) | time |
+| Devshell, 16 017 ninja steps (not unified, lld) | time |
 |---|---|
 | tree setup (unpack, git, shebangs) | 10 s |
 | first full build | 75 min 36 s (ninja 4535 s) |
 | rebuild after no change | 2 to 3 s |
-| rebuild after one line of `glass.sksl` | 79 s: the header changes, `SkiaCompositingLayerFilters.cpp` compiles in 2 s, `libWPEWebKit` links in 70 s, four small binaries link |
-| rebuild after one line of the glass C++ file in the patch | 77 s, the same steps |
-| rebuild after a header that 189 compiles include changed | 277 s |
+| rebuild after one line of `glass.sksl` | 9 s: the header changes, `SkiaCompositingLayerFilters.cpp` compiles in 2 s, `libWPEWebKit` and four small binaries link in 6 s (6 s on a ccache hit) |
+| rebuild after one line of the glass C++ file in the patch | about 9 s, the same steps |
+| rebuild after a header that 189 compiles include changed | 277 s (measured with GNU ld) |
 | `overlay` | 5 to 9 s |
 
 | Release build of `wpewebkit-glass`, 8860 ninja steps (unified) | time | ccache hits |
@@ -225,9 +226,9 @@ A release build after a small edit takes 2 minutes 18 seconds with a warm cache,
 70 seconds of it. The 1276 hits of the cold builds are compiles that the devshell build had put into the cache (the sources that CMake
 does not compile with a precompiled header). The library of the cached build has 162 010 168 bytes, that of the pure build 162 009 784.
 
-**Memory and disk.** The final link of `libWPEWebKit-2.0.so` is GNU ld with the debug sections of `separateDebugInfo` and takes 9.4 GB
-of resident memory (the largest value of a sample every 5 seconds; the container reached 14 GB, page cache included, on a rebuild of one
-file and 20 GB during the full build); one compiler process takes up to 3.2 GB with the non-unified build. The VM that the tables above ran in has 8 CPUs and 22 GB; 12 GB
+**Memory and disk.** The devshell links `libWPEWebKit-2.0.so` with `lld` and peaks at 5.2 GB of container memory on a one-file rebuild.
+The release build links with GNU ld and the debug sections of `separateDebugInfo`, reaching 9.4 GB of resident memory (the largest value
+of a sample every 5 seconds; the container reached 20 GB during the full build, page cache included); one compiler process takes up to 3.2 GB with the non-unified build. The VM that the tables above ran in has 8 CPUs and 22 GB; 12 GB
 let the compiler processes of the Nix build be killed at 8 jobs. `LUMON_DEV_JOBS` sets the number of ninja jobs (7). The volume
 `lumon-webkit-dev` holds 9.0 GB of source tree and build directory, 4.7 GB of ccache and 0.4 GB of closure; each `cached-build` output adds
 0.6 GB to the store volume `lumon-nix`. The VM disk is 96 GB; with both volumes and the three cached builds 44 GB were free.
