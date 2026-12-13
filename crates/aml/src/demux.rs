@@ -169,18 +169,29 @@ pub struct SubtitleInfo {
 }
 
 impl SubtitleInfo {
-    /// Whether the track holds text, which the screen can show; picture subtitles (PGS, VobSub) cannot be shown yet.
+    /// Whether the track holds text, which the screen can show as styled lines.
     pub fn is_text(&self) -> bool {
         !self.encoded && matches!(self.codec.as_str(), "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA" | "S_TEXT/WEBVTT")
     }
+
+    /// Whether the track holds bitmap picture subtitles (`S_HDMV/PGS`, `S_VOBSUB`).
+    pub fn is_picture(&self) -> bool {
+        !self.encoded && matches!(self.codec.as_str(), "S_HDMV/PGS" | "S_VOBSUB")
+    }
+
+    /// Whether the player can render this subtitle track (text or bitmap).
+    pub fn is_playable(&self) -> bool {
+        self.is_text() || self.is_picture()
+    }
 }
 
-/// A line of subtitles with the time it is on screen.
+/// A line or bitmap of subtitles with the time it is on screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubtitleCue {
     pub start_us: u64,
     pub end_us: u64,
     pub text: String,
+    pub image: Option<crate::sub_pic::SubtitleImage>,
 }
 
 /// The text of a subtitle block: ASS lines lose their fields and override tags, SubRip and WebVTT their markup.
@@ -420,6 +431,9 @@ pub struct VideoDemuxer<R: Read + Seek> {
     subtitles: Vec<SubtitleInfo>,
     subtitle_track: Option<u64>,
     subtitle_out: VecDeque<SubtitleCue>,
+    pgs: crate::sub_pic::PgsDecoder,
+    vobsub_tracks: std::collections::HashMap<u64, crate::sub_pic::VobSubDecoder>,
+    zlib_tracks: std::collections::HashSet<u64>,
     /// Access units read ahead by `seek`, handed out before the file is read again.
     pending: VecDeque<AccessUnit>,
 }
@@ -482,19 +496,40 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                 default: t.flag_default(),
             })
             .collect();
+        let mut vobsub_tracks = std::collections::HashMap::new();
+        let mut zlib_tracks = std::collections::HashSet::new();
         let subtitles: Vec<SubtitleInfo> = mkv
             .tracks()
             .iter()
             .filter(|t| t.track_type() == TrackType::Subtitle)
-            .map(|t| SubtitleInfo {
-                track: t.track_number().get(),
-                codec: t.codec_id().to_string(),
-                language: track_language(t.language()),
-                name: t.name().map(str::to_string),
-                default: t.flag_default(),
-                forced: t.flag_forced(),
-                hearing_impaired: t.flag_hearing_impaired(),
-                encoded: t.content_encodings().is_some_and(|e| !e.is_empty()),
+            .map(|t| {
+                let num = t.track_number().get();
+                let mut unsupported_encoding = false;
+                if let Some(encs) = t.content_encodings() {
+                    for enc in encs {
+                        match enc.encoding() {
+                            matroska_demuxer::ContentEncodingValue::Compression(c)
+                                if c.algo() == matroska_demuxer::ContentCompAlgo::Zlib =>
+                            {
+                                zlib_tracks.insert(num);
+                            }
+                            _ => unsupported_encoding = true,
+                        }
+                    }
+                }
+                if t.codec_id() == "S_VOBSUB" {
+                    vobsub_tracks.insert(num, crate::sub_pic::VobSubDecoder::from_codec_private(t.codec_private().unwrap_or_default()));
+                }
+                SubtitleInfo {
+                    track: num,
+                    codec: t.codec_id().to_string(),
+                    language: track_language(t.language()),
+                    name: t.name().map(str::to_string),
+                    default: t.flag_default(),
+                    forced: t.flag_forced(),
+                    hearing_impaired: t.flag_hearing_impaired(),
+                    encoded: unsupported_encoding,
+                }
             })
             .collect();
 
@@ -516,7 +551,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
+        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pgs: crate::sub_pic::PgsDecoder::default(), vobsub_tracks, zlib_tracks, pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -531,6 +566,8 @@ impl<R: Read + Seek> VideoDemuxer<R> {
         const MAX_BUFFERED: usize = 480;
         self.pending.clear();
         self.audio_out.clear();
+        self.subtitle_out.clear();
+        self.pgs.reset();
         self.lace.reset();
         // a target at or past the end plays the last second
         let target_us = if self.duration_us > 0 { target_us.min(self.duration_us.saturating_sub(1_000_000)) } else { target_us };
@@ -621,10 +658,67 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                     self.audio_out.push_back(AudioPacket { pts_us, data: self.frame.data.clone() });
                 } else if Some(self.frame.track) == self.subtitle_track {
                     let codec = self.subtitles.iter().find(|t| t.track == self.frame.track).map(|t| t.codec.as_str()).unwrap_or("");
-                    if let Some(text) = cue_text(codec, &self.frame.data) {
-                        let start_us = self.frame.timestamp * self.scale_ns / 1000;
-                        let end_us = start_us + self.frame.duration.map(|d| d * self.scale_ns / 1000).unwrap_or(4_000_000);
-                        self.subtitle_out.push_back(SubtitleCue { start_us, end_us, text });
+                    let start_us = self.frame.timestamp * self.scale_ns / 1000;
+                    let decompressed;
+                    let payload: &[u8] = if self.zlib_tracks.contains(&self.frame.track) {
+                        match crate::sub_pic::zlib_decompress(&self.frame.data) {
+                            Some(d) => {
+                                decompressed = d;
+                                &decompressed
+                            }
+                            None => continue,
+                        }
+                    } else {
+                        &self.frame.data
+                    };
+                    match codec {
+                        "S_HDMV/PGS" => {
+                            for ev in self.pgs.feed(payload) {
+                                // Close any open-ended PGS cue that preceded this display set.
+                                if let Some(prev) = self.subtitle_out.back_mut() {
+                                    if prev.image.is_some() && prev.end_us > start_us {
+                                        prev.end_us = start_us;
+                                    }
+                                }
+                                match ev {
+                                    crate::sub_pic::PgsEvent::Show(img) => {
+                                        self.subtitle_out.push_back(SubtitleCue {
+                                            start_us,
+                                            end_us: start_us + 10_000_000,
+                                            text: String::new(),
+                                            image: Some(img),
+                                        });
+                                    }
+                                    crate::sub_pic::PgsEvent::Clear => {
+                                        self.subtitle_out.push_back(SubtitleCue {
+                                            start_us,
+                                            end_us: start_us,
+                                            text: String::new(),
+                                            image: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        "S_VOBSUB" => {
+                            if let Some(dec) = self.vobsub_tracks.get(&self.frame.track) {
+                                if let Some((img, spu_dur)) = dec.decode(payload) {
+                                    let dur = self.frame.duration.map(|d| d * self.scale_ns / 1000).unwrap_or(spu_dur);
+                                    self.subtitle_out.push_back(SubtitleCue {
+                                        start_us,
+                                        end_us: start_us + dur,
+                                        text: String::new(),
+                                        image: Some(img),
+                                    });
+                                }
+                            }
+                        }
+                        _ => {
+                            if let Some(text) = cue_text(codec, payload) {
+                                let end_us = start_us + self.frame.duration.map(|d| d * self.scale_ns / 1000).unwrap_or(4_000_000);
+                                self.subtitle_out.push_back(SubtitleCue { start_us, end_us, text, image: None });
+                            }
+                        }
                     }
                 }
                 continue;

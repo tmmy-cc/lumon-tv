@@ -13,6 +13,7 @@ name = "aml"
 version = "0.1.0"
 dependencies = [
  "dolby_vision",
+ "flate2",
  "libc",
  "libloading",
  "matroska-demuxer",

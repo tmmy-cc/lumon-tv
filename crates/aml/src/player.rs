@@ -8,7 +8,7 @@
 
 use crate::avsync::{shift, AvClock, Position, Presenter};
 use crate::vblank::Vblanks;
-use crate::{parse_hdr10_sei, parse_hdr10p_sei, set_3d_mode, write_sysfs, AudioInfo, AudioKind, AudioOut, Codec, DvHandling, Stereo3d, SubtitleCue, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, parse_hdr10p_sei, set_3d_mode, write_sysfs, AudioInfo, AudioKind, AudioOut, Codec, DvHandling, Stereo3d, SubtitleCue, SubtitleImageMeta, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -78,6 +78,8 @@ pub struct Status {
     pub subtitle_track: Option<u64>,
     /// The subtitle line on screen now; none between lines and without a subtitle track.
     pub subtitle_text: Option<String>,
+    /// The bitmap subtitle on screen now (PGS / VobSub), if any.
+    pub subtitle_image: Option<SubtitleImageMeta>,
 }
 
 #[derive(Debug, Clone)]
@@ -177,7 +179,7 @@ fn subtitle_status(t: &SubtitleInfo) -> SubtitleTrackStatus {
         default: t.default,
         forced: t.forced,
         hearing_impaired: t.hearing_impaired,
-        playable: t.is_text(),
+        playable: t.is_playable(),
     }
 }
 
@@ -300,6 +302,7 @@ impl Player {
                 audio_track: None,
                 subtitle_track: None,
                 subtitle_text: None,
+                subtitle_image: None,
             }),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
@@ -328,13 +331,25 @@ impl Player {
         status.subtitle_text = subtitles
             .cues
             .iter()
-            .filter(|cue| cue.start_us <= status.position_us && status.position_us < cue.end_us)
+            .filter(|cue| cue.image.is_none() && cue.start_us <= status.position_us && status.position_us < cue.end_us)
             .map(|cue| cue.text.as_str())
             .collect::<Vec<_>>()
             .join("\n")
             .into();
         status.subtitle_text = status.subtitle_text.filter(|t| !t.is_empty());
+        status.subtitle_image = subtitles
+            .cues
+            .iter()
+            .rev()
+            .find(|cue| cue.image.is_some() && cue.start_us <= status.position_us && status.position_us < cue.end_us)
+            .and_then(|cue| cue.image.as_ref().map(|img| img.meta()));
         status
+    }
+
+    /// Returns the PNG bytes of a decoded bitmap subtitle by its image ID.
+    pub fn subtitle_png(&self, id: u64) -> Option<Arc<Vec<u8>>> {
+        let subtitles = self.shared.subtitles.lock().unwrap();
+        subtitles.cues.iter().find_map(|cue| cue.image.as_ref().filter(|img| img.id == id).map(|img| img.png.clone()))
     }
 
     /// Switches to another audio track of the file: the session continues from the current position with the new
@@ -746,7 +761,19 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
                 if !cues.is_empty() {
                     let position = shared.status.lock().unwrap().position_us;
                     subtitles.cues.retain(|c| c.end_us + 10_000_000 > position);
-                    subtitles.cues.extend(cues);
+                    for cue in cues {
+                        // A PGS clear marker or new bitmap cue ends any open-ended earlier bitmap cue.
+                        if cue.image.is_some() || (cue.text.is_empty() && cue.start_us == cue.end_us) {
+                            for prev in subtitles.cues.iter_mut().rev() {
+                                if prev.image.is_some() && prev.end_us > cue.start_us {
+                                    prev.end_us = cue.start_us;
+                                }
+                            }
+                        }
+                        if cue.image.is_some() || !cue.text.is_empty() {
+                            subtitles.cues.push(cue);
+                        }
+                    }
                 }
             };
             forward(&mut demuxer);

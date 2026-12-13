@@ -1,7 +1,12 @@
 //! The playback endpoints: /api/play, /api/pause, /api/stop and /api/player.
 
 use crate::App;
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::{Path, State},
+    http::{header, StatusCode},
+    response::IntoResponse,
+    Json,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -63,6 +68,15 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
         "audioTrack": s.audio_track,
         "subtitleTrack": s.subtitle_track,
         "subtitle": s.subtitle_text,
+        "subtitleImage": s.subtitle_image.map(|img| json!({
+            "id": img.id,
+            "x": img.x,
+            "y": img.y,
+            "width": img.width,
+            "height": img.height,
+            "canvasW": img.canvas_w,
+            "canvasH": img.canvas_h,
+        })),
         "audioTracks": s.audio_tracks.iter().map(|t| json!({
             "id": t.id, "label": t.label, "language": t.language, "name": t.name, "default": t.default, "playable": t.playable,
         })).collect::<Vec<_>>(),
@@ -322,6 +336,20 @@ pub async fn status(State(app): State<App>) -> Json<Value> {
         json["note"] = Value::String(note);
     }
     Json(json)
+}
+
+/// Serves a decoded bitmap subtitle PNG (PGS / VobSub) for the active player session.
+pub async fn subtitle_image(State(app): State<App>, Path(id): Path<u64>) -> impl IntoResponse {
+    let png = app.player.lock().unwrap().as_ref().and_then(|p| p.subtitle_png(id));
+    match png {
+        Some(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")],
+            (*bytes).clone(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// Sets the note the player screen shows large; an empty body clears it.

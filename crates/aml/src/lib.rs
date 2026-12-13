@@ -22,6 +22,7 @@ pub mod pcm;
 mod player;
 mod ps;
 mod source;
+pub mod sub_pic;
 mod ts;
 mod vblank;
 mod video;
@@ -32,6 +33,7 @@ pub use demux::{cue_text, Codec, parse_hdr10_sei, parse_hdr10p_sei, AccessUnit, 
 pub use iec61937::{dts_core, has_dtshd_extension, pack_dtshd, TruehdPacker, DTSHD_BURST, TRUEHD_BURST, eac3_blocks, is_ac3, pack_ac3, pack_dts, Eac3Packer, AC3_BURST, EAC3_BURST};
 pub use player::{audio_kind, audio_label, choose_audio, AudioTrackStatus, SubtitleTrackStatus, AudioOptions, ModeControl, ModeRequest, PlayOptions, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
+pub use sub_pic::{SubtitleImage, SubtitleImageMeta};
 pub use video::{Frame, VideoOutput};
 
 pub use bindings::{buf_status, vdec_status};

@@ -125,6 +125,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/stop", post(player::stop))
         .route("/api/watched", post(progress::watched))
         .route("/api/player", get(player::status))
+        .route("/api/player/subtitle/:id", get(player::subtitle_image))
         .route("/api/note", post(player::note))
         .route("/api/settings", get(settings::get).post(settings::post))
         .route("/api/display", get(display::get))
