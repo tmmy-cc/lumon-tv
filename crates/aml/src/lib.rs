@@ -14,6 +14,7 @@ mod avi;
 mod avsync;
 pub mod codec_frame;
 mod demux;
+pub mod disc;
 mod flv;
 mod iec61937;
 mod mp4;
