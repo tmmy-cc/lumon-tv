@@ -126,13 +126,13 @@ impl WsClient {
             format!("{host}:{port}")
         };
         let path = format!("{base_path}/socket?api_key={token}&deviceId={device_id}");
-        // Fixed RFC 6455 base64 key (16 bytes); server only echoes SHA-1(key + GUID) in 101 response.
+        // Fixed RFC 6455 base64 key (16 bytes -> 24 base64 chars); server echoes SHA-1(key + GUID) in 101 response.
         let request = format!(
             "GET {path} HTTP/1.1\r\n\
              Host: {host_header}\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
-             Sec-WebSocket-Key: bHVtb24tdHYtd3Mta2V5MTI=\r\n\
+             Sec-WebSocket-Key: bHVtb24tdHYtd3Mta2V5MQ==\r\n\
              Sec-WebSocket-Version: 13\r\n\r\n"
         );
         stream.write_all(request.as_bytes())?;
