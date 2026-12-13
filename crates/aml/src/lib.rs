@@ -23,6 +23,7 @@ pub mod pcm;
 mod player;
 mod ps;
 mod source;
+pub mod sub_ext;
 pub mod sub_pic;
 mod ts;
 mod vblank;

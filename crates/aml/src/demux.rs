@@ -176,9 +176,9 @@ impl SubtitleInfo {
         !self.encoded && matches!(self.codec.as_str(), "S_TEXT/UTF8" | "S_TEXT/ASS" | "S_TEXT/SSA" | "S_TEXT/WEBVTT")
     }
 
-    /// Whether the track holds bitmap picture subtitles (`S_HDMV/PGS`, `S_VOBSUB`).
+    /// Whether the track holds bitmap picture subtitles (`S_HDMV/PGS`, `S_VOBSUB`, `S_DVBSUB`).
     pub fn is_picture(&self) -> bool {
-        !self.encoded && matches!(self.codec.as_str(), "S_HDMV/PGS" | "S_VOBSUB")
+        !self.encoded && matches!(self.codec.as_str(), "S_HDMV/PGS" | "S_VOBSUB" | "S_DVBSUB")
     }
 
     /// Whether the player can render this subtitle track (text or bitmap).
@@ -434,6 +434,7 @@ pub struct VideoDemuxer<R: Read + Seek> {
     subtitle_track: Option<u64>,
     subtitle_out: VecDeque<SubtitleCue>,
     pgs: crate::sub_pic::PgsDecoder,
+    dvb: crate::sub_pic::DvbSubDecoder,
     vobsub_tracks: std::collections::HashMap<u64, crate::sub_pic::VobSubDecoder>,
     zlib_tracks: std::collections::HashSet<u64>,
     /// Access units read ahead by `seek`, handed out before the file is read again.
@@ -554,7 +555,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pgs: crate::sub_pic::PgsDecoder::default(), vobsub_tracks, zlib_tracks, pending: VecDeque::new() }, info))
+        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pgs: crate::sub_pic::PgsDecoder::default(), dvb: crate::sub_pic::DvbSubDecoder::default(), vobsub_tracks, zlib_tracks, pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -624,6 +625,8 @@ impl<R: Read + Seek> VideoDemuxer<R> {
     pub fn select_subtitle(&mut self, track: Option<u64>) {
         self.subtitle_track = track;
         self.subtitle_out.clear();
+        self.pgs.reset();
+        self.dvb.reset();
     }
 
     /// The subtitle track whose lines are collected.
@@ -675,8 +678,13 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                         &self.frame.data
                     };
                     match codec {
-                        "S_HDMV/PGS" => {
-                            for ev in self.pgs.feed(payload) {
+                        "S_HDMV/PGS" | "S_DVBSUB" => {
+                            let events = if codec == "S_HDMV/PGS" {
+                                self.pgs.feed(payload)
+                            } else {
+                                self.dvb.feed(payload)
+                            };
+                            for ev in events {
                                 // Close any open-ended PGS cue that preceded this display set.
                                 if let Some(prev) = self.subtitle_out.back_mut() {
                                     if prev.image.is_some() && prev.end_us > start_us {

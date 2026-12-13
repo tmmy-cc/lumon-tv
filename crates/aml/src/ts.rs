@@ -4,7 +4,8 @@
 //! converts to hardware-decoder access units, and seeks by binary search on 90 kHz PTS.
 
 use crate::codec_frame;
-use crate::demux::{AccessUnit, AudioInfo, AudioPacket, Codec, DvHandling, SubtitleCue, Transfer, VideoInfo};
+use crate::demux::{AccessUnit, AudioInfo, AudioPacket, Codec, DvHandling, SubtitleCue, SubtitleInfo, Transfer, VideoInfo};
+use crate::sub_pic::{DvbSubDecoder, PgsDecoder, PgsEvent};
 use crate::Result;
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
@@ -90,9 +91,16 @@ pub struct TsDemuxer<R: Read + Seek> {
     video_asm: PesAsm,
     audio_pid: Option<u16>,
     audio_asm: PesAsm,
+    sub_streams: Vec<(u16, String)>,
+    sub_pid: Option<u16>,
+    sub_codec: String,
+    sub_asm: PesAsm,
+    pgs: PgsDecoder,
+    dvb: DvbSubDecoder,
     first_pts_us: u64,
     duration_us: u64,
     audio_out: VecDeque<AudioPacket>,
+    sub_out: VecDeque<SubtitleCue>,
     pending: VecDeque<AccessUnit>,
     pkt_buf: Vec<u8>,
 }
@@ -110,6 +118,7 @@ impl<R: Read + Seek> TsDemuxer<R> {
         let mut pmt_pid: Option<u16> = None;
         let mut video_stream: Option<(u16, Codec)> = None;
         let mut audio_streams: Vec<(u16, String)> = Vec::new();
+        let mut sub_streams: Vec<(u16, String, Option<String>)> = Vec::new();
         let mut first_pts_us: Option<u64> = None;
 
         for _ in 0..PROBE_PACKETS {
@@ -127,9 +136,10 @@ impl<R: Read + Seek> TsDemuxer<R> {
             if pid == 0 && pmt_pid.is_none() && pusi {
                 pmt_pid = parse_pat(payload);
             } else if Some(pid) == pmt_pid && video_stream.is_none() && pusi {
-                let (v, a) = parse_pmt(payload);
+                let (v, a, s) = parse_pmt(payload);
                 video_stream = v;
                 audio_streams = a;
+                sub_streams = s;
             } else if let Some((vpid, _)) = video_stream {
                 if pid == vpid && pusi && first_pts_us.is_none() {
                     if let Some((Some(pts), _)) = parse_pes_header(payload) {
@@ -160,6 +170,21 @@ impl<R: Read + Seek> TsDemuxer<R> {
             })
             .collect();
 
+        let subtitles: Vec<SubtitleInfo> = sub_streams
+            .iter()
+            .enumerate()
+            .map(|(i, (pid, codec_id, lang))| SubtitleInfo {
+                track: *pid as u64,
+                codec: codec_id.clone(),
+                language: lang.clone(),
+                name: None,
+                default: i == 0,
+                forced: false,
+                hearing_impaired: false,
+                encoded: false,
+            })
+            .collect();
+
         reader.seek(SeekFrom::Start(0)).map_err(|e| format!("seek error: {e}"))?;
         let info = VideoInfo {
             width: 1920,
@@ -174,7 +199,7 @@ impl<R: Read + Seek> TsDemuxer<R> {
             chroma: "4:2:0",
             primaries: None,
             audio,
-            subtitles: Vec::new(),
+            subtitles,
         };
         Ok((
             TsDemuxer {
@@ -188,9 +213,16 @@ impl<R: Read + Seek> TsDemuxer<R> {
                 video_asm: PesAsm::new(),
                 audio_pid: None,
                 audio_asm: PesAsm::new(),
+                sub_streams: sub_streams.into_iter().map(|(pid, c, _)| (pid, c)).collect(),
+                sub_pid: None,
+                sub_codec: String::new(),
+                sub_asm: PesAsm::new(),
+                pgs: PgsDecoder::default(),
+                dvb: DvbSubDecoder::default(),
                 first_pts_us: first_pts,
                 duration_us,
                 audio_out: VecDeque::new(),
+                sub_out: VecDeque::new(),
                 pending: VecDeque::new(),
                 pkt_buf: vec![0u8; pkt_size],
             },
@@ -204,10 +236,29 @@ impl<R: Read + Seek> TsDemuxer<R> {
         self.audio_out.clear();
     }
 
-    pub fn select_subtitle(&mut self, _track: Option<u64>) {}
-    pub fn subtitle_track(&self) -> Option<u64> { None }
-    pub fn take_audio(&mut self) -> Vec<AudioPacket> { self.audio_out.drain(..).collect() }
-    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> { Vec::new() }
+    pub fn select_subtitle(&mut self, track: Option<u64>) {
+        self.sub_pid = track.map(|t| t as u16);
+        self.sub_codec = self
+            .sub_pid
+            .and_then(|pid| self.sub_streams.iter().find(|(p, _)| *p == pid).map(|(_, c)| c.clone()))
+            .unwrap_or_default();
+        self.sub_asm = PesAsm::new();
+        self.sub_out.clear();
+        self.pgs.reset();
+        self.dvb.reset();
+    }
+
+    pub fn subtitle_track(&self) -> Option<u64> {
+        self.sub_pid.map(|p| p as u64)
+    }
+
+    pub fn take_audio(&mut self) -> Vec<AudioPacket> {
+        self.audio_out.drain(..).collect()
+    }
+
+    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> {
+        self.sub_out.drain(..).collect()
+    }
 
     pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> {
         self.pending.clear();
@@ -268,6 +319,36 @@ impl<R: Read + Seek> TsDemuxer<R> {
                 if let Some((pts, data)) = self.audio_asm.push(pusi, payload) {
                     let rel = pts.saturating_sub(self.first_pts_us);
                     self.audio_out.push_back(AudioPacket { pts_us: rel, data });
+                }
+            } else if Some(pid) == self.sub_pid {
+                if let Some((pts, data)) = self.sub_asm.push(pusi, payload) {
+                    let start_us = pts.saturating_sub(self.first_pts_us);
+                    let events = match self.sub_codec.as_str() {
+                        "S_HDMV/PGS" => self.pgs.feed(&data),
+                        "S_DVBSUB" => self.dvb.feed(&data),
+                        _ => Vec::new(),
+                    };
+                    for ev in events {
+                        if let Some(prev) = self.sub_out.back_mut() {
+                            if prev.image.is_some() && prev.end_us > start_us {
+                                prev.end_us = start_us;
+                            }
+                        }
+                        match ev {
+                            PgsEvent::Show(img) => self.sub_out.push_back(SubtitleCue {
+                                start_us,
+                                end_us: start_us + 10_000_000,
+                                text: String::new(),
+                                image: Some(img),
+                            }),
+                            PgsEvent::Clear => self.sub_out.push_back(SubtitleCue {
+                                start_us,
+                                end_us: start_us,
+                                text: String::new(),
+                                image: None,
+                            }),
+                        }
+                    }
                 }
             } else if pid == self.video_pid {
                 if let Some((pts, es)) = self.video_asm.push(pusi, payload) {
@@ -330,13 +411,14 @@ fn parse_pat(payload: &[u8]) -> Option<u16> {
     None
 }
 
-fn parse_pmt(payload: &[u8]) -> (Option<(u16, Codec)>, Vec<(u16, String)>) {
+fn parse_pmt(payload: &[u8]) -> (Option<(u16, Codec)>, Vec<(u16, String)>, Vec<(u16, String, Option<String>)>) {
     let mut video = None;
     let mut audio = Vec::new();
-    let Some(&ptr) = payload.first() else { return (video, audio) };
-    let Some(sec) = payload.get(1 + ptr as usize..) else { return (video, audio) };
+    let mut subs = Vec::new();
+    let Some(&ptr) = payload.first() else { return (video, audio, subs) };
+    let Some(sec) = payload.get(1 + ptr as usize..) else { return (video, audio, subs) };
     if sec.len() < 16 || sec[0] != 0x02 {
-        return (video, audio);
+        return (video, audio, subs);
     }
     let sec_len = ((((sec[1] & 0x0f) as usize) << 8) | sec[2] as usize).min(sec.len().saturating_sub(3));
     let prog_info_len = (((sec[10] & 0x0f) as usize) << 8) | sec[11] as usize;
@@ -362,14 +444,17 @@ fn parse_pmt(payload: &[u8]) -> (Option<(u16, Codec)>, Vec<(u16, String)>) {
             0x83 => audio.push((pid, "A_TRUEHD".to_string())),
             0x0f | 0x11 => audio.push((pid, "A_AAC".to_string())),
             0x03 | 0x04 => audio.push((pid, "A_MPEG/L2".to_string())),
+            0x90 => subs.push((pid, "S_HDMV/PGS".to_string(), desc_language(desc))),
             0x06 => {
-                // Private PES: check AC-3 (0x6a), E-AC-3 (0x7a), DTS (0x7b) or registration descriptor
+                // Private PES: AC-3 (0x6a), E-AC-3 (0x7a), DTS (0x7b), DVB subtitles (0x59), or registration descriptor
                 if desc_has_tag(desc, 0x6a) || desc_has_reg(desc, b"AC-3") {
                     audio.push((pid, "A_AC3".to_string()));
                 } else if desc_has_tag(desc, 0x7a) || desc_has_reg(desc, b"EAC3") {
                     audio.push((pid, "A_EAC3".to_string()));
                 } else if desc_has_tag(desc, 0x7b) || desc_has_reg(desc, b"DTS1") {
                     audio.push((pid, "A_DTS".to_string()));
+                } else if desc_has_tag(desc, 0x59) {
+                    subs.push((pid, "S_DVBSUB".to_string(), desc_language(desc)));
                 } else if desc_has_reg(desc, b"AV01") && video.is_none() {
                     video = Some((pid, Codec::Av1));
                 }
@@ -377,7 +462,24 @@ fn parse_pmt(payload: &[u8]) -> (Option<(u16, Codec)>, Vec<(u16, String)>) {
             _ => {}
         }
     }
-    (video, audio)
+    (video, audio, subs)
+}
+
+fn desc_language(desc: &[u8]) -> Option<String> {
+    let mut i = 0;
+    while i + 2 <= desc.len() {
+        let tag = desc[i];
+        let len = desc[i + 1] as usize;
+        if (tag == 0x0a || tag == 0x59) && len >= 3 {
+            if let Some(code) = desc.get(i + 2..i + 5) {
+                if code.iter().all(|b| b.is_ascii_alphabetic()) {
+                    return Some(String::from_utf8_lossy(code).to_ascii_lowercase());
+                }
+            }
+        }
+        i += 2 + len;
+    }
+    None
 }
 
 fn desc_has_tag(desc: &[u8], tag: u8) -> bool {

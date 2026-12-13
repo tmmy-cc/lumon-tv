@@ -8,7 +8,7 @@
 
 use crate::demux::{
     avcc_format, h264_annex_b, h264_keyframe, hvcc_bit_depth, hvcc_chroma, parse_avcc, parse_hvcc, snap_fps, to_annex_b, AccessUnit, AudioInfo, AudioPacket, Codec, DvHandling, SubtitleCue,
-    Transfer, VideoInfo,
+    SubtitleInfo, Transfer, VideoInfo,
 };
 use crate::Result;
 use std::collections::VecDeque;
@@ -265,6 +265,8 @@ pub struct Mp4Demuxer<R: Read + Seek> {
     cursor: Vec<usize>,
     audio_track: Option<usize>,
     audio_out: VecDeque<AudioPacket>,
+    sub_track: Option<usize>,
+    sub_out: VecDeque<SubtitleCue>,
     pending: VecDeque<AccessUnit>,
 }
 
@@ -394,9 +396,22 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
             }
             audio.push(AudioInfo { track: t.id as u64, codec: audio_codec(&t.entry), channels, sample_rate, language: t.language.clone().or(Some("und".to_string())), name: None, default: audio.is_empty(), codec_private: audio_extra_data(t) });
         }
-        let info = VideoInfo { codec, width, height, aspect, fps_num, fps_den, duration_us, transfer, bit_depth, chroma, primaries, audio, subtitles: Vec::new() };
+        let mut subtitles = Vec::new();
+        for t in tracks.iter().filter(|t| (&t.handler == b"sbtl" || &t.handler == b"text") && (&t.entry == b"tx3g" || &t.entry == b"text")) {
+            subtitles.push(SubtitleInfo {
+                track: t.id as u64,
+                codec: "S_TEXT/UTF8".to_string(),
+                language: t.language.clone(),
+                name: None,
+                default: subtitles.is_empty(),
+                forced: false,
+                hearing_impaired: false,
+                encoded: false,
+            });
+        }
+        let info = VideoInfo { codec, width, height, aspect, fps_num, fps_den, duration_us, transfer, bit_depth, chroma, primaries, audio, subtitles };
         let cursor = vec![0; tracks.len()];
-        Ok((Mp4Demuxer { reader, video, tracks, codec, nal_length_size, parameter_sets, dv, duration_us, cursor, audio_track: None, audio_out: VecDeque::new(), pending: VecDeque::new() }, info))
+        Ok((Mp4Demuxer { reader, video, tracks, codec, nal_length_size, parameter_sets, dv, duration_us, cursor, audio_track: None, audio_out: VecDeque::new(), sub_track: None, sub_out: VecDeque::new(), pending: VecDeque::new() }, info))
     }
 
     /// Chooses the audio track whose packets `take_audio` returns, `None` for no audio.
@@ -410,13 +425,22 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
         }
     }
 
-    /// No subtitle tracks are read from MP4 files yet.
-    pub fn select_subtitle(&mut self, _track: Option<u64>) {}
-    pub fn subtitle_track(&self) -> Option<u64> {
-        None
+    /// Chooses a `tx3g`/`text` timed text subtitle track.
+    pub fn select_subtitle(&mut self, track: Option<u64>) {
+        self.sub_track = track.and_then(|id| self.tracks.iter().position(|t| t.id as u64 == id && (&t.handler == b"sbtl" || &t.handler == b"text")));
+        self.sub_out.clear();
+        if let Some(t) = self.sub_track {
+            let at = self.tracks[self.video].samples.get(self.cursor[self.video]).map(|s| s.pts_us).unwrap_or(0);
+            self.cursor[t] = self.tracks[t].samples.partition_point(|s| s.pts_us + 100_000 < at);
+        }
     }
+
+    pub fn subtitle_track(&self) -> Option<u64> {
+        self.sub_track.map(|i| self.tracks[i].id as u64)
+    }
+
     pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> {
-        Vec::new()
+        self.sub_out.drain(..).collect()
     }
 
     pub fn take_audio(&mut self) -> Vec<AudioPacket> {
@@ -437,6 +461,10 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
         if let Some(t) = self.audio_track {
             self.cursor[t] = self.tracks[t].samples.partition_point(|s| s.pts_us + 100_000 < start_pts);
         }
+        if let Some(t) = self.sub_track {
+            self.cursor[t] = self.tracks[t].samples.partition_point(|s| s.pts_us + 100_000 < start_pts);
+        }
+        self.sub_out.clear();
         Ok(Some(start_pts))
     }
 
@@ -445,9 +473,9 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
             return Ok(Some(au));
         }
         loop {
-            // the sample of the video and the chosen audio track that is first in the file
+            // the sample of the video, chosen audio, and chosen subtitle track that is first in the file
             let mut next: Option<(usize, u64)> = None;
-            for t in [Some(self.video), self.audio_track].into_iter().flatten() {
+            for t in [Some(self.video), self.audio_track, self.sub_track].into_iter().flatten() {
                 if let Some(s) = self.tracks[t].samples.get(self.cursor[t]) {
                     if next.map_or(true, |(_, o)| s.offset < o) {
                         next = Some((t, s.offset));
@@ -460,8 +488,24 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
             self.reader.seek(SeekFrom::Start(sample.offset)).map_err(|e| format!("read error: {e}"))?;
             let mut data = vec![0u8; sample.size as usize];
             self.reader.read_exact(&mut data).map_err(|e| format!("read error: {e}"))?;
-            if t != self.video {
+            if Some(t) == self.audio_track {
                 self.audio_out.push_back(AudioPacket { pts_us: sample.pts_us, data });
+                continue;
+            }
+            if Some(t) == self.sub_track {
+                if data.len() >= 2 {
+                    let text_len = u16::from_be_bytes([data[0], data[1]]) as usize;
+                    let text = data
+                        .get(2..2 + text_len)
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    let next_pts = self.tracks[t].samples.get(self.cursor[t]).map(|s| s.pts_us);
+                    let end_us = next_pts.filter(|&p| p > sample.pts_us).unwrap_or(sample.pts_us + 4_000_000);
+                    if !text.is_empty() {
+                        self.sub_out.push_back(SubtitleCue { start_us: sample.pts_us, end_us, text, image: None });
+                    }
+                }
                 continue;
             }
             let (data, keyframe, dv_rpu, dv_el) = match self.codec {

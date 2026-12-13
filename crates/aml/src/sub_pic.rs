@@ -1,5 +1,6 @@
-//! Bitmap subtitle decoders for Blu-ray PGS (`S_HDMV/PGS`) and DVD VobSub (`S_VOBSUB`),
-//! plus minimal RGBA8 PNG encoding so the web UI can composite them at exact coordinates over video.
+//! Bitmap subtitle decoders for Blu-ray PGS (`S_HDMV/PGS`), DVD VobSub (`S_VOBSUB`),
+//! and DVB subtitles (`S_DVBSUB`, ETSI EN 300 743), plus minimal RGBA8 PNG encoding so the
+//! web UI can composite them at exact coordinates over video.
 
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -592,6 +593,482 @@ fn decode_vobsub_rle(r: &mut NibbleReader<'_>) -> Option<(usize, usize)> {
     Some(((v >> 2) as usize, (v & 3) as usize))
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// DVB Subtitles (ETSI EN 300 743, S_DVBSUB)
+
+struct DvbRegion {
+    width: u16,
+    height: u16,
+    depth: u8, // 1=2bit, 2=4bit, 3=8bit
+    clut_id: u8,
+    pixels: Vec<u8>,
+    objects: Vec<(u16, u16, u16)>, // (object_id, x, y)
+}
+
+/// Stateful decoder for ETSI EN 300 743 DVB bitmap subtitle streams (`S_DVBSUB`).
+pub struct DvbSubDecoder {
+    canvas_w: u32,
+    canvas_h: u32,
+    page_regions: Vec<(u8, u16, u16)>, // (region_id, x, y)
+    regions: HashMap<u8, DvbRegion>,
+    cluts: HashMap<u8, [[u8; 4]; 256]>,
+}
+
+impl Default for DvbSubDecoder {
+    fn default() -> Self {
+        Self {
+            canvas_w: 720,
+            canvas_h: 576,
+            page_regions: Vec::new(),
+            regions: HashMap::new(),
+            cluts: HashMap::new(),
+        }
+    }
+}
+
+impl DvbSubDecoder {
+    pub fn reset(&mut self) {
+        self.page_regions.clear();
+        self.regions.clear();
+        self.cluts.clear();
+    }
+
+    /// Feeds a DVB subtitle packet (PES payload after optional 0x20 0x00 header or raw segments).
+    pub fn feed(&mut self, mut data: &[u8]) -> Vec<PgsEvent> {
+        // PES DVB subtitle packets start with data_identifier=0x20, subtitle_stream_id=0x00
+        if data.len() >= 2 && data[0] == 0x20 && data[1] == 0x00 {
+            data = &data[2..];
+        }
+        let mut events = Vec::new();
+        let mut pos = 0usize;
+        while pos + 6 <= data.len() {
+            if data[pos] != 0x0F {
+                pos += 1;
+                continue;
+            }
+            let seg_type = data[pos + 1];
+            let seg_len = u16::from_be_bytes([data[pos + 4], data[pos + 5]]) as usize;
+            pos += 6;
+            if pos + seg_len > data.len() {
+                break;
+            }
+            let payload = &data[pos..pos + seg_len];
+            pos += seg_len;
+            match seg_type {
+                0x14 => self.parse_dds(payload),
+                0x10 => self.parse_pcs(payload),
+                0x11 => self.parse_rcs(payload),
+                0x12 => self.parse_cds(payload),
+                0x13 => self.parse_ods(payload),
+                0x80 => {
+                    if let Some(ev) = self.compose() {
+                        events.push(ev);
+                    }
+                }
+                _ => {}
+            }
+        }
+        events
+    }
+
+    fn parse_dds(&mut self, p: &[u8]) {
+        if p.len() >= 5 {
+            self.canvas_w = u16::from_be_bytes([p[1], p[2]]) as u32 + 1;
+            self.canvas_h = u16::from_be_bytes([p[3], p[4]]) as u32 + 1;
+        }
+    }
+
+    fn parse_pcs(&mut self, p: &[u8]) {
+        if p.len() < 2 {
+            return;
+        }
+        let state = (p[1] >> 2) & 0x03;
+        if state == 1 || state == 2 {
+            // Acquisition point or mode change resets regions
+            self.regions.clear();
+        }
+        self.page_regions.clear();
+        let mut off = 2usize;
+        while off + 6 <= p.len() {
+            let rid = p[off];
+            let x = u16::from_be_bytes([p[off + 2], p[off + 3]]);
+            let y = u16::from_be_bytes([p[off + 4], p[off + 5]]);
+            self.page_regions.push((rid, x, y));
+            off += 6;
+        }
+    }
+
+    fn parse_rcs(&mut self, p: &[u8]) {
+        if p.len() < 10 {
+            return;
+        }
+        let rid = p[0];
+        let fill_flag = (p[1] & 0x08) != 0;
+        let width = u16::from_be_bytes([p[2], p[3]]);
+        let height = u16::from_be_bytes([p[4], p[5]]);
+        let depth = (p[6] >> 2) & 0x07;
+        let clut_id = p[7];
+        let fill_idx = match depth {
+            1 => (p[9] >> 2) & 0x03,
+            2 => (p[9] >> 4) & 0x0F,
+            _ => p[8],
+        };
+        let total = width as usize * height as usize;
+        let region = self.regions.entry(rid).or_insert_with(|| DvbRegion {
+            width,
+            height,
+            depth,
+            clut_id,
+            pixels: vec![0; total],
+            objects: Vec::new(),
+        });
+        region.width = width;
+        region.height = height;
+        region.depth = depth;
+        region.clut_id = clut_id;
+        if region.pixels.len() != total {
+            region.pixels.resize(total, 0);
+        }
+        if fill_flag {
+            region.pixels.fill(fill_idx);
+        }
+        region.objects.clear();
+        let mut off = 10usize;
+        while off + 6 <= p.len() {
+            let obj_id = u16::from_be_bytes([p[off], p[off + 1]]);
+            let obj_type = (p[off + 2] >> 6) & 0x03;
+            let ox = u16::from_be_bytes([p[off + 2] & 0x0F, p[off + 3]]);
+            let oy = u16::from_be_bytes([p[off + 4] & 0x0F, p[off + 5]]);
+            off += 6;
+            if obj_type == 1 || obj_type == 2 {
+                off += 2; // character foreground/background pixel codes
+            }
+            region.objects.push((obj_id, ox, oy));
+        }
+    }
+
+    fn parse_cds(&mut self, p: &[u8]) {
+        if p.len() < 2 {
+            return;
+        }
+        let clut_id = p[0];
+        let clut = self.cluts.entry(clut_id).or_insert_with(default_dvb_clut);
+        let mut off = 2usize;
+        while off + 2 <= p.len() {
+            let entry_id = p[off] as usize;
+            let flags = p[off + 1];
+            let full_range = (flags & 0x01) != 0;
+            off += 2;
+            let (y, cr, cb, t) = if full_range {
+                if off + 4 > p.len() {
+                    break;
+                }
+                let v = (p[off], p[off + 1], p[off + 2], p[off + 3]);
+                off += 4;
+                v
+            } else {
+                if off + 2 > p.len() {
+                    break;
+                }
+                let a = p[off];
+                let b = p[off + 1];
+                off += 2;
+                (
+                    a & 0xFC,
+                    ((a & 0x03) << 6) | ((b & 0xC0) >> 2),
+                    (b & 0x3C) << 2,
+                    (b & 0x03) * 85,
+                )
+            };
+            let alpha = 255u8.saturating_sub(t);
+            clut[entry_id] = ycbcr_to_rgba(y, cr, cb, alpha, self.canvas_w >= 1280);
+        }
+    }
+
+    fn parse_ods(&mut self, p: &[u8]) {
+        if p.len() < 7 {
+            return;
+        }
+        let obj_id = u16::from_be_bytes([p[0], p[1]]);
+        let coding = (p[2] >> 2) & 0x03;
+        if coding != 0 {
+            return; // only pixel-data bitmap objects
+        }
+        let top_len = u16::from_be_bytes([p[3], p[4]]) as usize;
+        let bot_len = u16::from_be_bytes([p[5], p[6]]) as usize;
+        let top_start = 7usize;
+        let bot_start = top_start + top_len;
+        if bot_start > p.len() {
+            return;
+        }
+        let top = &p[top_start..bot_start];
+        let bot = if bot_len > 0 && bot_start + bot_len <= p.len() {
+            &p[bot_start..bot_start + bot_len]
+        } else {
+            top
+        };
+        for region in self.regions.values_mut() {
+            let targets: Vec<(u16, u16)> = region
+                .objects
+                .iter()
+                .filter(|(id, _, _)| *id == obj_id)
+                .map(|(_, x, y)| (*x, *y))
+                .collect();
+            for (ox, oy) in targets {
+                decode_dvb_field(top, region, ox as usize, oy as usize);
+                decode_dvb_field(bot, region, ox as usize, oy as usize + 1);
+            }
+        }
+    }
+
+    fn compose(&self) -> Option<PgsEvent> {
+        if self.page_regions.is_empty() {
+            return Some(PgsEvent::Clear);
+        }
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for &(rid, rx, ry) in &self.page_regions {
+            if let Some(reg) = self.regions.get(&rid) {
+                if reg.width == 0 || reg.height == 0 {
+                    continue;
+                }
+                min_x = min_x.min(rx as u32);
+                min_y = min_y.min(ry as u32);
+                max_x = max_x.max(rx as u32 + reg.width as u32);
+                max_y = max_y.max(ry as u32 + reg.height as u32);
+            }
+        }
+        if min_x >= max_x || min_y >= max_y {
+            return Some(PgsEvent::Clear);
+        }
+        let out_w = (max_x - min_x).min(3840);
+        let out_h = (max_y - min_y).min(2160);
+        let mut rgba = vec![0u8; out_w as usize * out_h as usize * 4];
+        let default_clut = default_dvb_clut();
+        for &(rid, rx, ry) in &self.page_regions {
+            let Some(reg) = self.regions.get(&rid) else { continue };
+            let clut = self.cluts.get(&reg.clut_id).unwrap_or(&default_clut);
+            for y in 0..reg.height as usize {
+                let dy = (ry as u32 + y as u32).saturating_sub(min_y) as usize;
+                if dy >= out_h as usize {
+                    break;
+                }
+                for x in 0..reg.width as usize {
+                    let dx = (rx as u32 + x as u32).saturating_sub(min_x) as usize;
+                    if dx >= out_w as usize {
+                        break;
+                    }
+                    let c = clut[reg.pixels[y * reg.width as usize + x] as usize];
+                    if c[3] > 0 {
+                        let dst = (dy * out_w as usize + dx) * 4;
+                        rgba[dst..dst + 4].copy_from_slice(&c);
+                    }
+                }
+            }
+        }
+        let png = encode_rgba_png(out_w, out_h, &rgba);
+        if png.is_empty() {
+            return None;
+        }
+        Some(PgsEvent::Show(SubtitleImage {
+            id: NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed),
+            x: min_x,
+            y: min_y,
+            width: out_w,
+            height: out_h,
+            canvas_w: self.canvas_w,
+            canvas_h: self.canvas_h,
+            png: Arc::new(png),
+        }))
+    }
+}
+
+fn default_dvb_clut() -> [[u8; 4]; 256] {
+    let mut clut = [[0u8; 4]; 256];
+    clut[0] = [0, 0, 0, 0];
+    clut[1] = [255, 255, 255, 255];
+    clut[2] = [0, 0, 0, 255];
+    clut[3] = [128, 128, 128, 255];
+    clut
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit_pos: 0 }
+    }
+
+    fn read_bits(&mut self, n: usize) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = *self.data.get(self.bit_pos >> 3)?;
+            let shift = 7 - (self.bit_pos & 7);
+            v = (v << 1) | ((byte >> shift) & 1) as u32;
+            self.bit_pos += 1;
+        }
+        Some(v)
+    }
+
+    fn align_byte(&mut self) {
+        let rem = self.bit_pos & 7;
+        if rem != 0 {
+            self.bit_pos += 8 - rem;
+        }
+    }
+
+    fn byte_pos(&self) -> usize {
+        self.bit_pos >> 3
+    }
+}
+
+fn decode_dvb_field(data: &[u8], region: &mut DvbRegion, start_x: usize, start_y: usize) {
+    let mut x = start_x;
+    let mut y = start_y;
+    let mut pos = 0usize;
+    let w = region.width as usize;
+    let h = region.height as usize;
+    let put = |reg: &mut DvbRegion, px: &mut usize, py: usize, count: usize, color: u8| {
+        if py >= h {
+            return;
+        }
+        for _ in 0..count {
+            if *px < w {
+                reg.pixels[py * w + *px] = color;
+                *px += 1;
+            }
+        }
+    };
+    while pos < data.len() {
+        let code = data[pos];
+        pos += 1;
+        match code {
+            0x10 => {
+                // 2-bit pixel string
+                let mut br = BitReader::new(&data[pos..]);
+                loop {
+                    let Some(bits) = br.read_bits(2) else { break };
+                    if bits != 0 {
+                        put(region, &mut x, y, 1, bits as u8);
+                    } else {
+                        let Some(sw) = br.read_bits(1) else { break };
+                        if sw == 1 {
+                            let Some(run) = br.read_bits(3) else { break };
+                            let Some(col) = br.read_bits(2) else { break };
+                            put(region, &mut x, y, run as usize + 3, col as u8);
+                        } else {
+                            let Some(sw2) = br.read_bits(1) else { break };
+                            if sw2 == 1 {
+                                put(region, &mut x, y, 1, 0);
+                            } else {
+                                let Some(sw3) = br.read_bits(2) else { break };
+                                match sw3 {
+                                    0 => break,
+                                    1 => put(region, &mut x, y, 2, 0),
+                                    2 => {
+                                        let Some(run) = br.read_bits(4) else { break };
+                                        let Some(col) = br.read_bits(2) else { break };
+                                        put(region, &mut x, y, run as usize + 12, col as u8);
+                                    }
+                                    _ => {
+                                        let Some(run) = br.read_bits(8) else { break };
+                                        let Some(col) = br.read_bits(2) else { break };
+                                        put(region, &mut x, y, run as usize + 29, col as u8);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                br.align_byte();
+                pos += br.byte_pos();
+            }
+            0x11 => {
+                // 4-bit pixel string
+                let mut br = BitReader::new(&data[pos..]);
+                loop {
+                    let Some(bits) = br.read_bits(4) else { break };
+                    if bits != 0 {
+                        put(region, &mut x, y, 1, bits as u8);
+                    } else {
+                        let Some(sw) = br.read_bits(1) else { break };
+                        if sw == 0 {
+                            let Some(run) = br.read_bits(3) else { break };
+                            if run == 0 {
+                                break;
+                            }
+                            put(region, &mut x, y, run as usize + 2, 0);
+                        } else {
+                            let Some(sw2) = br.read_bits(1) else { break };
+                            if sw2 == 0 {
+                                let Some(run) = br.read_bits(2) else { break };
+                                let Some(col) = br.read_bits(4) else { break };
+                                put(region, &mut x, y, run as usize + 4, col as u8);
+                            } else {
+                                let Some(sw3) = br.read_bits(2) else { break };
+                                match sw3 {
+                                    0 => put(region, &mut x, y, 1, 0),
+                                    1 => put(region, &mut x, y, 2, 0),
+                                    2 => {
+                                        let Some(run) = br.read_bits(4) else { break };
+                                        let Some(col) = br.read_bits(4) else { break };
+                                        put(region, &mut x, y, run as usize + 9, col as u8);
+                                    }
+                                    _ => {
+                                        let Some(run) = br.read_bits(8) else { break };
+                                        let Some(col) = br.read_bits(4) else { break };
+                                        put(region, &mut x, y, run as usize + 25, col as u8);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                br.align_byte();
+                pos += br.byte_pos();
+            }
+            0x12 => {
+                // 8-bit pixel string
+                while pos < data.len() {
+                    let b = data[pos];
+                    pos += 1;
+                    if b != 0 {
+                        put(region, &mut x, y, 1, b);
+                    } else if pos < data.len() {
+                        let next = data[pos];
+                        pos += 1;
+                        if (next & 0x80) == 0 {
+                            let run = (next & 0x7F) as usize;
+                            if run == 0 {
+                                break;
+                            }
+                            put(region, &mut x, y, run, 0);
+                        } else if pos < data.len() {
+                            let run = (next & 0x7F) as usize;
+                            let col = data[pos];
+                            pos += 1;
+                            put(region, &mut x, y, run, col);
+                        }
+                    }
+                }
+            }
+            0x20 => pos += 2, // 2-to-4 map
+            0x21 => pos += 4, // 2-to-8 map
+            0x22 => pos += 16, // 4-to-8 map
+            0xF0 => {
+                x = start_x;
+                y += 2;
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,5 +1143,43 @@ mod tests {
         let (img, _dur) = dec.decode(&spu).expect("valid VobSub SPU");
         assert_eq!((img.x, img.y, img.width, img.height, img.canvas_w, img.canvas_h), (10, 321, 2, 2, 720, 480));
         assert_eq!(&img.png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    }
+
+    #[test]
+    fn dvbsub_decodes_page_region_clut_and_8bit_object_to_png() {
+        let mut dec = DvbSubDecoder::default();
+        let mut pkt = vec![0x20, 0x00]; // PES DVB subtitle header
+        let push_seg = |dst: &mut Vec<u8>, seg_type: u8, payload: &[u8]| {
+            dst.push(0x0F);
+            dst.push(seg_type);
+            dst.extend_from_slice(&0x0001u16.to_be_bytes()); // page_id
+            dst.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+            dst.extend_from_slice(payload);
+        };
+        // DDS: 1280x720
+        push_seg(&mut pkt, 0x14, &[0x00, 0x04, 0xFF, 0x02, 0xCF]);
+        // PCS: state=2 (mode change), region 0 at (40, 600)
+        push_seg(&mut pkt, 0x10, &[0x05, 0x08, 0x00, 0x00, 0x00, 0x28, 0x02, 0x58]);
+        // RCS: region 0, 4x2, 8-bit, clut 0, object 1 at (0, 0)
+        push_seg(&mut pkt, 0x11, &[0x00, 0x08, 0x00, 0x04, 0x00, 0x02, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00]);
+        // CDS: clut 0, entry 1 full-range opaque white (Y=235, Cr=128, Cb=128, T=0)
+        push_seg(&mut pkt, 0x12, &[0x00, 0x00, 0x01, 0xE1, 235, 128, 128, 0]);
+        // ODS: object 1, 8-bit pixel string: 4 pixels of color 1, end of string (0x00 0x00)
+        let field = [0x12, 0x00, 0x84, 0x01, 0x00, 0x00];
+        let mut ods = vec![0x00, 0x01, 0x00, 0x00, field.len() as u8, 0x00, 0x00];
+        ods.extend_from_slice(&field);
+        push_seg(&mut pkt, 0x13, &ods);
+        // END
+        push_seg(&mut pkt, 0x80, &[]);
+
+        let events = dec.feed(&pkt);
+        assert_eq!(events.len(), 1);
+        match &events[0] {
+            PgsEvent::Show(img) => {
+                assert_eq!((img.x, img.y, img.width, img.height, img.canvas_w, img.canvas_h), (40, 600, 4, 2, 1280, 720));
+                assert_eq!(&img.png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+            }
+            other => panic!("expected Show, got {other:?}"),
+        }
     }
 }

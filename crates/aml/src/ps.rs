@@ -3,7 +3,8 @@
 //! Reads MPEG Program Stream packs (`00 00 01 BA`) and PES packets (`00 00 01 E0..EF` video,
 //! `00 00 01 BD` DVD private stream 1 AC-3/DTS, `00 00 01 C0..DF` MPEG audio).
 
-use crate::demux::{AccessUnit, AudioInfo, AudioPacket, Codec, DvHandling, SubtitleCue, Transfer, VideoInfo};
+use crate::demux::{AccessUnit, AudioInfo, AudioPacket, Codec, DvHandling, SubtitleCue, SubtitleInfo, Transfer, VideoInfo};
+use crate::sub_pic::VobSubDecoder;
 use crate::ts::{parse_pes_header, scan_mpeg2_keyframe};
 use crate::Result;
 use std::collections::VecDeque;
@@ -21,6 +22,11 @@ pub struct PsDemuxer<R: Read + Seek> {
     video_stream_id: u8,
     audio_track: Option<u64>,
     audio_out: VecDeque<AudioPacket>,
+    sub_track: Option<u64>,
+    sub_out: VecDeque<SubtitleCue>,
+    spu_buf: Vec<u8>,
+    spu_pts_us: Option<u64>,
+    vobsub: VobSubDecoder,
     pending: VecDeque<AccessUnit>,
     cur_es: Vec<u8>,
     cur_pts_us: Option<u64>,
@@ -47,6 +53,7 @@ impl<R: Read + Seek> PsDemuxer<R> {
         let mut fps_den = 1u32;
         let mut first_pts_us: Option<u64> = None;
         let mut audio_ids: Vec<(u64, String)> = Vec::new();
+        let mut sub_ids: Vec<u64> = Vec::new();
 
         let mut i = 0usize;
         while i + 6 < probe.len() {
@@ -75,13 +82,19 @@ impl<R: Read + Seek> PsDemuxer<R> {
                     } else if sid == 0xbd {
                         if let Some((_, es)) = parse_pes_header(&probe[i..pkt_end]) {
                             if let Some(&sub) = es.first() {
-                                let (tid, codec_id) = match sub {
-                                    0x80..=0x87 => (sub as u64, "A_AC3"),
-                                    0x88..=0x8f => (sub as u64, "A_DTS"),
-                                    _ => (0, ""),
-                                };
-                                if !codec_id.is_empty() && !audio_ids.iter().any(|(t, _)| *t == tid) {
-                                    audio_ids.push((tid, codec_id.to_string()));
+                                if (0x20..=0x3f).contains(&sub) {
+                                    if !sub_ids.contains(&(sub as u64)) {
+                                        sub_ids.push(sub as u64);
+                                    }
+                                } else {
+                                    let (tid, codec_id) = match sub {
+                                        0x80..=0x87 => (sub as u64, "A_AC3"),
+                                        0x88..=0x8f => (sub as u64, "A_DTS"),
+                                        _ => (0, ""),
+                                    };
+                                    if !codec_id.is_empty() && !audio_ids.iter().any(|(t, _)| *t == tid) {
+                                        audio_ids.push((tid, codec_id.to_string()));
+                                    }
                                 }
                             }
                         }
@@ -118,6 +131,21 @@ impl<R: Read + Seek> PsDemuxer<R> {
             })
             .collect();
 
+        let subtitles: Vec<SubtitleInfo> = sub_ids
+            .into_iter()
+            .enumerate()
+            .map(|(idx, track)| SubtitleInfo {
+                track,
+                codec: "S_VOBSUB".to_string(),
+                language: None,
+                name: None,
+                default: idx == 0,
+                forced: false,
+                hearing_impaired: false,
+                encoded: false,
+            })
+            .collect();
+
         reader.seek(SeekFrom::Start(0)).map_err(|e| format!("seek error: {e}"))?;
         let info = VideoInfo {
             width,
@@ -132,7 +160,7 @@ impl<R: Read + Seek> PsDemuxer<R> {
             chroma: "4:2:0",
             primaries: None,
             audio,
-            subtitles: Vec::new(),
+            subtitles,
         };
         Ok((
             PsDemuxer {
@@ -143,6 +171,11 @@ impl<R: Read + Seek> PsDemuxer<R> {
                 video_stream_id: video_id,
                 audio_track: None,
                 audio_out: VecDeque::new(),
+                sub_track: None,
+                sub_out: VecDeque::new(),
+                spu_buf: Vec::new(),
+                spu_pts_us: None,
+                vobsub: VobSubDecoder::from_codec_private(format!("size: {width}x{height}\n").as_bytes()),
                 pending: VecDeque::new(),
                 cur_es: Vec::new(),
                 cur_pts_us: None,
@@ -159,10 +192,24 @@ impl<R: Read + Seek> PsDemuxer<R> {
         self.audio_out.clear();
     }
 
-    pub fn select_subtitle(&mut self, _track: Option<u64>) {}
-    pub fn subtitle_track(&self) -> Option<u64> { None }
-    pub fn take_audio(&mut self) -> Vec<AudioPacket> { self.audio_out.drain(..).collect() }
-    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> { Vec::new() }
+    pub fn select_subtitle(&mut self, track: Option<u64>) {
+        self.sub_track = track;
+        self.sub_out.clear();
+        self.spu_buf.clear();
+        self.spu_pts_us = None;
+    }
+
+    pub fn subtitle_track(&self) -> Option<u64> {
+        self.sub_track
+    }
+
+    pub fn take_audio(&mut self) -> Vec<AudioPacket> {
+        self.audio_out.drain(..).collect()
+    }
+
+    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> {
+        self.sub_out.drain(..).collect()
+    }
 
     pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> {
         self.pending.clear();
@@ -280,10 +327,37 @@ impl<R: Read + Seek> PsDemuxer<R> {
                     self.cur_es.extend_from_slice(es);
                 }
             } else if sid == 0xbd {
-                if let (Some(wanted), Some((Some(pts), es))) = (self.audio_track, parse_pes_header(&pkt)) {
-                    if es.len() > 4 && es[0] as u64 == wanted {
-                        // DVD private stream 1: 4-byte substream header before AC-3/DTS payload
-                        self.audio_out.push_back(AudioPacket { pts_us: pts.saturating_sub(self.first_pts_us), data: es[4..].to_vec() });
+                if let Some((pts_opt, es)) = parse_pes_header(&pkt) {
+                    if let Some(&sub) = es.first() {
+                        if Some(sub as u64) == self.audio_track && es.len() > 4 {
+                            if let Some(pts) = pts_opt {
+                                // DVD private stream 1: 4-byte substream header before AC-3/DTS payload
+                                self.audio_out.push_back(AudioPacket { pts_us: pts.saturating_sub(self.first_pts_us), data: es[4..].to_vec() });
+                            }
+                        } else if Some(sub as u64) == self.sub_track && es.len() > 1 {
+                            if let Some(pts) = pts_opt {
+                                if self.spu_buf.is_empty() {
+                                    self.spu_pts_us = Some(pts);
+                                }
+                            }
+                            self.spu_buf.extend_from_slice(&es[1..]);
+                            if self.spu_buf.len() >= 4 {
+                                let spu_size = u16::from_be_bytes([self.spu_buf[0], self.spu_buf[1]]) as usize;
+                                if spu_size >= 4 && self.spu_buf.len() >= spu_size {
+                                    let packet = self.spu_buf[..spu_size].to_vec();
+                                    self.spu_buf.clear();
+                                    let start_us = self.spu_pts_us.take().unwrap_or(self.first_pts_us).saturating_sub(self.first_pts_us);
+                                    if let Some((img, dur)) = self.vobsub.decode(&packet) {
+                                        self.sub_out.push_back(SubtitleCue {
+                                            start_us,
+                                            end_us: start_us + dur,
+                                            text: String::new(),
+                                            image: Some(img),
+                                        });
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             } else if Some(sid as u64) == self.audio_track {
