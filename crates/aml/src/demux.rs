@@ -719,6 +719,47 @@ pub fn parse_hdr10_sei(annex_b: &[u8]) -> Option<Hdr10> {
     found.then_some(hdr)
 }
 
+/// Extracts an HDR10+ (SMPTE ST 2094-40, ITU-T T.35 country=0xB5 provider=0x003C/0x0001 app=0x04)
+/// dynamic metadata payload from HEVC prefix SEI NAL units in an Annex-B access unit.
+pub fn parse_hdr10p_sei(annex_b: &[u8]) -> Option<Vec<u8>> {
+    let mut i = 0;
+    while i + 3 < annex_b.len() {
+        if annex_b[i] == 0 && annex_b[i + 1] == 0 && annex_b[i + 2] == 1 {
+            let start = i + 3;
+            let end = annex_b[start..].windows(3).position(|w| w == [0, 0, 1]).map(|p| start + p).unwrap_or(annex_b.len());
+            if (annex_b[start] >> 1) & 0x3f == 39 {
+                let rbsp = unescape(&annex_b[start + 2..end]);
+                let mut pos = 0;
+                while pos + 2 < rbsp.len() {
+                    let mut payload_type = 0usize;
+                    while rbsp.get(pos) == Some(&0xff) {
+                        payload_type += 255;
+                        pos += 1;
+                    }
+                    payload_type += *rbsp.get(pos).unwrap_or(&0) as usize;
+                    pos += 1;
+                    let mut size = 0usize;
+                    while rbsp.get(pos) == Some(&0xff) {
+                        size += 255;
+                        pos += 1;
+                    }
+                    size += *rbsp.get(pos).unwrap_or(&0) as usize;
+                    pos += 1;
+                    let Some(payload) = rbsp.get(pos..pos + size) else { break };
+                    if payload_type == 4 && payload.len() >= 6 && payload[..6] == [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04] {
+                        return Some(payload.to_vec());
+                    }
+                    pos += size;
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 /// Removes the emulation prevention bytes (00 00 03 -> 00 00).
 fn unescape(nal: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(nal.len());

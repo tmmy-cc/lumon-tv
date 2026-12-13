@@ -28,7 +28,7 @@ mod video;
 
 pub use audio::{passthrough_device, AudioKind, AudioOut, Sink};
 pub use avsync::Position;
-pub use demux::{cue_text, Codec, parse_hdr10_sei, AccessUnit, AudioInfo, AudioPacket, DvHandling, Demuxer, Hdr10, VideoDemuxer, SubtitleCue, SubtitleInfo, Transfer, VideoInfo};
+pub use demux::{cue_text, Codec, parse_hdr10_sei, parse_hdr10p_sei, AccessUnit, AudioInfo, AudioPacket, DvHandling, Demuxer, Hdr10, VideoDemuxer, SubtitleCue, SubtitleInfo, Transfer, VideoInfo};
 pub use iec61937::{dts_core, has_dtshd_extension, pack_dtshd, TruehdPacker, DTSHD_BURST, TRUEHD_BURST, eac3_blocks, is_ac3, pack_ac3, pack_dts, Eac3Packer, AC3_BURST, EAC3_BURST};
 pub use player::{audio_kind, audio_label, choose_audio, AudioTrackStatus, SubtitleTrackStatus, AudioOptions, ModeControl, ModeRequest, PlayOptions, Player, State, Status};
 pub use source::{HttpRange, MediaRead, Source};
@@ -88,6 +88,54 @@ impl DvMode {
     }
 }
 
+/// 3D output mode signalled through the Amlogic HDMI vendor infoframe (`/sys/class/amhdmitx/amhdmitx0/config`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stereo3d {
+    Off,
+    FramePacked,
+    SideBySide,
+    TopBottom,
+}
+
+impl Stereo3d {
+    pub fn sysfs_cmd(self) -> &'static str {
+        match self {
+            Stereo3d::Off => "3doff",
+            Stereo3d::FramePacked => "3dfp",
+            Stereo3d::SideBySide => "3dlr",
+            Stereo3d::TopBottom => "3dtb",
+        }
+    }
+}
+
+/// Applies the 3D HDMI vendor infoframe mode via Amlogic's `amhdmitx` sysfs config interface.
+pub fn set_3d_mode(mode: Stereo3d) {
+    write_sysfs("/sys/class/amhdmitx/amhdmitx0/config", mode.sysfs_cmd());
+}
+
+/// Formats HDR10 static mastering-display and content-light metadata into the `codec_para_t.config`
+/// key-value string expected by CoreELEC's `libamcodec` / `amvdec_h265`.
+pub fn hdr10_config(hdr: &Hdr10) -> String {
+    let mut parts = Vec::new();
+    if let Some(p) = hdr.primaries {
+        let to_50k = |v: f64| (v * 50_000.0).round().clamp(0.0, 50_000.0) as u32;
+        parts.push(format!(
+            "primaries:{},{},{},{},{},{},{},{}",
+            to_50k(p[0].0), to_50k(p[0].1),
+            to_50k(p[1].0), to_50k(p[1].1),
+            to_50k(p[2].0), to_50k(p[2].1),
+            to_50k(p[3].0), to_50k(p[3].1),
+        ));
+    }
+    if let (Some(max_l), Some(min_l)) = (hdr.max_luminance, hdr.min_luminance) {
+        parts.push(format!("luminance:{},{}", (max_l * 10_000.0).round() as u32, (min_l * 10_000.0).round() as u32));
+    }
+    if let (Some(cll), Some(fall)) = (hdr.max_cll, hdr.max_fall) {
+        parts.push(format!("content_light:{cll},{fall}"));
+    }
+    parts.join(";")
+}
+
 /// Default `pre_decode_buf_level` restored once stream-mode prefill finishes (matches Kodi's `0x1000`).
 const PRE_DECODE_BUF_LEVEL_READY: &str = "4096";
 const PRE_DECODE_BUF_LEVEL_PATH: &str = "/sys/module/amvdec_h265/parameters/pre_decode_buf_level";
@@ -95,6 +143,10 @@ const PRE_DECODE_BUF_LEVEL_PATH: &str = "/sys/module/amvdec_h265/parameters/pre_
 /// An open hardware video decoder (HEVC, H.264, H.264 MVC, MPEG-1/2, MPEG-4, VP9, AV1, VC-1, MJPEG).
 pub struct VideoDecoder {
     lib: amcodec,
+    /// Optional `codec_checkin_hdr10p_data` symbol for HDR10+ dynamic metadata injection.
+    hdr10p_fn: Option<unsafe extern "C" fn(*mut codec_para_t) -> std::os::raw::c_int>,
+    /// Keep the raw `libloading::Library` alive for `hdr10p_fn`.
+    _hdr10p_lib: Option<libloading::Library>,
     para: Box<codec_para_t>,
     /// Owned `codec_para_t.config` string (e.g. AV1 max picture size), kept alive while `para` is open.
     _config: Option<std::ffi::CString>,
@@ -113,7 +165,23 @@ unsafe impl Send for VideoDecoder {}
 impl VideoDecoder {
     /// Opens the decoder for a stream of `width` x `height` at `fps_num / fps_den`.
     pub fn open(codec: Codec, width: u32, height: u32, fps_num: u32, fps_den: u32, dv: DvMode) -> Result<VideoDecoder> {
+        Self::open_with_hdr(codec, width, height, fps_num, fps_den, dv, None)
+    }
+
+    /// Opens the decoder with optional HDR10 static mastering-display metadata in `codec_para_t.config`.
+    pub fn open_with_hdr(codec: Codec, width: u32, height: u32, fps_num: u32, fps_den: u32, dv: DvMode, hdr10: Option<&Hdr10>) -> Result<VideoDecoder> {
         let lib = unsafe { amcodec::new("libamcodec.so") }.map_err(|e| format!("libamcodec.so: {e}"))?;
+        let (_hdr10p_lib, hdr10p_fn) = match unsafe { libloading::Library::new("libamcodec.so") } {
+            Ok(raw) => {
+                let func = unsafe {
+                    raw.get::<unsafe extern "C" fn(*mut codec_para_t) -> std::os::raw::c_int>(b"codec_checkin_hdr10p_data\0")
+                        .ok()
+                        .map(|s| *s)
+                };
+                (Some(raw), func)
+            }
+            Err(_) => (None, None),
+        };
 
         // SAFETY: codec_para_t is plain data; all-zero is the state the C code expects before it is filled in.
         let mut para: Box<codec_para_t> = Box::new(unsafe { std::mem::zeroed() });
@@ -157,9 +225,21 @@ impl VideoDecoder {
         };
         para.video_path = FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO;
 
-        // AV1 needs av1_max_pic_w/h in codec_para_t.config (AMLCodec::GetHDRStaticMetadata)
-        let config_str = if codec == Codec::Av1 && width > 0 && height > 0 {
-            let s = std::ffi::CString::new(format!("av1_max_pic_w:{width};av1_max_pic_h:{height}")).ok();
+        // Build codec_para_t.config (AV1 max picture size + HDR10 static metadata when present).
+        let mut cfg_parts = Vec::new();
+        if codec == Codec::Av1 && width > 0 && height > 0 {
+            cfg_parts.push(format!("av1_max_pic_w:{width};av1_max_pic_h:{height}"));
+        }
+        if dv == DvMode::Off {
+            if let Some(hdr) = hdr10 {
+                let h = hdr10_config(hdr);
+                if !h.is_empty() {
+                    cfg_parts.push(h);
+                }
+            }
+        }
+        let config_str = if !cfg_parts.is_empty() {
+            let s = std::ffi::CString::new(cfg_parts.join(";")).ok();
             if let Some(ref c) = s {
                 para.config = c.as_ptr() as *mut _;
                 para.config_len = c.as_bytes().len() as i32;
@@ -179,7 +259,7 @@ impl VideoDecoder {
         }
 
         let stream_mode = dv == DvMode::Layered;
-        let mut decoder = VideoDecoder { lib, para, _config: config_str, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
+        let mut decoder = VideoDecoder { lib, hdr10p_fn, _hdr10p_lib, para, _config: config_str, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
         let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
         if ret != 0 {
             // `decoder` is dropped here without an open codec; Drop only closes an open one
@@ -251,6 +331,20 @@ impl VideoDecoder {
 
     pub fn pause(&mut self) {
         unsafe { self.lib.codec_pause(&mut *self.para) };
+    }
+
+    /// Submits an HDR10+ (SMPTE ST 2094-40) T.35 SEI payload to `libamcodec` when supported.
+    pub fn checkin_hdr10p(&mut self, data: &[u8]) {
+        if let Some(f) = self.hdr10p_fn {
+            if !data.is_empty() && data.len() <= u32::MAX as usize {
+                self.para.hdr10p_data = hdr10p_data {
+                    pointer: data.as_ptr() as *mut _,
+                    len: data.len() as u32,
+                };
+                unsafe { f(&mut *self.para) };
+                self.para.hdr10p_data = hdr10p_data { pointer: std::ptr::null_mut(), len: 0 };
+            }
+        }
     }
 
     /// Writes one access unit with its presentation time in microseconds. Blocks while the decoder's buffer is full.
@@ -418,6 +512,30 @@ mod tests {
         assert_eq!(units.len(), 3);
         assert_eq!(units.concat(), stream, "no byte is lost or duplicated");
         assert_eq!(units[1], [nal(true, 35, 0x50), nal(false, 1, 3)].concat());
+    }
+
+    #[test]
+    fn hdr10_config_formats_primaries_luminance_and_light_levels() {
+        let hdr = Hdr10 {
+            primaries: Some([(0.68, 0.32), (0.265, 0.69), (0.15, 0.06), (0.3127, 0.329)]),
+            max_luminance: Some(1000.0),
+            min_luminance: Some(0.005),
+            max_cll: Some(518),
+            max_fall: Some(218),
+        };
+        let cfg = hdr10_config(&hdr);
+        assert!(cfg.contains("primaries:34000,16000,13250,34500,7500,3000,15635,16450"), "{cfg}");
+        assert!(cfg.contains("luminance:10000000,50"), "{cfg}");
+        assert!(cfg.contains("content_light:518,218"), "{cfg}");
+    }
+
+    #[test]
+    fn hdr10p_sei_extracts_t35_payload_and_3d_cmds_match_amhdmitx() {
+        let mut au = vec![0, 0, 0, 1, 39 << 1, 1, 4, 8, 0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x11, 0x22];
+        assert_eq!(parse_hdr10p_sei(&au), Some(vec![0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04, 0x11, 0x22]));
+        au[8] = 0x00;
+        assert_eq!(parse_hdr10p_sei(&au), None);
+        assert_eq!((Stereo3d::Off.sysfs_cmd(), Stereo3d::FramePacked.sysfs_cmd(), Stereo3d::SideBySide.sysfs_cmd(), Stereo3d::TopBottom.sysfs_cmd()), ("3doff", "3dfp", "3dlr", "3dtb"));
     }
 
     #[test]

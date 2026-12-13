@@ -140,7 +140,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         let settings = app.settings.read().unwrap();
         let audio = audio_options(&settings);
         let convert = convert_dv_to_81(settings.convert_dv_to_81, crate::display::read().dolby_vision);
-        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: convert, start_us: 0 }, settings.hdr10_plus)
+        (aml::PlayOptions { audio, dolby_vision: settings.dolby_vision, convert_dv_to_81: convert, hdr10_plus: settings.hdr10_plus, start_us: 0 }, settings.hdr10_plus)
     };
     let play_id = request.id.clone();
     let client = if app.force_play_file { None } else { app.client.read().unwrap().clone() };

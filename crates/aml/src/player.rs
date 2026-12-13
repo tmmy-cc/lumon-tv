@@ -8,7 +8,7 @@
 
 use crate::avsync::{shift, AvClock, Position, Presenter};
 use crate::vblank::Vblanks;
-use crate::{parse_hdr10_sei, write_sysfs, AudioInfo, AudioKind, AudioOut, DvHandling, SubtitleCue, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, parse_hdr10p_sei, set_3d_mode, write_sysfs, AudioInfo, AudioKind, AudioOut, Codec, DvHandling, Stereo3d, SubtitleCue, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -207,6 +207,8 @@ pub struct PlayOptions {
     /// A profile 7 file (with an enhancement layer) plays as profile 8.1: the enhancement layer is dropped and the
     /// metadata converted. Off keeps both layers (lossless) on the stream path.
     pub convert_dv_to_81: bool,
+    /// Output HDR10+ dynamic metadata when present in HEVC T.35 SEI NAL units.
+    pub hdr10_plus: bool,
     /// Where playback starts, in microseconds (the resume point); 0 starts at the beginning.
     pub start_us: u64,
 }
@@ -521,6 +523,7 @@ struct DisplayGuard<'a>(&'a Shared);
 impl Drop for DisplayGuard<'_> {
     fn drop(&mut self) {
         self.0.tweaks.lock().unwrap().restore_mute();
+        set_3d_mode(Stereo3d::Off);
         write_sysfs("/sys/class/video/disable_video", "1");
     }
 }
@@ -613,8 +616,13 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     // the output declared below are dropped before this guard
     let _display = DisplayGuard(shared);
     shared.tweaks.lock().unwrap().keep_last_frame();
+    if info.codec == Codec::H264Mvc {
+        set_3d_mode(Stereo3d::FramePacked);
+    }
+    let hdr10_meta = shared.status.lock().unwrap().hdr10.clone();
     let output = VideoOutput::open()?;
-    let mut decoder = VideoDecoder::open(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv)?;
+    let mut decoder = VideoDecoder::open_with_hdr(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv, hdr10_meta.as_ref())?;
+    let send_hdr10p = options.hdr10_plus && dv == DvMode::Off;
     let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(audio_options.delay_ms(*kind)));
     // one segment per start position: a seek ends the segment and the next one starts at the target
     // a resume point is a seek before the first segment: the loop below opens the file again at that position
@@ -669,7 +677,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
             }
         };
         decoder_used = true;
-        match play_segment(shared, &output, &mut decoder, audio_out.as_ref(), demuxer, first, target_us) {
+        match play_segment(shared, &output, &mut decoder, audio_out.as_ref(), demuxer, first, target_us, send_hdr10p) {
             Ok(SegmentEnd::Seek(position)) => target_us = position,
             Ok(SegmentEnd::Done) => break Ok(()),
             Err(e) => break Err(e),
@@ -701,7 +709,7 @@ enum SegmentEnd {
 
 /// Plays from the keyframe `first` until the file ends, the session is stopped or a seek is requested.
 /// `target_us` is the position to show first; frames of the keyframe's group before it are decoded and dropped.
-fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecoder, audio: Option<&AudioOut>, mut demuxer: Demuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64) -> Result<SegmentEnd> {
+fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecoder, audio: Option<&AudioOut>, mut demuxer: Demuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64, send_hdr10p: bool) -> Result<SegmentEnd> {
     let origin_pts = first.pts_us;
     let skip_before_us = target_us.saturating_sub(origin_pts);
     let started = Instant::now();
@@ -745,6 +753,11 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
             while let Some(au) = unit.take() {
                 if shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed) {
                     break;
+                }
+                if send_hdr10p {
+                    if let Some(sei) = parse_hdr10p_sei(&au.data) {
+                        decoder.checkin_hdr10p(&sei);
+                    }
                 }
                 if let Err(e) = decoder.write_until(&au.data, au.pts_us.saturating_sub(origin_pts), &|| shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed), &|| shared.paused.load(Ordering::Relaxed)) {
                     result = Err(e);
