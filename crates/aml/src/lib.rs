@@ -74,12 +74,20 @@ impl DvMode {
     }
 }
 
+/// Default `pre_decode_buf_level` restored once stream-mode prefill finishes (matches Kodi's `0x1000`).
+const PRE_DECODE_BUF_LEVEL_READY: &str = "4096";
+const PRE_DECODE_BUF_LEVEL_PATH: &str = "/sys/module/amvdec_h265/parameters/pre_decode_buf_level";
+
 /// An open hardware video decoder (HEVC, H.264 or MPEG-1/2).
 pub struct VideoDecoder {
     lib: amcodec,
     para: Box<codec_para_t>,
     /// The decoder is paused while the first access units are written; `resume` ends this.
     prefilling: bool,
+    /// Dual-layer Dolby Vision uses `STREAM_TYPE_STREAM` with `pre_decode_buf_level` gating.
+    stream_mode: bool,
+    /// True once stream-mode prefill has filled the input buffer (always true in frame mode).
+    buffer_ready: bool,
 }
 
 // SAFETY: the raw pointers in codec_para_t are handles owned by libamcodec; the decoder is used
@@ -128,7 +136,8 @@ impl VideoDecoder {
             Codec::Mpeg12 => {}
         }
 
-        let mut decoder = VideoDecoder { lib, para, prefilling: true };
+        let stream_mode = dv == DvMode::Layered;
+        let mut decoder = VideoDecoder { lib, para, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
         let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
         if ret != 0 {
             // `decoder` is dropped here without an open codec; Drop only closes an open one
@@ -145,7 +154,34 @@ impl VideoDecoder {
         // the video is played disconnected from audio
         write_sysfs("/sys/class/tsync/enable", "0");
         write_sysfs("/sys/class/video/freerun_mode", "1");
+        if stream_mode {
+            decoder.arm_stream_prefill();
+            decoder.resume();
+        }
         Ok(decoder)
+    }
+
+    /// Sets `pre_decode_buf_level` to 10% of the stream buffer so `amvdec_h265` waits for a solid
+    /// BL+EL+RPU run before decoding in `STREAM_TYPE_STREAM` mode, matching CoreELEC's Kodi.
+    fn arm_stream_prefill(&mut self) {
+        self.buffer_ready = false;
+        let level = self.buffer_status().map(|b| stream_pre_decode_level(b.size)).unwrap_or(1_048_576);
+        write_sysfs(PRE_DECODE_BUF_LEVEL_PATH, &level.to_string());
+    }
+
+    /// True once stream-mode prefill has completed (always true in frame mode).
+    pub fn is_stream_ready(&self) -> bool {
+        self.buffer_ready
+    }
+
+    /// Releases stream-mode prefill gating and restores `pre_decode_buf_level` to `0x1000`.
+    pub fn mark_stream_ready(&mut self) {
+        if !self.buffer_ready {
+            self.buffer_ready = true;
+            if self.stream_mode {
+                write_sysfs(PRE_DECODE_BUF_LEVEL_PATH, PRE_DECODE_BUF_LEVEL_READY);
+            }
+        }
     }
 
     /// Starts (or resumes) output.
@@ -158,11 +194,16 @@ impl VideoDecoder {
     /// delay limit again. The codec and the video path stay open, so no black frame appears in between.
     /// Frames taken from the video queue before the reset are gone and must not be queued back.
     pub fn reset(&mut self) {
-        self.prefilling = true;
+        self.prefilling = !self.stream_mode;
+        self.buffer_ready = !self.stream_mode;
         unsafe {
             self.lib.codec_pause(&mut *self.para);
             self.lib.codec_reset(&mut *self.para);
             self.lib.codec_set_video_delay_limited_ms(&mut *self.para, 1000);
+        }
+        if self.stream_mode {
+            self.arm_stream_prefill();
+            self.resume();
         }
     }
 
@@ -185,6 +226,13 @@ impl VideoDecoder {
             if let Some(buffer) = self.buffer_status() {
                 if (buffer.free_len as i64) < data.len() as i64 + PREFILL_MARGIN {
                     self.resume();
+                }
+            }
+        }
+        if self.stream_mode && !self.buffer_ready {
+            if let Some(buffer) = self.buffer_status() {
+                if stream_buffer_ready(buffer.size, buffer.data_len, buffer.free_len, data.len()) {
+                    self.mark_stream_ready();
                 }
             }
         }
@@ -220,6 +268,9 @@ impl VideoDecoder {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+        if self.stream_mode && data.len() > 50_000 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         Ok(())
     }
 
@@ -241,6 +292,9 @@ impl VideoDecoder {
 
 impl Drop for VideoDecoder {
     fn drop(&mut self) {
+        if self.stream_mode {
+            write_sysfs(PRE_DECODE_BUF_LEVEL_PATH, PRE_DECODE_BUF_LEVEL_READY);
+        }
         if self.para.handle >= 0 {
             let start = std::time::Instant::now();
             unsafe { self.lib.codec_close(&mut *self.para) };
@@ -249,6 +303,21 @@ impl Drop for VideoDecoder {
         // the video was played disconnected from audio; give the clock sync back for other players
         write_sysfs("/sys/class/tsync/enable", "1");
     }
+}
+
+/// Computes the `pre_decode_buf_level` (10% of stream buffer, minimum 4096 bytes) for `STREAM_TYPE_STREAM`.
+fn stream_pre_decode_level(buf_size: i32) -> i32 {
+    (buf_size / 10).max(4096)
+}
+
+/// True once the `STREAM_TYPE_STREAM` input buffer has reached 90% fill or cannot fit the next packet with margin.
+fn stream_buffer_ready(buf_size: i32, data_len: i32, free_len: i32, next_len: usize) -> bool {
+    let fill_pct = if buf_size > 0 {
+        ((data_len.max(0) as u64 + next_len as u64) * 100) / buf_size as u64
+    } else {
+        0
+    };
+    fill_pct >= 90 || (free_len as i64) < next_len as i64 + PREFILL_MARGIN
 }
 
 /// Writes a sysfs attribute; failures are ignored because some attributes exist on one SoC only.
@@ -328,5 +397,14 @@ mod tests {
     fn bindings_match_the_c_layout() {
         // the generated layout checks are compile-time assertions; this pins the size the C library expects
         assert_eq!(std::mem::size_of::<codec_para_t>(), 4368);
+    }
+
+    #[test]
+    fn stream_mode_prefill_thresholds_match_kodi() {
+        assert_eq!(stream_pre_decode_level(9_437_184), 943_718);
+        assert_eq!(stream_pre_decode_level(0), 4096);
+        assert!(!stream_buffer_ready(10_000_000, 5_000_000, 5_000_000, 200_000));
+        assert!(stream_buffer_ready(10_000_000, 8_900_000, 1_100_000, 200_000));
+        assert!(stream_buffer_ready(10_000_000, 2_000_000, 300_000, 200_000));
     }
 }

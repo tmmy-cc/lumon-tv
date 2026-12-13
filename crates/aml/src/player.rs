@@ -243,8 +243,6 @@ struct Shared {
     audio_delays: Mutex<Option<AudioOptions>>,
     /// The subtitle track that is shown and the lines read for it that are not over yet.
     subtitles: Mutex<SubtitleState>,
-    /// The decoder is closed and opened again at a seek, see `run`.
-    reopens_decoder: AtomicBool,
 }
 
 #[derive(Default)]
@@ -297,7 +295,6 @@ impl Player {
             audio_request: Mutex::new(None),
             audio_delays: Mutex::new(None),
             subtitles: Mutex::new(SubtitleState::default()),
-            reopens_decoder: AtomicBool::new(false),
         });
         let session = shared.clone();
         let thread = std::thread::spawn(move || {
@@ -604,9 +601,8 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     // the output declared below are dropped before this guard
     let _display = DisplayGuard(shared);
     shared.tweaks.lock().unwrap().keep_last_frame();
-    shared.reopens_decoder.store(dv == DvMode::Layered, Ordering::Relaxed);
-    let mut output = Some(VideoOutput::open()?);
-    let mut decoder = Some(VideoDecoder::open(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv)?);
+    let output = VideoOutput::open()?;
+    let mut decoder = VideoDecoder::open(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv)?;
     let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(audio_options.delay_ms(*kind)));
     // one segment per start position: a seek ends the segment and the next one starts at the target
     // a resume point is a seek before the first segment: the loop below opens the file again at that position
@@ -649,23 +645,14 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                     set_state(shared, State::Ended);
                     break Ok(());
                 };
-                if dv == DvMode::Layered {
-                    // the enhancement layer is decoded in a pass of its own that a codec_reset leaves in a stale
-                    // state (decode errors, black pictures); the decoder and the video queue are opened again
-                    drop(decoder.take());
-                    drop(output.take());
-                    output = Some(VideoOutput::open()?);
-                    decoder = Some(VideoDecoder::open(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv)?);
-                } else if let Some(decoder) = decoder.as_mut() {
-                    // the codec and the video queue stay open, so the last frame stays on screen meanwhile
-                    decoder.reset();
-                }
+                // the codec and the video queue stay open across seeks (including profile 7 FEL stream mode),
+                // resetting via codec_reset with pre_decode_buf_level gating as CoreELEC's Kodi does
+                decoder.reset();
                 eprintln!("player: seek to {} ms prepared in {} ms", target_us / 1000, started.elapsed().as_millis());
                 (demuxer, first)
             }
         };
-        let (Some(output), Some(decoder)) = (output.as_ref(), decoder.as_mut()) else { break Err("decoder is not open".to_string()) };
-        match play_segment(shared, output, decoder, audio_out.as_ref(), demuxer, first, target_us) {
+        match play_segment(shared, &output, &mut decoder, audio_out.as_ref(), demuxer, first, target_us) {
             Ok(SegmentEnd::Seek(position)) => target_us = position,
             Ok(SegmentEnd::Done) => break Ok(()),
             Err(e) => break Err(e),
@@ -706,10 +693,11 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
         audio.seek(target_us);
     }
     let eof = AtomicBool::new(false);
+    let stream_ready = AtomicBool::new(decoder.is_stream_ready());
     let display_done = AtomicBool::new(false);
     let writer_done = AtomicBool::new(false);
     let writer_error: Mutex<Option<String>> = Mutex::new(None);
-    let (eof, display_done, writer_done, writer_error) = (&eof, &display_done, &writer_done, &writer_error);
+    let (eof, stream_ready, display_done, writer_done, writer_error) = (&eof, &stream_ready, &display_done, &writer_done, &writer_error);
 
     let mut outcome = Ok(DisplayEnd::Stopped);
     std::thread::scope(|scope| {
@@ -745,6 +733,9 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
                     result = Err(e);
                     break;
                 }
+                if decoder.is_stream_ready() {
+                    stream_ready.store(true, Ordering::Release);
+                }
                 written += 1;
                 if written == PREFILL {
                     decoder.resume();
@@ -762,6 +753,8 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
             if written < PREFILL {
                 decoder.resume();
             }
+            decoder.mark_stream_ready();
+            stream_ready.store(true, Ordering::Release);
             if let Err(e) = &result {
                 eprintln!("player: writer stopped: {e} ({})", since_stop(shared));
             }
@@ -779,7 +772,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
             writer_done.store(true, Ordering::Relaxed);
         });
 
-        outcome = display_loop(shared, output, audio, eof, writer_error, skip_before_us, origin_pts, started);
+        outcome = display_loop(shared, output, audio, eof, stream_ready, writer_error, skip_before_us, origin_pts, started);
         eprintln!("player: display loop ended ({})", since_stop(shared));
         display_done.store(true, Ordering::Relaxed);
         // a writer blocked on a full decoder only continues when frames leave the queue: keep it
@@ -810,7 +803,7 @@ enum DisplayEnd {
     Seek(u64),
 }
 
-fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>, eof: &AtomicBool, writer_error: &Mutex<Option<String>>, skip_before_us: u64, base_us: u64, segment_started: Instant) -> Result<DisplayEnd> {
+fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>, eof: &AtomicBool, stream_ready: &AtomicBool, writer_error: &Mutex<Option<String>>, skip_before_us: u64, base_us: u64, segment_started: Instant) -> Result<DisplayEnd> {
     let mut shown_in_segment = 0u64;
     let mut dropped_in_segment = 0u64;
     let mut late_in_segment = 0u64;
@@ -846,6 +839,14 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
             paused = false;
             set_state(shared, State::Playing);
             presenter = Presenter::default();
+        }
+
+        if !stream_ready.load(Ordering::Acquire) && !eof.load(Ordering::Acquire) {
+            if let Some(error) = writer_error.lock().unwrap().take() {
+                return Err(error);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
         }
 
         let frame = match pending.take() {
@@ -916,9 +917,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
         status.position_us = base_us + frame.pts_us;
         status.frames_shown += 1;
         shown_in_segment += 1;
-        // a decoder that is reopened at a seek (Dolby Vision with an enhancement layer) switches the Dolby Vision
-        // engine off and on again, and the display needs the HDMI mute to resync; only a reset keeps the signal
-        if status.frames_shown == 24 && !shared.reopens_decoder.load(Ordering::Relaxed) {
+        if status.frames_shown == 24 {
             shared.tweaks.lock().unwrap().overlay_survives_restarts();
         }
         if shown_in_segment == 1 {
