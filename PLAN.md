@@ -52,8 +52,13 @@ Dolby Digital, Dolby Digital Plus, DTS core and Dolby TrueHD pass through (see
 Sync, artwork, details, episodes and scores are in place (see [docs/library.md](docs/library.md)).
 Open:
 
-- Playback progress and watched state reported to the server.
-- A WebSocket client for `LibraryChanged` and `UserDataChanged` alongside the polling sync.
+- Full two-way Jellyfin sync of playback positions, watched/unwatched markings and last-played timestamps
+  (reporting playback start/progress/stop and manual watched toggles to the server, and pulling remote
+  changes from other Jellyfin clients) so "Continue Watching" / played recently and watched badges stay
+  in sync across all clients.
+- A WebSocket client for `LibraryChanged` and `UserDataChanged` alongside periodic user-data sync
+  (beyond `MinDateLastSaved`, which only tracks metadata saves) so updates made in other clients appear
+  without waiting for a full library refresh.
 - Movies, TV shows, favourites and search tabs; seasons as a choice on the series page.
 
 ## 6. Fluency
