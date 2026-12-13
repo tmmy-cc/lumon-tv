@@ -22,6 +22,7 @@
 #include <linux/pagemap.h>
 #include <linux/ktime.h>
 #include <linux/file.h>
+#include <linux/sched/signal.h>
 #include <linux/sizes.h>
 #include <linux/amlogic/media/vfm/vframe.h>
 
@@ -32,8 +33,10 @@
 #define VFD_MAX_EXPORTS 16
 
 typedef int (*cur_frame_fn)(struct vframe_s **vf, int *canvas_index);
+typedef struct vframe_s *(*vf_peek_fn)(const char *receiver);
 
 static cur_frame_fn get_cur_frame;
+static vf_peek_fn peek_frame;
 static atomic_t exports = ATOMIC_INIT(0);
 
 struct snap {
@@ -49,13 +52,10 @@ struct snap {
 	struct canvas_config_s cfg[2];
 };
 
-static int take_snap(struct snap *s)
-{
-	struct vframe_s *vf = NULL;
-	int idx = 0;
+static int check_snap(const struct snap *s);
 
-	if (get_cur_frame(&vf, &idx) || !vf)
-		return -ENODATA;
+static void fill_snap(struct snap *s, const struct vframe_s *vf)
+{
 	s->type = vf->type;
 	s->width = vf->width;
 	s->height = vf->height;
@@ -67,6 +67,32 @@ static int take_snap(struct snap *s)
 	s->pts_us64 = vf->pts_us64;
 	s->cfg[0] = vf->canvas0_config[0];
 	s->cfg[1] = vf->canvas0_config[1];
+}
+
+/*
+ * Prefer the next frame already queued in amvideo's VFM input: it was queued
+ * right after the previous vsync and will scan out on VD0 at the upcoming
+ * vsync, giving the compositor a full refresh period to render the glass
+ * backdrop so VD0 and OSD flip on the same vsync. Fall back to the currently
+ * displayed frame when nothing is queued (e.g. paused).
+ */
+static int take_snap(struct snap *s)
+{
+	struct vframe_s *vf = NULL;
+	int idx = 0;
+
+	if (peek_frame) {
+		vf = peek_frame("amvideo");
+		if (vf) {
+			fill_snap(s, vf);
+			if (!check_snap(s))
+				return 0;
+			vf = NULL;
+		}
+	}
+	if (get_cur_frame(&vf, &idx) || !vf)
+		return -ENODATA;
+	fill_snap(s, vf);
 	return 0;
 }
 
@@ -290,7 +316,8 @@ static int get_frame(struct vfd_get_frame *a, struct pending *p)
 			break;
 		if (ktime_get_ns() >= deadline)
 			return ret ? ret : -ETIMEDOUT;
-		if (msleep_interruptible(2))
+		usleep_range(1000, 1500);
+		if (signal_pending(current))
 			return -EINTR;
 	}
 	ret = check_snap(&s);
@@ -400,26 +427,29 @@ static struct miscdevice vfd_misc = {
 	.fops = &vfd_fops,
 };
 
-static cur_frame_fn find_cur_frame(void)
+static void *find_symbol(const char *name)
 {
-	struct kprobe kp = { .symbol_name = "ext_get_cur_video_frame" };
-	cur_frame_fn fn;
+	struct kprobe kp = { .symbol_name = name };
+	void *addr;
 
 	if (register_kprobe(&kp))
 		return NULL;
-	fn = (cur_frame_fn)kp.addr;
+	addr = kp.addr;
 	unregister_kprobe(&kp);
-	return fn;
+	return addr;
 }
 
 static int __init vfd_init(void)
 {
 	BUILD_BUG_ON(sizeof(struct vfd_get_frame) != 112);
-	get_cur_frame = find_cur_frame();
+	get_cur_frame = (cur_frame_fn)find_symbol("ext_get_cur_video_frame");
 	if (!get_cur_frame) {
 		pr_err("vframe_dmabuf: ext_get_cur_video_frame not found\n");
 		return -ENOENT;
 	}
+	peek_frame = (vf_peek_fn)find_symbol("vf_peek");
+	if (!peek_frame)
+		pr_warn("vframe_dmabuf: vf_peek not found, falling back to displayed frame\n");
 	return misc_register(&vfd_misc);
 }
 
