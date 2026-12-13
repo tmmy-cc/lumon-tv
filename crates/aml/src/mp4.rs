@@ -204,6 +204,7 @@ fn audio_codec(entry: &[u8; 4]) -> String {
         b"mlpa" => "A_TRUEHD".to_string(),
         b"mp4a" => "A_AAC".to_string(),
         b"fLaC" => "A_FLAC".to_string(),
+        b"alac" => "A_ALAC".to_string(),
         other => format!("A_{}", String::from_utf8_lossy(other).trim().to_uppercase()),
     }
 }
@@ -238,6 +239,17 @@ fn audio_format(track: &Track) -> (u32, u32) {
         }
     }
     (channels, rate)
+}
+
+/// Extracts codec-specific configuration bytes from an MP4 audio sample entry.
+fn audio_extra_data(track: &Track) -> Vec<u8> {
+    let children = track.entry_payload.get(28..).unwrap_or(&[]);
+    match &track.entry {
+        b"mp4a" => child(children, b"esds").and_then(parse_esds_dsi).unwrap_or_default(),
+        b"fLaC" => child(children, b"dfLa").and_then(|d| d.get(4..)).map(|s| s.to_vec()).unwrap_or_default(),
+        b"alac" => child(children, b"alac").and_then(|d| d.get(4..)).map(|s| s.to_vec()).unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 pub struct Mp4Demuxer<R: Read + Seek> {
@@ -380,7 +392,7 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
             if let Some(c) = sniffed[i] {
                 channels = c;
             }
-            audio.push(AudioInfo { track: t.id as u64, codec: audio_codec(&t.entry), channels, sample_rate, language: t.language.clone().or(Some("und".to_string())), name: None, default: audio.is_empty() });
+            audio.push(AudioInfo { track: t.id as u64, codec: audio_codec(&t.entry), channels, sample_rate, language: t.language.clone().or(Some("und".to_string())), name: None, default: audio.is_empty(), codec_private: audio_extra_data(t) });
         }
         let info = VideoInfo { codec, width, height, aspect, fps_num, fps_den, duration_us, transfer, bit_depth, chroma, primaries, audio, subtitles: Vec::new() };
         let cursor = vec![0; tracks.len()];

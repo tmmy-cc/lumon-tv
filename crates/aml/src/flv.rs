@@ -141,7 +141,7 @@ impl<R: Read + Seek> FlvDemuxer<R> {
         let codec = codec.ok_or("FLV has no supported video stream")?;
         let duration_us = tags.iter().rev().find(|t| t.kind == 9).map(|t| t.pts_us).unwrap_or(0);
         let audio = audio_codec
-            .map(|c| vec![AudioInfo { track: 1, codec: c, channels: 2, sample_rate: 48_000, language: None, name: None, default: true }])
+            .map(|c| vec![AudioInfo { track: 1, codec: c, channels: 2, sample_rate: 48_000, language: None, name: None, default: true, codec_private: Vec::new() }])
             .unwrap_or_default();
 
         let info = VideoInfo {

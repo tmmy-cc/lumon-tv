@@ -132,7 +132,7 @@ impl AudioOptions {
             AudioKind::Eac3 { .. } => self.delay_eac3_ms,
             AudioKind::Dts { .. } | AudioKind::DtsHd { .. } => self.delay_dts_ms,
             AudioKind::TrueHd { .. } => self.delay_truehd_ms,
-            AudioKind::Pcm { .. } => 0,
+            AudioKind::Pcm { .. } | AudioKind::Decoded { .. } => 0,
         };
         ms.clamp(-1000, 1000) as i64
     }
@@ -151,13 +151,27 @@ pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
         }
         "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
         "A_TRUEHD" if options.truehd => Some(AudioKind::TrueHd { sample_rate: t.sample_rate }),
-        codec => crate::pcm::PcmFormat::from_codec(codec, 16).map(|format| AudioKind::Pcm {
-            sample_rate: t.sample_rate,
-            channels: t.channels.max(2),
-            format,
-            downmix_stereo: options.downmix_stereo,
-            night_mode: options.night_mode,
-        }),
+        codec => {
+            if let Some(format) = crate::pcm::PcmFormat::from_codec(codec, 16) {
+                Some(AudioKind::Pcm {
+                    sample_rate: t.sample_rate,
+                    channels: t.channels.max(2),
+                    format,
+                    downmix_stereo: options.downmix_stereo,
+                    night_mode: options.night_mode,
+                })
+            } else if let Some(sw) = crate::pcm::SwAudioCodec::from_codec(codec) {
+                Some(AudioKind::Decoded {
+                    codec: sw,
+                    sample_rate: t.sample_rate,
+                    channels: t.channels.max(2),
+                    downmix_stereo: options.downmix_stereo,
+                    night_mode: options.night_mode,
+                })
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -189,6 +203,13 @@ pub fn audio_label(track: &AudioInfo) -> String {
         "A_AC3" => "AC3",
         "A_EAC3" => "EAC3",
         "A_DTS" => "DTS",
+        "A_MPEG/L3" => "MP3",
+        "A_MPEG/L2" => "MP2",
+        "A_MPEG/L1" => "MP1",
+        c if c == "A_AAC" || c.starts_with("A_AAC/") => "AAC",
+        "A_FLAC" => "FLAC",
+        "A_VORBIS" => "VORBIS",
+        "A_ALAC" => "ALAC",
         other => other.trim_start_matches("A_"),
     };
     let layout = match track.channels {
@@ -638,7 +659,9 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let output = VideoOutput::open()?;
     let mut decoder = VideoDecoder::open_with_hdr(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv, hdr10_meta.as_ref())?;
     let send_hdr10p = options.hdr10_plus && dv == DvMode::Off;
-    let mut audio_out = audio_choice.as_ref().map(|(_, kind)| AudioOut::start_alsa(*kind).with_receiver_delay(audio_options.delay_ms(*kind)));
+    let mut audio_out = audio_choice.as_ref().map(|(track, kind)| {
+        AudioOut::start_alsa_with_extra(*kind, track.codec_private.clone()).with_receiver_delay(audio_options.delay_ms(*kind))
+    });
     // one segment per start position: a seek ends the segment and the next one starts at the target
     // a resume point is a seek before the first segment: the loop below opens the file again at that position
     let mut target_us = options.start_us;
@@ -662,7 +685,10 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                     if let Some(track) = info.audio.iter().find(|t| t.track == wanted) {
                         if let Some(kind) = audio_kind(track, audio_options) {
                             drop(audio_out.take());
-                            audio_out = Some(AudioOut::start_alsa(kind).with_receiver_delay(audio_options.delay_ms(kind)));
+                            audio_out = Some(
+                                AudioOut::start_alsa_with_extra(kind, track.codec_private.clone())
+                                    .with_receiver_delay(audio_options.delay_ms(kind)),
+                            );
                             audio_choice = Some((track.clone(), kind));
                             let mut status = shared.status.lock().unwrap();
                             status.audio = Some(audio_label(track));
@@ -1034,7 +1060,7 @@ mod tests {
     }
 
     fn track(n: u64, codec: &str, channels: u32, default: bool) -> AudioInfo {
-        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, name: None, default }
+        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, name: None, default, codec_private: Vec::new() }
     }
 
     const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, dts_hd: false, truehd: false, downmix_stereo: false, night_mode: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0, delay_truehd_ms: 0 };
@@ -1047,7 +1073,19 @@ mod tests {
         let (picked, kind) = choose_audio(&tracks, AudioOptions { ac3: true, eac3: false, dts: false, ..AudioOptions::default() }).unwrap();
         assert_eq!((picked.track, kind), (3, AudioKind::Ac3 { sample_rate: 48000 }));
         assert!(choose_audio(&tracks, AudioOptions::default()).is_none(), "nothing may be passed through");
-        assert!(choose_audio(&[track(1, "A_DTS", 6, true), track(2, "A_FLAC", 2, false)], BOTH).is_none(), "no decoder for these yet");
+        let (picked_flac, flac_kind) = choose_audio(&[track(1, "A_DTS", 6, true), track(2, "A_FLAC", 2, false)], BOTH).unwrap();
+        assert_eq!(picked_flac.track, 2);
+        assert_eq!(
+            flac_kind,
+            AudioKind::Decoded {
+                codec: crate::pcm::SwAudioCodec::Flac,
+                sample_rate: 48000,
+                channels: 2,
+                downmix_stereo: false,
+                night_mode: false,
+            }
+        );
+        assert!(choose_audio(&[track(1, "A_DTS", 6, true), track(2, "A_UNKNOWN", 2, false)], BOTH).is_none());
         assert!(choose_audio(&[], BOTH).is_none());
     }
 

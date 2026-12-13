@@ -125,6 +125,7 @@ impl<R: Read + Seek> AsfDemuxer<R> {
                         language: None,
                         name: None,
                         default: audio_tracks.is_empty(),
+                        codec_private: Vec::new(),
                     });
                 }
             }

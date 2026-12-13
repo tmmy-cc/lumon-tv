@@ -12,7 +12,7 @@
 //! position of the picture.
 
 use crate::iec61937::{pack_ac3, pack_dts, pack_dtshd, Eac3Packer, TruehdPacker};
-use crate::pcm::{decode_pcm_to_f32, downmix_to_stereo, f32_to_s16_le, NightModeDrc, PcmFormat};
+use crate::pcm::{decode_pcm_to_f32, downmix_to_stereo, f32_to_s16_le, NightModeDrc, PcmFormat, SwAudioCodec, SwAudioDecoder};
 use crate::avsync::Position;
 use crate::{AudioPacket, Result};
 use std::collections::VecDeque;
@@ -36,13 +36,18 @@ pub enum AudioKind {
     TrueHd { sample_rate: u32 },
     /// Decoded linear PCM (with optional stereo downmix and Night Mode DRC).
     Pcm { sample_rate: u32, channels: u32, format: PcmFormat, downmix_stereo: bool, night_mode: bool },
+    /// Software-decoded compressed audio (AAC, FLAC, MP3/MP2/MP1, Vorbis, ALAC) output as linear PCM.
+    Decoded { codec: SwAudioCodec, sample_rate: u32, channels: u32, downmix_stereo: bool, night_mode: bool },
 }
 
 impl AudioKind {
     /// The rate the sound card is opened with.
     pub fn link_rate(self) -> u32 {
         match self {
-            AudioKind::Ac3 { sample_rate } | AudioKind::Dts { sample_rate } | AudioKind::Pcm { sample_rate, .. } => sample_rate,
+            AudioKind::Ac3 { sample_rate }
+            | AudioKind::Dts { sample_rate }
+            | AudioKind::Pcm { sample_rate, .. }
+            | AudioKind::Decoded { sample_rate, .. } => sample_rate,
             AudioKind::Eac3 { sample_rate } => sample_rate * 4,
             // HBR links (TrueHD / DTS-HD) run at 192 kHz (or 176.4 kHz for 44.1 kHz family)
             AudioKind::TrueHd { sample_rate } | AudioKind::DtsHd { sample_rate } => if sample_rate % 11025 == 0 { 176400 } else { 192000 },
@@ -53,7 +58,7 @@ impl AudioKind {
     pub fn link_channels(self) -> u32 {
         match self {
             AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => 8,
-            AudioKind::Pcm { channels, downmix_stereo, .. } => {
+            AudioKind::Pcm { channels, downmix_stereo, .. } | AudioKind::Decoded { channels, downmix_stereo, .. } => {
                 if downmix_stereo || channels <= 2 { 2 } else { channels.min(8) }
             }
             _ => 2,
@@ -74,6 +79,7 @@ impl AudioKind {
             // one access unit of 40 samples
             AudioKind::TrueHd { sample_rate } => 40 * 1_000_000 / sample_rate as u64,
             AudioKind::Pcm { sample_rate, .. } => 256 * 1_000_000 / sample_rate.max(1) as u64,
+            AudioKind::Decoded { sample_rate, .. } => 1024 * 1_000_000 / sample_rate.max(1) as u64,
         }
     }
 }
@@ -146,16 +152,26 @@ const HISTORY_US: u64 = 1_500_000;
 impl AudioOut {
     /// Starts the thread; the sound card is opened by `open` inside it.
     pub fn start(kind: AudioKind, open: SinkFactory) -> AudioOut {
+        AudioOut::start_with_extra(kind, Vec::new(), open)
+    }
+
+    /// Starts the thread with optional codec-specific configuration bytes for software decoders.
+    pub fn start_with_extra(kind: AudioKind, extra_data: Vec<u8>, open: SinkFactory) -> AudioOut {
         let (tx, rx) = channel();
         let position = Arc::new(Mutex::new(None));
         let published = position.clone();
-        let thread = std::thread::spawn(move || run(kind, open, rx, published));
+        let thread = std::thread::spawn(move || run(kind, extra_data, open, rx, published));
         AudioOut { tx, delay_ms: 0, position, thread: Some(thread) }
     }
 
-    /// The real thing: Dolby Digital (Plus) to the HDMI device of the box.
+    /// The real thing: HDMI audio output to the sound card of the box.
     pub fn start_alsa(kind: AudioKind) -> AudioOut {
-        AudioOut::start(kind, Box::new(|kind| Ok(Box::new(Alsa::open(kind)?) as Box<dyn Sink>)))
+        AudioOut::start_alsa_with_extra(kind, Vec::new())
+    }
+
+    /// HDMI audio output with codec-specific configuration bytes for software decoders.
+    pub fn start_alsa_with_extra(kind: AudioKind, extra_data: Vec<u8>) -> AudioOut {
+        AudioOut::start_with_extra(kind, extra_data, Box::new(|kind| Ok(Box::new(Alsa::open(kind)?) as Box<dyn Sink>)))
     }
 
     /// How much later than it leaves the card this format is heard, against the delay of the display, in milliseconds.
@@ -238,6 +254,7 @@ struct State {
     /// Timestamp of the first packet in the burst being collected.
     eac3_pts: Option<u64>,
     truehd: TruehdPacker,
+    sw_decoder: Option<SwAudioDecoder>,
     drc: NightModeDrc,
     /// Bursts waiting for their turn.
     queue: VecDeque<Burst>,
@@ -286,6 +303,27 @@ impl State {
                     2
                 } else {
                     channels as usize
+                };
+                if night_mode {
+                    self.drc.process_in_place(&mut samples, out_ch);
+                }
+                let bytes = f32_to_s16_le(&samples);
+                if bytes.is_empty() { Vec::new() } else { vec![self.burst(packet.pts_us, bytes)] }
+            }
+            AudioKind::Decoded { downmix_stereo, night_mode, .. } => {
+                let Some(dec) = self.sw_decoder.as_mut() else {
+                    return Vec::new();
+                };
+                let (mut samples, ch) = dec.decode_packet(&packet.data);
+                if samples.is_empty() {
+                    return Vec::new();
+                }
+                let link_ch = self.kind.link_channels() as usize;
+                let out_ch = if downmix_stereo || link_ch == 2 {
+                    samples = downmix_to_stereo(&samples, ch);
+                    2
+                } else {
+                    ch
                 };
                 if night_mode {
                     self.drc.process_in_place(&mut samples, out_ch);
@@ -373,6 +411,9 @@ impl State {
         self.eac3.reset();
         self.eac3_pts = None;
         self.truehd.reset();
+        if let Some(dec) = self.sw_decoder.as_mut() {
+            dec.reset();
+        }
         self.from_us = from_us;
     }
 
@@ -444,7 +485,7 @@ impl State {
     }
 }
 
-fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>, published: Arc<Mutex<Option<Position>>>) {
+fn run(kind: AudioKind, extra_data: Vec<u8>, open: SinkFactory, rx: Receiver<Message>, published: Arc<Mutex<Option<Position>>>) {
     let sink = match open(kind) {
         Ok(sink) => Some(sink),
         Err(error) => {
@@ -452,12 +493,23 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>, published: Arc
             None
         }
     };
+    let sw_decoder = match kind {
+        AudioKind::Decoded { codec, sample_rate, channels, .. } => match SwAudioDecoder::new(codec, sample_rate, channels, &extra_data) {
+            Ok(dec) => Some(dec),
+            Err(error) => {
+                eprintln!("audio: {error}");
+                None
+            }
+        },
+        _ => None,
+    };
     let mut state = State {
         kind,
         sink,
         eac3: Eac3Packer::default(),
         eac3_pts: None,
         truehd: TruehdPacker::default(),
+        sw_decoder,
         drc: NightModeDrc::new(kind.link_rate()),
         queue: VecDeque::new(),
         history: VecDeque::new(),
@@ -680,7 +732,9 @@ impl Api {
 /// The values of the Amlogic "IEC958 mode codec" controls.
 fn codec_item(kind: AudioKind) -> u32 {
     match kind {
-        AudioKind::Pcm { channels, downmix_stereo, .. } => if downmix_stereo || channels <= 2 { 0 } else { 1 },
+        AudioKind::Pcm { channels, downmix_stereo, .. } | AudioKind::Decoded { channels, downmix_stereo, .. } => {
+            if downmix_stereo || channels <= 2 { 0 } else { 1 }
+        }
         AudioKind::Ac3 { .. } => 2,
         AudioKind::Dts { .. } => 3,
         AudioKind::Eac3 { .. } => 4,
@@ -695,7 +749,8 @@ fn route_controls(kind: AudioKind) -> Vec<(&'static str, u32)> {
     let codec = codec_item(kind);
     let source = match kind {
         AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => 3,
-        AudioKind::Pcm { channels, downmix_stereo, .. } if !downmix_stereo && channels > 2 => 3,
+        AudioKind::Pcm { channels, downmix_stereo, .. } | AudioKind::Decoded { channels, downmix_stereo, .. }
+            if !downmix_stereo && channels > 2 => 3,
         _ => 1,
     };
     vec![("HDMITX Audio Source Select", source), ("Audio spdif_b format", codec), ("Audio I2S to HDMITX Format", codec), ("Audio spdif format", codec)]
@@ -723,7 +778,7 @@ impl Alsa {
         let device = match kind {
             // the eight-channel link of the card, the device that Kodi's "surround71" leads to
             AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => std::env::var("LUMON_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
-            AudioKind::Pcm { .. } => std::env::var("LUMON_ALSA_PCM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
+            AudioKind::Pcm { .. } | AudioKind::Decoded { .. } => std::env::var("LUMON_ALSA_PCM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
             _ => passthrough_device(rate),
         };
         let name = CString::new(device).map_err(|e| e.to_string())?;
@@ -1180,6 +1235,7 @@ mod tests {
             eac3: Eac3Packer::default(),
             eac3_pts: None,
             truehd: TruehdPacker::default(),
+            sw_decoder: None,
             drc: NightModeDrc::new(48000),
             queue: VecDeque::new(),
             history: VecDeque::new(),

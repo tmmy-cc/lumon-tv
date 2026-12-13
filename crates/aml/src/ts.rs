@@ -156,6 +156,7 @@ impl<R: Read + Seek> TsDemuxer<R> {
                 language: None,
                 name: None,
                 default: i == 0,
+                codec_private: Vec::new(),
             })
             .collect();
 

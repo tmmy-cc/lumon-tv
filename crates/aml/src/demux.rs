@@ -151,6 +151,8 @@ pub struct AudioInfo {
     pub name: Option<String>,
     /// The file marks the track as the default one.
     pub default: bool,
+    /// Codec-specific configuration bytes from the container (e.g. AAC AudioSpecificConfig, FLAC STREAMINFO, Vorbis headers).
+    pub codec_private: Vec<u8>,
 }
 
 /// A subtitle track of the file.
@@ -494,6 +496,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                 language: track_language(t.language()),
                 name: t.name().map(str::to_string),
                 default: t.flag_default(),
+                codec_private: t.codec_private().unwrap_or(&[]).to_vec(),
             })
             .collect();
         let mut vobsub_tracks = std::collections::HashMap::new();

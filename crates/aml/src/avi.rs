@@ -343,6 +343,7 @@ fn parse_strl(
                     language: None,
                     name: None,
                     default: audio_tracks.is_empty(),
+                    codec_private: Vec::new(),
                 });
             }
         }
