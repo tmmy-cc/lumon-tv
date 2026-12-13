@@ -19,12 +19,12 @@ Open:
 - Demux real files with libavformat instead of a pre-cut elementary stream, including
   Annex-B conversion and the delimiters the splitter needs.
 - Dolby Vision: `dv_enable`, profile 7 to 8 conversion (the `dolby_vision` crate), the
-  `dec_mode` stream path for FEL, and the DRM/sysfs policy properties Kodi sets.
+  `dec_mode` stream path for FEL, profile 7 FEL seeking, and the DRM/sysfs policy properties Kodi sets.
 - HDR10 static metadata (the `config` string of `codec_para_t`) and HDR10+ through
   `codec_checkin_hdr10p_data`; without them the TV is not told the picture is HDR.
-- The video formats Kodi plays on this SoC. HEVC, H.264 and MPEG-1/2 in Matroska are done; open are
-  VP9, AV1, VC-1, MPEG-4 part 2 (Xvid, DivX), plus the containers around them (MP4, AVI, MPEG-TS,
-  Blu-ray folders and ISO), 3D (H.264 MVC) and interlaced material.
+- All video formats and container decoders Kodi supports on this SoC. HEVC, H.264 and MPEG-1/2 in Matroska are done;
+  open are VP9, AV1, VC-1, MPEG-4 part 2 (Xvid, DivX), plus every container Kodi demuxes (MP4/MOV, AVI, MPEG-TS/PS,
+  FLV, WebM, Ogg, ASF/WMV, Blu-ray folders and ISO, DVD/VOB), 3D (H.264 MVC) and interlaced material.
 - 3D video: side-by-side and top-bottom (the decoder plays the packed frame and the display is told the
   3D format through the HDMI vendor infoframe), and frame-packed Blu-ray 3D (H.264 MVC, `VFORMAT_H264MVC`
   with the base and dependent view).
@@ -105,7 +105,8 @@ provides EGL, GLESv2 and GBM, with libwayland 0.26.
 
 ## Naming and a system of its own
 
-- A minimal NixOS configuration that the Amlogic box boots from a USB stick: kernel and device tree of the box, the Amlogic
-  video and audio drivers, the Mali userspace, libamcodec, `lumon-server` and the UI engine as services, and no Kodi or
-  CoreELEC. The boot animation of the UI is the first thing after the kernel.
+- A minimal NixOS image that can be flashed onto a USB stick and booted directly on the Amlogic box:
+  kernel and device trees supplied by CoreELEC, the Amlogic video and audio drivers, the Mali userspace,
+  libamcodec, `lumon-server` and the UI engine as services, with no Kodi or CoreELEC. The boot animation
+  of the UI is the first thing after the kernel.
 
