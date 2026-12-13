@@ -24,7 +24,7 @@ Forwarded: not-needed
  platform/graphics/skia/PlatformDisplaySkia.cpp @no-unify
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.h
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,109 @@
 +/*
 + * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
 + *
@@ -55,6 +55,7 @@ Forwarded: not-needed
 +WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
 +#include <skia/core/SkImage.h>
 +#include <skia/core/SkRefCnt.h>
++#include <skia/core/SkSurface.h>
 +WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_END
 +#include <wtf/Function.h>
 +
@@ -101,6 +102,7 @@ Forwarded: not-needed
 +    LumonVideoBackdrop();
 +    void readerLoop(const char* socketPath);
 +    void sendDemandByteLocked(int sockFd, bool needed);
++    void releaseInFlight(bool syncGpu);
 +    bool decodePending(const FrameMsg&, int yFd, int uvFd);
 +
 +    std::mutex m_lock;
@@ -116,10 +118,17 @@ Forwarded: not-needed
 +    int m_pendingUvFd { -1 };
 +
 +    // Compositor-thread-only GPU state.
++    sk_sp<SkSurface> m_decodeSurface;
 +    sk_sp<SkImage> m_decodedImage;
 +    uint32_t m_videoWidth { 0 };
 +    uint32_t m_videoHeight { 0 };
 +    bool m_loggedFirstDecode { false };
++    // Previous frame's imported dma-buf resources kept alive until the next frame so decode can submit with GrSyncCpu::kNo.
++    void* m_inFlightYEgl { nullptr };
++    void* m_inFlightUvEgl { nullptr };
++    unsigned m_inFlightTextures[2] { 0, 0 };
++    int m_inFlightYFd { -1 };
++    int m_inFlightUvFd { -1 };
 +};
 +
 +} // namespace WebCore
@@ -127,7 +136,7 @@ Forwarded: not-needed
 +#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.cpp
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,445 @@
 +/*
 + * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
 + *
@@ -218,9 +227,44 @@ Forwarded: not-needed
 +    m_notify = WTF::move(notify);
 +}
 +
++void LumonVideoBackdrop::releaseInFlight(bool syncGpu)
++{
++    if (!m_inFlightYEgl && !m_inFlightUvEgl && !m_inFlightTextures[0] && !m_inFlightTextures[1] && m_inFlightYFd < 0 && m_inFlightUvFd < 0)
++        return;
++    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
++    if (syncGpu && grContext)
++        grContext->submit(GrSyncCpu::kYes);
++    auto& glDisplay = PlatformDisplay::sharedDisplay().glDisplay();
++    if (m_inFlightTextures[0] || m_inFlightTextures[1]) {
++        glDeleteTextures(2, m_inFlightTextures);
++        m_inFlightTextures[0] = 0;
++        m_inFlightTextures[1] = 0;
++    }
++    if (m_inFlightYEgl) {
++        glDisplay.destroyImage(static_cast<EGLImage>(m_inFlightYEgl));
++        m_inFlightYEgl = nullptr;
++    }
++    if (m_inFlightUvEgl) {
++        glDisplay.destroyImage(static_cast<EGLImage>(m_inFlightUvEgl));
++        m_inFlightUvEgl = nullptr;
++    }
++    if (m_inFlightYFd >= 0) {
++        close(m_inFlightYFd);
++        m_inFlightYFd = -1;
++    }
++    if (m_inFlightUvFd >= 0) {
++        close(m_inFlightUvFd);
++        m_inFlightUvFd = -1;
++    }
++    if (grContext)
++        grContext->resetContext(kTextureBinding_GrGLBackendState);
++}
++
 +void LumonVideoBackdrop::releaseGpuResources()
 +{
++    releaseInFlight(true);
 +    m_decodedImage = nullptr;
++    m_decodeSurface = nullptr;
 +    m_videoWidth = 0;
 +    m_videoHeight = 0;
 +}
@@ -421,11 +465,20 @@ Forwarded: not-needed
 +    auto yImage = SkImages::BorrowTextureFrom(grContext, yBackend, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
 +    auto uvImage = SkImages::BorrowTextureFrom(grContext, uvBackend, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
 +
++    // Release the previous frame's dma-bufs (submitted ~41 ms ago) before importing the new ones.
++    releaseInFlight(false);
++
 +    bool ok = false;
 +    if (yImage && uvImage) {
-+        auto outInfo = SkImageInfo::Make(static_cast<int>(msg.width), static_cast<int>(msg.height), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
-+        auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kYes, outInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
-+        if (surface) {
++        const int w = static_cast<int>(msg.width);
++        const int h = static_cast<int>(msg.height);
++        if (!m_decodeSurface || m_decodeSurface->width() != w || m_decodeSurface->height() != h) {
++            auto outInfo = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
++            m_decodeSurface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kYes, outInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
++        }
++        if (m_decodeSurface) {
++            // Drop the prior snapshot ref so m_decodeSurface reuses its backing texture in place without copy-on-write.
++            m_decodedImage = nullptr;
 +            const bool swapUv = (msg.format == kVfdFormatNV21) != ((msg.yEndian & 1) != 0);
 +            const SkSamplingOptions nearest(SkFilterMode::kNearest, SkMipmapMode::kNone);
 +            SkRuntimeShaderBuilder builder(effect);
@@ -438,10 +491,10 @@ Forwarded: not-needed
 +            SkPaint paint;
 +            paint.setShader(builder.makeShader());
 +            paint.setBlendMode(SkBlendMode::kSrc);
-+            surface->getCanvas()->drawRect(SkRect::MakeIWH(static_cast<int>(msg.width), static_cast<int>(msg.height)), paint);
-+            // Wait for the GPU decode to finish reading the dma-bufs before closing their descriptors.
-+            grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
-+            m_decodedImage = surface->makeImageSnapshot();
++            m_decodeSurface->getCanvas()->drawRect(SkRect::MakeIWH(w, h), paint);
++            // Submit asynchronously without stalling the compositor CPU thread; dma-bufs stay alive in m_inFlight until the next frame.
++            grContext->flushAndSubmit(m_decodeSurface.get(), GrSyncCpu::kNo);
++            m_decodedImage = m_decodeSurface->makeImageSnapshot();
 +            m_videoWidth = msg.videoWidth ? msg.videoWidth : msg.width;
 +            m_videoHeight = msg.videoHeight ? msg.videoHeight : msg.height;
 +            ok = static_cast<bool>(m_decodedImage);
@@ -455,11 +508,20 @@ Forwarded: not-needed
 +
 +    yImage = nullptr;
 +    uvImage = nullptr;
-+    glDeleteTextures(2, textures);
-+    glDisplay.destroyImage(yEgl);
-+    glDisplay.destroyImage(uvEgl);
-+    closeFds();
-+    grContext->resetContext(kTextureBinding_GrGLBackendState);
++    if (ok) {
++        m_inFlightYEgl = yEgl;
++        m_inFlightUvEgl = uvEgl;
++        m_inFlightTextures[0] = textures[0];
++        m_inFlightTextures[1] = textures[1];
++        m_inFlightYFd = yFd;
++        m_inFlightUvFd = uvFd;
++    } else {
++        glDeleteTextures(2, textures);
++        glDisplay.destroyImage(yEgl);
++        glDisplay.destroyImage(uvEgl);
++        closeFds();
++        grContext->resetContext(kTextureBinding_GrGLBackendState);
++    }
 +    return ok;
 +}
 +
@@ -488,6 +550,7 @@ Forwarded: not-needed
 +    }
 +
 +    if (shouldClear) {
++        releaseInFlight(true);
 +        m_decodedImage = nullptr;
 +        m_videoWidth = 0;
 +        m_videoHeight = 0;
@@ -521,7 +584,15 @@ Forwarded: not-needed
 +#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
-@@ -217,6 +217,7 @@ private:
+@@ -203,6 +203,7 @@ private:
+             Damage& frameDamage;
+             LayerRectTracker& layerRectTracker;
+             Vector<FloatRect> backdropRectsInFrame; // Resolved once the walk has finished.
++            Vector<std::pair<SkiaCompositingLayer*, FloatRect>> backdropLayersInFrame;
+         };
+ 
+         std::optional<CollectState> collectState;
+@@ -217,6 +218,7 @@ private:
          TransformationMatrix accumulatedReplicaTransform;
          RefPtr<SkiaCompositingLayer> paintingBackdropForLayer;
          bool skipAfterBackdrop { false };
@@ -529,7 +600,17 @@ Forwarded: not-needed
          SkiaCompositingLayerImageSetBatch imageSetBatch;
  
          // Painting a backdrop walks the backdrop root's subtree, which reaches the earlier backdrop-filter
-@@ -399,6 +400,7 @@ private:
+@@ -387,6 +389,9 @@ private:
+         FloatRoundedRect clipRect;
+         // How far beyond clipRect the filter reads the backdrop (lumon-glass), layer px.
+         float reach { 0 };
++        // Cached filtered backdrop reused across frames when only foreground content inside the layer changes.
++        std::optional<PaintContext::FilteredBackdrop> cached;
++        uint64_t cachedVideoGeneration { 0 };
+     } m_backdrop;
+     bool m_isBackdropRoot { false };
+     bool m_shouldBlend { false };
+@@ -399,6 +404,7 @@ private:
      std::unique_ptr<LayerRectTracker> m_layerRectTracker;
      uint64_t m_layerRectID { 0 };
      bool m_groupPropertyChanged { false };
@@ -547,24 +628,51 @@ Forwarded: not-needed
  #include "PlatformDisplay.h"
  #include "Region.h"
  #include "SkiaBackingStore.h"
-@@ -591,6 +592,16 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+@@ -256,6 +257,7 @@ void SkiaCompositingLayer::updateBackdropFilter()
+     // The filters that depend on the shape of the element (lumon-glass) are built from the filter and the rect together.
+     m_backdrop.filter = SkiaCompositingLayerFilters::create(m_backdrop.filters, SkTileMode::kClamp, &m_backdrop.clipRect);
+     m_backdrop.reach = SkiaCompositingLayerFilters::backdropReach(m_backdrop.filters, m_backdrop.clipRect);
++    m_backdrop.cached.reset();
+ }
  
-         m_layerRectTracker->damageStaleLayerRectsAndAdvanceEntries(*frameDamage);
-         resolveBackdropDamage(collectContext.collectState->backdropRectsInFrame, *frameDamage);
+ IntOutsets SkiaCompositingLayer::unclippedFilterOutsets() const
+@@ -591,8 +593,33 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+         SkNoDrawCanvas noDrawCanvas(canvasSize.width(), canvasSize.height());
+         recursivePaint(noDrawCanvas, collectContext);
+ 
+-        m_layerRectTracker->damageStaleLayerRectsAndAdvanceEntries(*frameDamage);
+-        resolveBackdropDamage(collectContext.collectState->backdropRectsInFrame, *frameDamage);
++        Damage staleDamage(IntSize(canvasSize.width(), canvasSize.height()), frameDamage->mode());
++        m_layerRectTracker->damageStaleLayerRectsAndAdvanceEntries(staleDamage);
++        if (!staleDamage.isEmpty()) {
++            frameDamage->add(staleDamage);
++            for (auto& [layer, backdropRect] : collectContext.collectState->backdropLayersInFrame) {
++                const auto testRect = enclosingIntRect(backdropRect);
++                for (const auto& rect : staleDamage) {
++                    if (rect.intersects(testRect)) {
++                        layer->m_backdrop.cached.reset();
++                        frameDamage->add(backdropRect);
++                        break;
++                    }
++                }
++            }
++        }
 +
 +        auto& videoBackdrop = LumonVideoBackdrop::singleton();
-+        const bool hasBackdrops = !collectContext.collectState->backdropRectsInFrame.isEmpty();
++        const bool hasBackdrops = !collectContext.collectState->backdropLayersInFrame.isEmpty();
 +        videoBackdrop.setDemand(hasBackdrops);
 +        const uint64_t videoGen = videoBackdrop.generation();
 +        if (videoGen != m_lastVideoGeneration) {
 +            m_lastVideoGeneration = videoGen;
-+            for (const auto& rect : collectContext.collectState->backdropRectsInFrame)
-+                frameDamage->add(rect);
++            for (auto& [layer, backdropRect] : collectContext.collectState->backdropLayersInFrame) {
++                layer->m_backdrop.cached.reset();
++                frameDamage->add(backdropRect);
++            }
 +        }
      }
  #else
      UNUSED_PARAM(frameDamage);
-@@ -637,6 +648,8 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
+@@ -637,6 +662,8 @@ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameD
  
          PaintContext context;
          context.compositingDamageRegion = WTF::move(damageRegion);
@@ -573,7 +681,27 @@ Forwarded: not-needed
  
          recursivePaint(canvas, context);
          context.imageSetBatch.flushIfNeeded(canvas);
-@@ -1272,7 +1285,17 @@ void SkiaCompositingLayer::paintBackdrop(SkCanvas& canvas, PaintContext& context
+@@ -919,7 +946,18 @@ void SkiaCompositingLayer::collectBackdropDamage(SkCanvas& canvas, PaintContext&
+     const auto transform = combinedTransform(context);
+     auto damagedRect = m_backdrop.clipRect.rect();
+     damagedRect.inflate(m_backdrop.reach);
+-    context.collectState->backdropRectsInFrame.append(FloatRect(projectedBoundingBox(transform, damagedRect, canvas.getDeviceClipBounds())));
++    FloatRect backdropRect(projectedBoundingBox(transform, damagedRect, canvas.getDeviceClipBounds()));
++    // At this point in the back-to-front walk, frameDamage holds only damage from layers painted behind this layer.
++    const auto testRect = enclosingIntRect(backdropRect);
++    for (const auto& rect : context.collectState->frameDamage) {
++        if (rect.intersects(testRect)) {
++            m_backdrop.cached.reset();
++            context.collectState->frameDamage.add(backdropRect);
++            break;
++        }
++    }
++    context.collectState->backdropRectsInFrame.append(backdropRect);
++    context.collectState->backdropLayersInFrame.append({ this, backdropRect });
+ }
+ 
+ bool SkiaCompositingLayer::hasGroupPropertyDamage() const
+@@ -1272,7 +1311,17 @@ void SkiaCompositingLayer::paintBackdrop(SkCanvas& canvas, PaintContext& context
          SetForScope scopedBlendMode(context.blendMode, std::nullopt);
          SetForScope scopedReplicaTransform(context.accumulatedReplicaTransform, TransformationMatrix());
          SetForScope scopedSkipAfterBackdrop(context.skipAfterBackdrop, false);
@@ -592,7 +720,7 @@ Forwarded: not-needed
      };
  
      // A layer plane that maps to zero area paints nothing - so we can skip the subtree paint.
-@@ -1392,6 +1415,8 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+@@ -1392,6 +1441,8 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
      auto layerToSurface = layerToScaled;
      layerToSurface.postTranslate(-surfaceRect.x(), -surfaceRect.y());
      auto filter = layerPaint.refImageFilter()->makeWithLocalMatrix(layerToSurface);
@@ -601,6 +729,43 @@ Forwarded: not-needed
  
      // The filter output only has to cover the visible part of the layer plane, and has to fit in a texture.
      // It does not depend on the painted content, so skip the surface and the subtree paint if none of it is visible.
+@@ -1432,6 +1483,12 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     if (shouldReuseFilteredBackdrop == ShouldReuseFilteredBackdrop::Yes) {
+         ASSERT(!deviceAlignedTransform);
+         filteredBackdropKey = { this, layerTransform, layerToScaled, localBounds, outputRect };
++        const uint64_t videoGen = LumonVideoBackdrop::singleton().generation();
++        if (m_backdrop.cached && m_backdrop.cached->key == *filteredBackdropKey && m_backdrop.cachedVideoGeneration == videoGen) {
++            context.imageSetBatch.flushIfNeeded(canvas);
++            drawFiltered(m_backdrop.cached->filtered);
++            return;
++        }
+         auto index = context.filteredBackdrops.findIf([&](const auto& filteredBackdrop) {
+             return filteredBackdrop.key == *filteredBackdropKey;
+         });
+@@ -1442,7 +1499,7 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     }
+ 
+     auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+-    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
++    auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kYes, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+     if (!surface)
+         return;
+ 
+@@ -1467,10 +1524,9 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+ 
+     drawFiltered(filtered);
+ 
+-    if (filteredBackdropKey)
++    if (filteredBackdropKey) {
++        m_backdrop.cached = PaintContext::FilteredBackdrop { *filteredBackdropKey, filtered };
++        m_backdrop.cachedVideoGeneration = LumonVideoBackdrop::singleton().generation();
+         context.filteredBackdrops.append({ WTF::move(*filteredBackdropKey), WTF::move(filtered) });
+-
+-    // The render tasks are now recorded -- submit them to the GPU now, instead of
+-    // waiting for the final flushAndSubmit() once the full layer tree finished painting.
+-    grContext->flush();
++    }
+ }
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 @@ -37,6 +37,7 @@
