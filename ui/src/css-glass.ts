@@ -3,10 +3,11 @@
  * WebKit knows the function; everywhere else the glass layers of the page and of the shell stay. */
 import { dimToDarken, lumonGlassArgs } from "./liquid-glass.ts";
 
-/** Whether the page is to use the CSS glass: the parameter is set (and not 0) and the WebKit parses the function. */
+/** Whether the page is to use the CSS glass: on by default whenever WebKit supports `lumon-glass()`,
+ * unless explicitly disabled with `cssglass=0`. */
 export function cssGlassWanted(search: string, supports: boolean): boolean {
   const value = new URLSearchParams(search).get("cssglass");
-  return supports && value !== null && value !== "" && value !== "0";
+  return supports && value !== "0";
 }
 
 let on: boolean | null = null;

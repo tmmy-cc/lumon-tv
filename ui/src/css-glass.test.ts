@@ -3,13 +3,14 @@ import assert from "node:assert/strict";
 import { cssGlassFilter, cssGlassWanted } from "./css-glass.ts";
 import { dimToDarken, lookFor, lumonGlassArgs } from "./liquid-glass.ts";
 
-test("is chosen by the query parameter and needs a WebKit that knows the function", () => {
+test("is enabled by default whenever WebKit supports lumon-glass() unless cssglass=0", () => {
   assert.equal(cssGlassWanted("?cssglass=1", true), true);
   assert.equal(cssGlassWanted("?x=1&cssglass=yes", true), true);
+  assert.equal(cssGlassWanted("", true), true);
+  assert.equal(cssGlassWanted("?video=1&state=abc", true), true);
   assert.equal(cssGlassWanted("?cssglass=1", false), false);
-  assert.equal(cssGlassWanted("", true), false);
+  assert.equal(cssGlassWanted("", false), false);
   assert.equal(cssGlassWanted("?cssglass=0", true), false);
-  assert.equal(cssGlassWanted("?cssglass=", true), false);
 });
 
 test("gives WebKit the arguments that lookFor derives for any size", () => {
