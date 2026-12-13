@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cssGlassOn } from "./css-glass.ts";
 import { FRAGMENT, VERTEX } from "./glass-shaders.ts";
 import { containFit, coverFit, dimToDarken, lookFor, SOURCE } from "./liquid-glass.ts";
 import { subscribeFrames, type VideoFrame } from "./video-frame.ts";
@@ -642,8 +643,8 @@ function updateHoles(): void {
   const stage = document.getElementById("stage");
   const page = snapshot.mode === "page";
   // the shell draws the gradients of the player controls itself while it is active (under its glass, on the clock of the glass), so the page
-  // hides its own instead of cutting holes into them
-  stage?.classList.toggle("shell-osd", nativeActive() && !page && document.querySelector(".osd") !== null);
+  // hides its own instead of cutting holes into them; with CSS glass the page keeps its own gradients
+  stage?.classList.toggle("shell-osd", !cssGlassOn() && nativeActive() && !page && document.querySelector(".osd") !== null);
   if (!nativeActive() || !page) return setHoles([], []);
   const out: Hole[] = [];
   for (const name of ["base", "top"]) for (const r of layers[name]?.nativeRects(true) ?? []) out.push({ x: r.x, y: r.y, w: r.w, h: r.h, r: r.r });

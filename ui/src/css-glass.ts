@@ -1,6 +1,6 @@
-/** Liquid glass as a CSS filter: `backdrop-filter: lumon-glass(...)` of the patched WPE WebKit (docs/webkit-glass.md), on the elements that lie over
- * the page. It is chosen with the query parameter `cssglass=1` and only where the WebKit knows the function; everywhere else the glass layers of the
- * page and of the shell stay. What lies over the video is not covered: the page is transparent there and the shell draws that glass. */
+/** Liquid glass as a CSS filter: `backdrop-filter: lumon-glass(...)` of the patched WPE WebKit (docs/webkit-glass.md), on every glass element
+ * including the player controls, menus and dialogs over the video layer. It is chosen with the query parameter `cssglass=1` and only where the
+ * WebKit knows the function; everywhere else the glass layers of the page and of the shell stay. */
 import { dimToDarken, lumonGlassArgs } from "./liquid-glass.ts";
 
 /** Whether the page is to use the CSS glass: the parameter is set (and not 0) and the WebKit parses the function. */

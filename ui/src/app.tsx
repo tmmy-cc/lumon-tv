@@ -637,9 +637,10 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 }) {
   const off = (size - iconSize) / 2;
   const mask = `url(/glass/${icon}.png)`;
+  const kind = glassKind(glassSupported() ? "" : null, true);
   return (
-    <div className={cx("gb", focused && "f", on && "on", glassSupported() && "gl")} style={{ left, top, width: size, height: size }}>
-      {glassSupported() && <LiquidGlass src="" video radius={size / 2} />}
+    <div className={cx("gb", focused && "f", on && "on", kindClass(kind))} style={{ left, top, width: size, height: size }}>
+      {kind === "shell" && <LiquidGlass src="" video radius={size / 2} />}
       <div className="glass" />
       <div className="white" />
       <div className="icon" style={{ left: off, top: off, width: iconSize, height: iconSize, WebkitMaskImage: mask, maskImage: mask }} />
@@ -658,9 +659,10 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
   const track = shown * line - 12;
   const max = infoScrollMax(rows.length);
   const thumb = max === 0 ? track : Math.max(40, Math.round((track * INFO_LINES) / rows.length));
+  const kind = glassKind(glassSupported() ? "" : null, true);
   return (
-    <div className={cx("menu info", glassSupported() && "gl")} key="info" style={{ height: 84 + shown * line + 20 }}>
-      {glassSupported() && <LiquidGlass src="" video radius={28} tick={shown} />}
+    <div className={cx("menu info", kindClass(kind))} key="info" style={{ height: 84 + shown * line + 20 }}>
+      {kind === "shell" && <LiquidGlass src="" video radius={28} tick={shown} />}
       <div className="head">{menuTitle("info")}</div>
       <div className="menu-view" style={{ top: 84, height: shown * line }}>
         <div className="menu-list" style={{ transform: `translate3d(0, ${-top * line}px, 0)` }}>
@@ -732,12 +734,11 @@ function glassArt(s: State): string | null {
   return item ? art(artOwner(item), "backdrop.jpg") : "";
 }
 
-/** How an element that lies over the page is made glass: with the CSS filter `lumon-glass()` ("css", css-glass.ts) when the page is set to it and
- * the WebKit knows it, with the glass layers of the page and of the shell ("shell") otherwise; null where the simple frosted look stays. What lies
- * over the video is always the shell's. */
-function glassKind(glass: string | null, video = false): "css" | "shell" | null {
+/** How an element is made glass: with the CSS filter `lumon-glass()` ("css", css-glass.ts) when the page is set to it and
+ * the WebKit knows it, with the glass layers of the page and of the shell ("shell") otherwise; null where the simple frosted look stays. */
+function glassKind(glass: string | null, _video = false): "css" | "shell" | null {
   if (glass === null) return null;
-  return cssGlassOn() && !video ? "css" : "shell";
+  return cssGlassOn() ? "css" : "shell";
 }
 const kindClass = (kind: "css" | "shell" | null) => (kind === "css" ? "cg" : kind === "shell" ? "gl" : undefined);
 const dialogOverVideo = (s: State) => s.route === "player" || Boolean(params.get("videoframe"));
@@ -1027,9 +1028,11 @@ function Player({ s }: { s: State }) {
           <div className="times" style={{ right: 110 }}>-{hms((1 - s.pos) * total)}</div>
         </div>
         {s.menu === "info" && <InfoWindow rows={menuList} top={s.menuIdx} />}
-        {s.menu && s.menu !== "info" && (
-          <div className={cx("menu", glassSupported() && "gl")} key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
-            {glassSupported() && <LiquidGlass src="" video radius={28} tick={shownRows} />}
+        {s.menu && s.menu !== "info" && (() => {
+          const kind = glassKind(glassSupported() ? "" : null, true);
+          return (
+          <div className={cx("menu", kindClass(kind))} key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
+            {kind === "shell" && <LiquidGlass src="" video radius={28} tick={shownRows} />}
             <div className="head">{menuTitle(s.menu)}</div>
             {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
             <div className="menu-view" style={{ top: 84, height: shownRows * 76 }}>
@@ -1044,7 +1047,8 @@ function Player({ s }: { s: State }) {
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

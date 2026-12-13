@@ -354,14 +354,14 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .dialog.gl .srow.f, .dialog.cg .srow.f { background: #fff; box-shadow: none; }
 
 /* the player menu is glass over the video: the shader draws the panel */
-.menu.gl { background: transparent; box-shadow: 0 20px 60px rgba(0,0,0,0.35); }
+.menu.gl, .menu.cg { background: transparent; box-shadow: 0 20px 60px rgba(0,0,0,0.35); }
 .menu .head { position: relative; }
 
 /* the layers of glass: one canvas below the content of the stage, one below the content of a dialog */
 .lg-layer { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; pointer-events: none; }
 /* elements that are a drop of glass drawn by the shader: their own tint and rim go away, their text and focus colours stay */
 .tab.cur.gl:not(.focus), .pill.gl:not(.f), .tab.cur.cg:not(.focus), .pill.cg:not(.f) { background: transparent; box-shadow: none; }
-.gb.gl .glass { background: none; box-shadow: none; }
+.gb.gl .glass, .gb.cg .glass { background: none; box-shadow: none; }
 
 /* the screen under the dialogs: one box, so that a hole can be cut out of all of it (the glass of a dialog drawn by the shell) */
 .scene { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; }
@@ -377,4 +377,4 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
  * its border radius; the glass is drawn below the content of the element and above the page, live. --lumon-glass is set from the setting "Glass dimming".
  * A glass has to sit in no ancestor with an opacity below 1, a filter, a mask or a clip path while it is shown, or it would see only that subtree. */
 :root { --lumon-glass: lumon-glass(0.25 1.4167 0.12 2 0.1 0.24 0.03); }
-.dialog.cg, .tab.cur.cg:not(.focus), .pill.cg:not(.f) { backdrop-filter: var(--lumon-glass); }
+.dialog.cg, .menu.cg, .tab.cur.cg:not(.focus), .pill.cg:not(.f), .gb.cg .glass { backdrop-filter: var(--lumon-glass); }
