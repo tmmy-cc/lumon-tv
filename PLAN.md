@@ -28,6 +28,8 @@ Open:
 - 3D video: side-by-side and top-bottom (the decoder plays the packed frame and the display is told the
   3D format through the HDMI vendor infoframe), and frame-packed Blu-ray 3D (H.264 MVC, `VFORMAT_H264MVC`
   with the base and dependent view).
+- Picture subtitles: decode and render bitmap subtitle tracks (Blu-ray `S_HDMV/PGS`, DVD `S_VOBSUB`,
+  DVB subtitles), including forced tracks, positioned and scaled over the video layer.
 - A look at the picture on the TV: the measurements so far are layer counters.
 
 ## 3. Display mode
