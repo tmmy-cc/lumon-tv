@@ -24,7 +24,7 @@ Forwarded: not-needed
  platform/graphics/skia/PlatformDisplaySkia.cpp @no-unify
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.h
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,103 @@
 +/*
 + * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
 + *
@@ -102,16 +102,7 @@ Forwarded: not-needed
 +    LumonVideoBackdrop();
 +    void readerLoop(const char* socketPath);
 +    void sendDemandByteLocked(int sockFd, bool needed);
-+    void releaseInFlightSlot(int slot, bool syncGpu);
 +    bool decodePending(const FrameMsg&, int yFd, int uvFd);
-+
-+    struct InFlight {
-+        void* yEgl { nullptr };
-+        void* uvEgl { nullptr };
-+        unsigned textures[2] { 0, 0 };
-+        int yFd { -1 };
-+        int uvFd { -1 };
-+    };
 +
 +    std::mutex m_lock;
 +    std::mutex m_notifyLock;
@@ -125,9 +116,8 @@ Forwarded: not-needed
 +    int m_pendingYFd { -1 };
 +    int m_pendingUvFd { -1 };
 +
-+    // Compositor-thread-only GPU state (ping-ponged across 2 slots so Mali never reads a surface or dma-buf being overwritten/freed).
++    // Compositor-thread-only GPU state (ping-ponged across 2 surfaces so Skia's snapshot stays untouched while decoding the next frame).
 +    sk_sp<SkSurface> m_decodeSurfaces[2];
-+    InFlight m_inFlight[2];
 +    int m_slot { 0 };
 +    sk_sp<SkImage> m_decodedImage;
 +    uint32_t m_videoWidth { 0 };
@@ -140,7 +130,7 @@ Forwarded: not-needed
 +#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.cpp
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,423 @@
 +/*
 + * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
 + *
@@ -231,44 +221,8 @@ Forwarded: not-needed
 +    m_notify = WTF::move(notify);
 +}
 +
-+void LumonVideoBackdrop::releaseInFlightSlot(int slot, bool syncGpu)
-+{
-+    auto& f = m_inFlight[slot];
-+    if (!f.yEgl && !f.uvEgl && !f.textures[0] && !f.textures[1] && f.yFd < 0 && f.uvFd < 0)
-+        return;
-+    auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
-+    if (syncGpu && grContext)
-+        grContext->submit(GrSyncCpu::kYes);
-+    auto& glDisplay = PlatformDisplay::sharedDisplay().glDisplay();
-+    if (f.textures[0] || f.textures[1]) {
-+        glDeleteTextures(2, f.textures);
-+        f.textures[0] = 0;
-+        f.textures[1] = 0;
-+    }
-+    if (f.yEgl) {
-+        glDisplay.destroyImage(static_cast<EGLImage>(f.yEgl));
-+        f.yEgl = nullptr;
-+    }
-+    if (f.uvEgl) {
-+        glDisplay.destroyImage(static_cast<EGLImage>(f.uvEgl));
-+        f.uvEgl = nullptr;
-+    }
-+    if (f.yFd >= 0) {
-+        close(f.yFd);
-+        f.yFd = -1;
-+    }
-+    if (f.uvFd >= 0) {
-+        close(f.uvFd);
-+        f.uvFd = -1;
-+    }
-+    if (grContext)
-+        grContext->resetContext(kTextureBinding_GrGLBackendState);
-+}
-+
 +void LumonVideoBackdrop::releaseGpuResources()
 +{
-+    releaseInFlightSlot(0, true);
-+    releaseInFlightSlot(1, false);
 +    m_decodedImage = nullptr;
 +    m_decodeSurfaces[0] = nullptr;
 +    m_decodeSurfaces[1] = nullptr;
@@ -287,6 +241,17 @@ Forwarded: not-needed
 +void LumonVideoBackdrop::setDemand(bool needed)
 +{
 +    std::lock_guard<std::mutex> locker(m_lock);
++    if (!needed) {
++        if (m_pendingYFd >= 0) {
++            close(m_pendingYFd);
++            m_pendingYFd = -1;
++        }
++        if (m_pendingUvFd >= 0) {
++            close(m_pendingUvFd);
++            m_pendingUvFd = -1;
++        }
++        m_pendingValid = false;
++    }
 +    if (m_demand == needed)
 +        return;
 +    m_demand = needed;
@@ -360,18 +325,27 @@ Forwarded: not-needed
 +            }
 +
 +            if (msg.active && fdCount == 2) {
++                bool accepted = false;
 +                {
 +                    std::lock_guard<std::mutex> locker(m_lock);
-+                    if (m_pendingYFd >= 0)
-+                        close(m_pendingYFd);
-+                    if (m_pendingUvFd >= 0)
-+                        close(m_pendingUvFd);
-+                    m_pendingMsg = msg;
-+                    m_pendingYFd = fds[0];
-+                    m_pendingUvFd = fds[1];
-+                    m_pendingValid = true;
-+                    m_pendingClear = false;
-+                    m_generation.fetch_add(1, std::memory_order_release);
++                    if (m_demand) {
++                        if (m_pendingYFd >= 0)
++                            close(m_pendingYFd);
++                        if (m_pendingUvFd >= 0)
++                            close(m_pendingUvFd);
++                        m_pendingMsg = msg;
++                        m_pendingYFd = fds[0];
++                        m_pendingUvFd = fds[1];
++                        m_pendingValid = true;
++                        m_pendingClear = false;
++                        m_generation.fetch_add(1, std::memory_order_release);
++                        accepted = true;
++                    }
++                }
++                if (!accepted) {
++                    close(fds[0]);
++                    close(fds[1]);
++                    continue;
 +                }
 +            } else {
 +                for (int i = 0; i < fdCount; ++i)
@@ -472,10 +446,9 @@ Forwarded: not-needed
 +    auto yImage = SkImages::BorrowTextureFrom(grContext, yBackend, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
 +    auto uvImage = SkImages::BorrowTextureFrom(grContext, uvBackend, kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType, nullptr);
 +
-+    // Ping-pong across two slots so the previous frame's surface and dma-bufs stay untouched while Mali finishes reading them.
++    // Ping-pong across two surfaces so the previous frame's snapshot stays untouched while decoding the next frame.
 +    const int slot = m_slot;
 +    m_slot = 1 - m_slot;
-+    releaseInFlightSlot(slot, false);
 +
 +    bool ok = false;
 +    if (yImage && uvImage) {
@@ -500,7 +473,9 @@ Forwarded: not-needed
 +            paint.setShader(builder.makeShader());
 +            paint.setBlendMode(SkBlendMode::kSrc);
 +            surface->getCanvas()->drawRect(SkRect::MakeIWH(w, h), paint);
-+            grContext->flushAndSubmit(surface.get(), GrSyncCpu::kNo);
++            // Wait for Mali to finish reading the vframe_dmabuf planes before closing them so
++            // decoder CMA pages are never left pinned across stop/seek/reset.
++            grContext->flushAndSubmit(surface.get(), GrSyncCpu::kYes);
 +            m_decodedImage = surface->makeImageSnapshot();
 +            m_videoWidth = msg.videoWidth ? msg.videoWidth : msg.width;
 +            m_videoHeight = msg.videoHeight ? msg.videoHeight : msg.height;
@@ -515,15 +490,11 @@ Forwarded: not-needed
 +
 +    yImage = nullptr;
 +    uvImage = nullptr;
-+    if (ok) {
-+        m_inFlight[slot] = { yEgl, uvEgl, { textures[0], textures[1] }, yFd, uvFd };
-+    } else {
-+        glDeleteTextures(2, textures);
-+        glDisplay.destroyImage(yEgl);
-+        glDisplay.destroyImage(uvEgl);
-+        closeFds();
-+        grContext->resetContext(kTextureBinding_GrGLBackendState);
-+    }
++    glDeleteTextures(2, textures);
++    glDisplay.destroyImage(yEgl);
++    glDisplay.destroyImage(uvEgl);
++    closeFds();
++    grContext->resetContext(kTextureBinding_GrGLBackendState);
 +    return ok;
 +}
 +
@@ -552,8 +523,6 @@ Forwarded: not-needed
 +    }
 +
 +    if (shouldClear) {
-+        releaseInFlightSlot(0, true);
-+        releaseInFlightSlot(1, false);
 +        m_decodedImage = nullptr;
 +        m_videoWidth = 0;
 +        m_videoHeight = 0;
