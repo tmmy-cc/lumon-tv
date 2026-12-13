@@ -592,6 +592,15 @@ Forwarded: not-needed
      };
  
      // A layer plane that maps to zero area paints nothing - so we can skip the subtree paint.
+@@ -1392,6 +1415,8 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+     auto layerToSurface = layerToScaled;
+     layerToSurface.postTranslate(-surfaceRect.x(), -surfaceRect.y());
+     auto filter = layerPaint.refImageFilter()->makeWithLocalMatrix(layerToSurface);
++    if (!filter)
++        return;
+ 
+     // The filter output only has to cover the visible part of the layer plane, and has to fit in a texture.
+     // It does not depend on the painted content, so skip the surface and the subtree paint if none of it is visible.
 --- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 +++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
 @@ -37,6 +37,7 @@
