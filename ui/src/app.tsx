@@ -1042,6 +1042,21 @@ function Player({ s }: { s: State }) {
           {live.subtitle.split("\n").map((line, i) => <div key={i}>{line}</div>)}
         </div>
       )}
+      {live?.subtitleImage && (
+        <div className="subtitle-picture">
+          <img
+            key={live.subtitleImage.id}
+            src={`/api/player/subtitle/${live.subtitleImage.id}`}
+            alt=""
+            style={{
+              left: `${(live.subtitleImage.x / live.subtitleImage.canvasW) * 100}%`,
+              top: `${(live.subtitleImage.y / live.subtitleImage.canvasH) * 100}%`,
+              width: `${(live.subtitleImage.width / live.subtitleImage.canvasW) * 100}%`,
+              height: `${(live.subtitleImage.height / live.subtitleImage.canvasH) * 100}%`,
+            }}
+          />
+        </div>
+      )}
       <div className={cx("osd", !s.osd && "hidden")}>
         <div className="scrim-top" style={{ height: 320 }} />
         <div className="scrim-bottom" style={{ top: 640, height: 440 }} />

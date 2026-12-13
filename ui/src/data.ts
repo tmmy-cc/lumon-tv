@@ -217,6 +217,8 @@ export type PlayerStatus = {
   primaries?: string | null;
   /** The subtitle line on screen now. */
   subtitle?: string | null;
+  /** The bitmap subtitle (PGS / VobSub) on screen now. */
+  subtitleImage?: { id: number; x: number; y: number; width: number; height: number; canvasW: number; canvasH: number } | null;
   dolbyVision?: string | null;
   dolbyVisionConverted?: boolean;
   /** Milliseconds until the sleep timer stops the playback. */
