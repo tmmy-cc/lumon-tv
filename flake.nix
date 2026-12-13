@@ -69,41 +69,61 @@
             inherit system;
             config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "mali-g310" "libMali.valhall.g310.so" ];
           };
-          nixRoute = lib.optionalAttrs (system == "aarch64-linux") (
+          nixRoute =
+            if system != "aarch64-linux" then { packages = { }; devShells = { }; } else
             let
+              # `tools/nix/linux-builder.sh cached-build` sets LUMON_CCACHE_DIR (the cache of the incremental build in the Docker volume);
+              # evaluation stays pure without it, so the release build of the flake does not depend on the builder.
+              ccacheDir = let dir = builtins.getEnv "LUMON_CCACHE_DIR"; in if dir == "" then null else dir;
               mali-g310 = pkgsNix.callPackage ./nix/mali-g310.nix { };
               # libepoxy opens libEGL.so.1 by the path it was built with: the vendor library of the box
               libepoxy = pkgsNix.libepoxy.overrideAttrs (_: {
                 doCheck = false;
                 env.NIX_CFLAGS_COMPILE = ''-DLIBGL_PATH="${mali-g310}/lib"'';
               });
-              mkWebkit = patches: pkgsNix.callPackage ./nix/wpewebkit.nix {
-                inherit libepoxy patches;
+              mkWebkit = { patches, ccacheDir ? null, precompiledHeaders ? true }: pkgsNix.callPackage ./nix/wpewebkit.nix {
+                inherit libepoxy patches ccacheDir precompiledHeaders;
                 lumonGlassSksl = if patches == [ ] then null else ./ui/src/shaders/glass.sksl;
               };
-              wpewebkit-glass = mkWebkit webkitPatches;
+              wpewebkit-glass = mkWebkit { patches = webkitPatches; inherit ccacheDir; precompiledHeaders = ccacheDir == null; };
               lumon-shell-nix = pkgsNix.callPackage ./nix/lumon-shell.nix {
                 inherit mali-g310 rustSource;
                 wpewebkit = wpewebkit-glass;
               };
               # coreutils for /usr/bin/env, which the supervisor of the box runs in its root file system
               closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix pkgsNix.coreutils ]; };
+              wpewebkit-plain = mkWebkit { patches = [ ]; };
             in
             {
-              inherit mali-g310 wpewebkit-glass lumon-shell-nix;
-              wpewebkit-plain = mkWebkit [ ];
-              # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
-              # run in a chroot (tools/webkit/deploy-nix-closure.sh).
-              lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
-                mkdir -p $out
-                tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C / \
-                  -cf - $(sed 's|^/||' ${closure}/store-paths) | gzip -9n > $out/lumon-wpe.tar.gz
-                cp ${closure}/store-paths $out/store-paths
-                echo ${lumon-shell-nix} > $out/shell
-                echo ${pkgsNix.coreutils} > $out/coreutils
-              '';
-            }
-          );
+              packages = {
+                inherit mali-g310 wpewebkit-glass wpewebkit-plain lumon-shell-nix;
+                # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
+                # run in a chroot (tools/webkit/deploy-nix-closure.sh).
+                lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
+                  mkdir -p $out
+                  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C / \
+                    -cf - $(sed 's|^/||' ${closure}/store-paths) | gzip -9n > $out/lumon-wpe.tar.gz
+                  cp ${closure}/store-paths $out/store-paths
+                  echo ${lumon-shell-nix} > $out/shell
+                  echo ${pkgsNix.coreutils} > $out/coreutils
+                '';
+              };
+
+              # The environment of the incremental WebKit build (tools/webkit/dev-build.sh, `tools/nix/linux-builder.sh dev`): the derivation
+              # of wpewebkit-glass with its phases not run, so the compiler, the hooks (separate debug info among them), the inputs, the
+              # patches and `cmakeFlags` are the ones of the release build, and the compiles go through ccache in the volume of the builder.
+              devShells.webkit = (mkWebkit { patches = webkitPatches; ccacheDir = "/work/ccache"; }).overrideAttrs (old: {
+                nativeBuildInputs = old.nativeBuildInputs ++ (with pkgsNix; [
+                  gdb
+                  git
+                  gnutar
+                  gzip
+                  patchelf
+                  strace
+                  xz
+                ]);
+              });
+            };
 
           player = pkgs.runCommand "lumon-tv" { } ''
             mkdir -p $out/bin $out/share/lumon
@@ -115,7 +135,7 @@
           packages = {
             inherit ui server player;
             default = player;
-          } // nixRoute;
+          } // nixRoute.packages;
 
           # The Rust tests run on the build host; the demuxer and the Jellyfin client need no hardware.
           checks = {
@@ -130,22 +150,24 @@
             };
           };
 
-          devShells.default = pkgs.mkShell {
-            packages = [
-              pkgs.cargo
-              pkgs.rustc
-              pkgs.clippy
-              pkgs.rustfmt
-              pkgs.rust-analyzer
-              pkgs.rust-bindgen # tools/gen-aml-bindings.sh
-              pkgs.nodejs
-              (pkgs.python3.withPackages (ps: [ ps.numpy ps.pillow ])) # tools/wpe/render_check.py
-              pkgs.openssh # tools/wpe/run-on-box.sh
-              pkgs.ffmpeg # test clips
-              pkgs.mkvtoolnix
-            ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.libiconv;
-            LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
-            RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+          devShells = nixRoute.devShells // {
+            default = pkgs.mkShell {
+              packages = [
+                pkgs.cargo
+                pkgs.rustc
+                pkgs.clippy
+                pkgs.rustfmt
+                pkgs.rust-analyzer
+                pkgs.rust-bindgen # tools/gen-aml-bindings.sh
+                pkgs.nodejs
+                (pkgs.python3.withPackages (ps: [ ps.numpy ps.pillow ])) # tools/wpe/render_check.py
+                pkgs.openssh # tools/wpe/run-on-box.sh
+                pkgs.ffmpeg # test clips
+                pkgs.mkvtoolnix
+              ] ++ lib.optional pkgs.stdenv.hostPlatform.isDarwin pkgs.libiconv;
+              LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
+              RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
+            };
           };
 
           formatter = pkgs.nixpkgs-fmt;

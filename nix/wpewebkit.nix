@@ -3,7 +3,10 @@
 # without it, as WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS says today), no GTK, no GStreamer, no WebDriver, no introspection.
 # nixpkgs has webkitgtk_6_0 (the same 2.54.3 source tree) but no WPE port, so this is a package of its own, built from the release tarball
 # of wpewebkit.org (the same bytes as Debian's orig tarball). `patches` are applied with patch -p1; `lumonGlassSksl` is the SkSL of the
-# glass that the patch includes as a C++ header.
+# glass that the patch includes as a C++ header. `ccacheDir` (a directory that exists on the builder, which has no build sandbox: see
+# tools/nix/linux-builder.sh) compiles through ccache with that cache, the one that the incremental build of tools/webkit/dev-build.sh uses;
+# `precompiledHeaders = false` turns the precompiled headers of CMake off, because the file of a precompiled header holds the paths of the
+# build directory, which Nix chooses at random, and ccache can reuse a compile only when that file is the same.
 { lib
 , clangStdenv
 , fetchurl
@@ -12,6 +15,7 @@
 , ruby
 , bison
 , cmake
+, ccache
 , ninja
 , pkg-config
 , gperf
@@ -46,6 +50,8 @@
 , wayland
 , patches ? [ ]
 , lumonGlassSksl ? null
+, ccacheDir ? null
+, precompiledHeaders ? true
 }:
 
 clangStdenv.mkDerivation (finalAttrs: {
@@ -70,7 +76,7 @@ clangStdenv.mkDerivation (finalAttrs: {
     bash ${../tools/webkit/gen-shader-header.sh} ${lumonGlassSksl} Source/WebCore/platform/graphics/skia/LumonGlassShader.h
   '';
 
-  nativeBuildInputs = [
+  nativeBuildInputs = lib.optional (ccacheDir != null) ccache ++ [
     bison
     cmake
     gettext
@@ -152,7 +158,10 @@ clangStdenv.mkDerivation (finalAttrs: {
     "-DUSE_AVIF=OFF"
     "-DUSE_JPEGXL=OFF"
     "-DUSE_OPENJPEG=OFF"
-  ];
+  ] ++ lib.optionals (ccacheDir != null) [
+    "-DCMAKE_C_COMPILER_LAUNCHER=ccache"
+    "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache"
+  ] ++ lib.optional (ccacheDir != null && !precompiledHeaders) "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON";
 
   # Debian builds with the same flags apart from this: the optimiser setting of nixpkgs' clang wrapper is enough.
   requiredSystemFeatures = [ "big-parallel" ];
@@ -163,4 +172,29 @@ clangStdenv.mkDerivation (finalAttrs: {
     license = lib.licenses.bsd2;
     platforms = [ "aarch64-linux" ];
   };
+} // lib.optionalAttrs (ccacheDir != null) {
+  # The wrapper script of the compiler names the compiler in the store, so its content stands for the compiler. The directory of the
+  # build is left out of the hash and the paths below the build top are relative (CCACHE_BASEDIR in preConfigure), so the same source
+  # compiles to the same cache entry in two Nix builds. CMake compiles WebCore and WebKit with a precompiled header, which ccache accepts
+  # with the two kinds of sloppiness (it hashes the header file itself).
+  env = {
+    CCACHE_SLOPPINESS = "pch_defines,time_macros";
+    CCACHE_UMASK = "000"; # the build user of Nix and the root of the devshell write the same cache
+    CCACHE_DIR = ccacheDir;
+    CCACHE_COMPILERCHECK = "content";
+    CCACHE_NOHASHDIR = "1";
+    CCACHE_MAXSIZE = "20G";
+  };
+
+  preConfigure = ''
+    export CCACHE_BASEDIR=$NIX_BUILD_TOP
+  '';
+
+  preBuild = ''
+    ccache --zero-stats
+  '';
+
+  postBuild = ''
+    ccache --show-stats
+  '';
 })
