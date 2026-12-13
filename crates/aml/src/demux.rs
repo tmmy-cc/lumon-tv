@@ -18,22 +18,66 @@ const CODEC_ID_HEVC: &str = "V_MPEGH/ISO/HEVC";
 const CODEC_ID_H264: &str = "V_MPEG4/ISO/AVC";
 const CODEC_ID_MPEG2: &str = "V_MPEG2";
 const CODEC_ID_MPEG1: &str = "V_MPEG1";
+const CODEC_ID_VP9: &str = "V_VP9";
+const CODEC_ID_AV1: &str = "V_AV1";
+const CODEC_ID_MPEG4_ASP: &str = "V_MPEG4/ISO/ASP";
+const CODEC_ID_MPEG4_SP: &str = "V_MPEG4/ISO/SP";
+const CODEC_ID_MPEG4_AP: &str = "V_MPEG4/ISO/AP";
+const CODEC_ID_MS_VFW: &str = "V_MS/VFW/FOURCC";
+const CODEC_ID_MJPEG: &str = "V_MJPEG";
 
 /// The video codecs the hardware decoder plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     Hevc,
     H264,
+    H264Mvc,
     /// MPEG-1 and MPEG-2 video share one decoder.
     Mpeg12,
+    Mpeg4,
+    Vp9,
+    Av1,
+    Vc1,
+    Wmv3,
+    Mjpeg,
 }
 
 impl Codec {
-    fn from_id(id: &str) -> Option<Codec> {
+    /// Maps a 4-byte FourCC (from AVI, ASF/WMV, V_MS/VFW/FOURCC) to a hardware codec.
+    pub fn from_fourcc(fourcc: [u8; 4]) -> Option<Codec> {
+        let up = fourcc.map(|b| b.to_ascii_uppercase());
+        match &up {
+            b"HEVC" | b"HVC1" | b"HEV1" | b"H265" => Some(Codec::Hevc),
+            b"H264" | b"AVC1" | b"X264" | b"VSSH" => Some(Codec::H264),
+            b"MPG1" | b"MPG2" | b"MPEG" | b"MP2V" => Some(Codec::Mpeg12),
+            b"XVID" | b"DIVX" | b"DX50" | b"FMP4" | b"MP4V" | b"M4S2" | b"3IV2" | b"MP4S" => Some(Codec::Mpeg4),
+            b"VP90" | b"VP09" => Some(Codec::Vp9),
+            b"AV01" => Some(Codec::Av1),
+            b"WVC1" | b"VC-1" | b"WMVA" => Some(Codec::Vc1),
+            b"WMV3" => Some(Codec::Wmv3),
+            b"MJPG" | b"JPEG" => Some(Codec::Mjpeg),
+            _ => None,
+        }
+    }
+
+    fn from_mkv_track(id: &str, private: Option<&[u8]>) -> Option<Codec> {
         match id {
             CODEC_ID_HEVC => Some(Codec::Hevc),
             CODEC_ID_H264 => Some(Codec::H264),
             CODEC_ID_MPEG2 | CODEC_ID_MPEG1 => Some(Codec::Mpeg12),
+            CODEC_ID_VP9 => Some(Codec::Vp9),
+            CODEC_ID_AV1 => Some(Codec::Av1),
+            CODEC_ID_MPEG4_ASP | CODEC_ID_MPEG4_SP | CODEC_ID_MPEG4_AP => Some(Codec::Mpeg4),
+            CODEC_ID_MJPEG => Some(Codec::Mjpeg),
+            CODEC_ID_MS_VFW => {
+                // BITMAPINFOHEADER: biCompression FourCC sits at bytes 16..20
+                let p = private?;
+                if p.len() >= 20 {
+                    Codec::from_fourcc([p[16], p[17], p[18], p[19]])
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -42,7 +86,14 @@ impl Codec {
         match self {
             Codec::Hevc => "HEVC",
             Codec::H264 => "H.264",
+            Codec::H264Mvc => "H.264 MVC",
             Codec::Mpeg12 => "MPEG-2",
+            Codec::Mpeg4 => "MPEG-4",
+            Codec::Vp9 => "VP9",
+            Codec::Av1 => "AV1",
+            Codec::Vc1 => "VC-1",
+            Codec::Wmv3 => "WMV3",
+            Codec::Mjpeg => "MJPEG",
         }
     }
 }
@@ -321,6 +372,8 @@ pub struct VideoDemuxer<R: Read + Seek> {
     mkv: MatroskaFile<R>,
     track: u64,
     codec: Codec,
+    width: u32,
+    height: u32,
     nal_length_size: usize,
     parameter_sets: Vec<u8>,
     scale_ns: u64,
@@ -344,21 +397,25 @@ impl<R: Read + Seek> VideoDemuxer<R> {
         let track = mkv
             .tracks()
             .iter()
-            .find(|t| t.track_type() == TrackType::Video && Codec::from_id(t.codec_id()).is_some())
-            .ok_or("no video track in a format the decoder plays (HEVC, H.264, MPEG-1/2)")?;
-        let codec = Codec::from_id(track.codec_id()).expect("filtered above");
+            .find(|t| t.track_type() == TrackType::Video && Codec::from_mkv_track(t.codec_id(), t.codec_private()).is_some())
+            .ok_or("no video track in a format the decoder plays")?;
+        let codec = Codec::from_mkv_track(track.codec_id(), track.codec_private()).expect("filtered above");
         let video = track.video().ok_or("video track without video settings")?;
         let private = track.codec_private().unwrap_or_default();
+        // V_MS/VFW/FOURCC stores a 40-byte BITMAPINFOHEADER followed by codec extradata
+        let vfw_extra = if track.codec_id() == CODEC_ID_MS_VFW && private.len() > 40 { &private[40..] } else { private };
         let (nal_length_size, parameter_sets) = match codec {
             Codec::Hevc => parse_hvcc(track.codec_private().ok_or("HEVC track without codec private data")?)?,
-            Codec::H264 => parse_avcc(track.codec_private().ok_or("H.264 track without codec private data")?)?,
-            // a sequence header from the codec private data goes in front of each keyframe that lacks one
-            Codec::Mpeg12 => (0, private.to_vec()),
+            Codec::H264 | Codec::H264Mvc => parse_avcc(track.codec_private().ok_or("H.264 track without codec private data")?)?,
+            // sequence header / VOL extradata goes in front of each keyframe
+            Codec::Mpeg12 | Codec::Mpeg4 | Codec::Vc1 | Codec::Wmv3 => (0, vfw_extra.to_vec()),
+            Codec::Vp9 | Codec::Av1 | Codec::Mjpeg => (0, Vec::new()),
         };
         let (bit_depth, chroma) = match codec {
             Codec::Hevc => (hvcc_bit_depth(private), hvcc_chroma(private)),
-            Codec::H264 => avcc_format(private),
-            Codec::Mpeg12 => (8, "4:2:0"),
+            Codec::H264 | Codec::H264Mvc => avcc_format(private),
+            Codec::Av1 => av1_format(private),
+            _ => (8, "4:2:0"),
         };
 
         let (fps_num, fps_den) = track
@@ -407,9 +464,11 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             })
             .collect();
 
+        let width = video.pixel_width().get() as u32;
+        let height = video.pixel_height().get() as u32;
         let info = VideoInfo {
-            width: video.pixel_width().get() as u32,
-            height: video.pixel_height().get() as u32,
+            width,
+            height,
             fps_num,
             fps_den,
             duration_us,
@@ -423,7 +482,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((VideoDemuxer { mkv, track: number, codec, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
+        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pending: VecDeque::new() }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -537,9 +596,10 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                 continue;
             }
             let pts_us = self.frame.timestamp * self.scale_ns / 1000;
+            let container_key = self.frame.is_keyframe.unwrap_or(false);
             let (data, keyframe, dv_rpu, dv_el) = match self.codec {
                 Codec::Hevc => to_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets, self.dv)?,
-                Codec::H264 => (h264_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets)?, h264_keyframe(&self.frame.data, self.nal_length_size), false, false),
+                Codec::H264 | Codec::H264Mvc => (h264_annex_b(&self.frame.data, self.nal_length_size, &self.parameter_sets)?, h264_keyframe(&self.frame.data, self.nal_length_size), false, false),
                 Codec::Mpeg12 => {
                     let keyframe = mpeg2_keyframe(&self.frame.data);
                     let mut data = Vec::with_capacity(self.frame.data.len() + self.parameter_sets.len());
@@ -549,10 +609,58 @@ impl<R: Read + Seek> VideoDemuxer<R> {
                     data.extend(&self.frame.data);
                     (data, keyframe, false, false)
                 }
+                Codec::Vp9 => (crate::codec_frame::vp9_frame_aml(&self.frame.data), container_key || vp9_keyframe(&self.frame.data), false, false),
+                Codec::Av1 => (crate::codec_frame::av1_frame_aml(&self.frame.data), container_key, false, false),
+                Codec::Vc1 => (crate::codec_frame::wvc1_frame_aml(&self.frame.data, &self.parameter_sets, container_key), container_key, false, false),
+                Codec::Wmv3 => (crate::codec_frame::wmv3_frame_aml(&self.frame.data, &self.parameter_sets, self.width, self.height, container_key), container_key, false, false),
+                Codec::Mpeg4 => (crate::codec_frame::mpeg4_frame_aml(&self.frame.data, &self.parameter_sets, container_key), container_key, false, false),
+                Codec::Mjpeg => (self.frame.data.clone(), true, false, false),
             };
             return Ok(Some(AccessUnit { pts_us, keyframe, dv_rpu, dv_el, data }));
         }
     }
+}
+
+/// Bit depth and chroma subsampling from an AV1CodecConfigurationRecord (`av1C`).
+pub(crate) fn av1_format(av1c: &[u8]) -> (u32, &'static str) {
+    if av1c.len() < 4 || (av1c[0] & 0x7f) != 1 {
+        return (8, "4:2:0");
+    }
+    let flags = av1c[2];
+    let high_bitdepth = (flags & 0x40) != 0;
+    let twelve_bit = (flags & 0x20) != 0;
+    let monochrome = (flags & 0x10) != 0;
+    let sub_x = (flags & 0x08) != 0;
+    let sub_y = (flags & 0x04) != 0;
+    let depth = match (high_bitdepth, twelve_bit) {
+        (true, true) => 12,
+        (true, false) => 10,
+        _ => 8,
+    };
+    let chroma = if monochrome {
+        "4:0:0"
+    } else if sub_x && sub_y {
+        "4:2:0"
+    } else if sub_x {
+        "4:2:2"
+    } else {
+        "4:4:4"
+    };
+    (depth, chroma)
+}
+
+/// True when a VP9 uncompressed frame header signals a keyframe (frame_type == 0, show_existing_frame == 0).
+pub(crate) fn vp9_keyframe(data: &[u8]) -> bool {
+    let Some(&b) = data.first() else { return false };
+    // frame_marker (2b == 2), profile_low (1b), profile_high (1b)
+    if (b >> 6) != 2 {
+        return false;
+    }
+    let profile = ((b >> 5) & 1) | (((b >> 4) & 1) << 1);
+    let shift = if profile == 3 { 2 } else { 3 };
+    let show_existing = ((b >> shift) & 1) != 0;
+    let frame_type = (b >> (shift - 1)) & 1;
+    !show_existing && frame_type == 0
 }
 
 /// Reads the mastering display and content light level SEI messages from an Annex-B access unit.

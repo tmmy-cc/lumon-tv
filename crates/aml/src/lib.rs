@@ -10,6 +10,7 @@
 mod bindings;
 mod audio;
 mod avsync;
+pub mod codec_frame;
 mod demux;
 mod iec61937;
 mod mp4;
@@ -31,9 +32,15 @@ use bindings::*;
 use std::time::Duration;
 
 /// Entries of `vdec_type_t` in `amports/vformat.h`.
+const VIDEO_DEC_FORMAT_MPEG4_5: u32 = 3;
 const VIDEO_DEC_FORMAT_H264: u32 = 4;
+const VIDEO_DEC_FORMAT_MJPEG: u32 = 5;
+const VIDEO_DEC_FORMAT_WMV3: u32 = 10;
+const VIDEO_DEC_FORMAT_WVC1: u32 = 11;
 const VIDEO_DEC_FORMAT_H264_4K2K: u32 = 14;
 const VIDEO_DEC_FORMAT_HEVC: u32 = 15;
+const VIDEO_DEC_FORMAT_VP9: u32 = 16;
+const VIDEO_DEC_FORMAT_AV1: u32 = 18;
 /// `am_sysinfo.param` flag: the player supplies the timestamps.
 const EXTERNAL_PTS: usize = 1;
 /// Kodi's `AV_SYNC_THRESH`: 30 seconds on the 90 kHz clock.
@@ -78,10 +85,12 @@ impl DvMode {
 const PRE_DECODE_BUF_LEVEL_READY: &str = "4096";
 const PRE_DECODE_BUF_LEVEL_PATH: &str = "/sys/module/amvdec_h265/parameters/pre_decode_buf_level";
 
-/// An open hardware video decoder (HEVC, H.264 or MPEG-1/2).
+/// An open hardware video decoder (HEVC, H.264, H.264 MVC, MPEG-1/2, MPEG-4, VP9, AV1, VC-1, MJPEG).
 pub struct VideoDecoder {
     lib: amcodec,
     para: Box<codec_para_t>,
+    /// Owned `codec_para_t.config` string (e.g. AV1 max picture size), kept alive while `para` is open.
+    _config: Option<std::ffi::CString>,
     /// The decoder is paused while the first access units are written; `resume` ends this.
     prefilling: bool,
     /// Dual-layer Dolby Vision uses `STREAM_TYPE_STREAM` with `pre_decode_buf_level` gating.
@@ -115,29 +124,55 @@ impl VideoDecoder {
             Codec::Hevc => (vformat_t_VFORMAT_HEVC, VIDEO_DEC_FORMAT_HEVC),
             Codec::H264 if width > 1920 || height > 1088 => (vformat_t_VFORMAT_H264_4K2K, VIDEO_DEC_FORMAT_H264_4K2K),
             Codec::H264 => (vformat_t_VFORMAT_H264, VIDEO_DEC_FORMAT_H264),
+            Codec::H264Mvc => (vformat_t_VFORMAT_H264MVC, VIDEO_DEC_FORMAT_H264),
             // the MPEG-1/2 decoder takes the entry left at zero
             Codec::Mpeg12 => (vformat_t_VFORMAT_MPEG12, 0),
+            Codec::Mpeg4 => (vformat_t_VFORMAT_MPEG4, VIDEO_DEC_FORMAT_MPEG4_5),
+            Codec::Vp9 => (vformat_t_VFORMAT_VP9, VIDEO_DEC_FORMAT_VP9),
+            Codec::Av1 => (vformat_t_VFORMAT_AV1, VIDEO_DEC_FORMAT_AV1),
+            Codec::Vc1 => (vformat_t_VFORMAT_VC1, VIDEO_DEC_FORMAT_WVC1),
+            Codec::Wmv3 => (vformat_t_VFORMAT_VC1, VIDEO_DEC_FORMAT_WMV3),
+            Codec::Mjpeg => (vformat_t_VFORMAT_MJPEG, VIDEO_DEC_FORMAT_MJPEG),
         };
         para.video_type = video_type as i32;
         para.stream_type = stream_type_t_STREAM_TYPE_ES_VIDEO;
         para.am_sysinfo.format = format;
         para.am_sysinfo.width = width;
         para.am_sysinfo.height = height;
-        para.am_sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num as u64) as u32;
-        para.am_sysinfo.param = if codec == Codec::Mpeg12 { 0 } else { EXTERNAL_PTS } as *mut std::os::raw::c_void;
-        para.dec_mode = if dv == DvMode::Layered { dec_mode_t_STREAM_TYPE_STREAM } else { dec_mode_t_STREAM_TYPE_FRAME };
+        para.am_sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num.max(1) as u64) as u32;
+        para.am_sysinfo.param = if matches!(codec, Codec::Mpeg12 | Codec::Vc1 | Codec::Wmv3) { 0 } else { EXTERNAL_PTS } as *mut std::os::raw::c_void;
+        para.dec_mode = if dv == DvMode::Layered {
+            dec_mode_t_STREAM_TYPE_STREAM
+        } else if matches!(codec, Codec::Vc1 | Codec::Wmv3 | Codec::H264Mvc) {
+            dec_mode_t_STREAM_TYPE_SINGLE
+        } else {
+            dec_mode_t_STREAM_TYPE_FRAME
+        };
         para.video_path = FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO;
+
+        // AV1 needs av1_max_pic_w/h in codec_para_t.config (AMLCodec::GetHDRStaticMetadata)
+        let config_str = if codec == Codec::Av1 && width > 0 && height > 0 {
+            let s = std::ffi::CString::new(format!("av1_max_pic_w:{width};av1_max_pic_h:{height}")).ok();
+            if let Some(ref c) = s {
+                para.config = c.as_ptr() as *mut _;
+                para.config_len = c.as_bytes().len() as i32;
+            }
+            s
+        } else {
+            None
+        };
 
         // frame-based decoding skips NAL units differently from stream-based decoding
         match codec {
             Codec::Hevc => write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if dv == DvMode::Layered { "1" } else { "2" }),
             // DEC_CONTROL_FLAG_DISABLE_FAST_POC, as Kodi sets it
-            Codec::H264 => write_sysfs("/sys/module/amvdec_h264/parameters/dec_control", "4"),
-            Codec::Mpeg12 => {}
+            Codec::H264 | Codec::H264Mvc => write_sysfs("/sys/module/amvdec_h264/parameters/dec_control", "4"),
+            Codec::Av1 => write_sysfs("/sys/module/amvdec_av1_fb/parameters/front_back_mode", if width < 7680 || height < 4320 { "0" } else { "1" }),
+            _ => {}
         }
 
         let stream_mode = dv == DvMode::Layered;
-        let mut decoder = VideoDecoder { lib, para, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
+        let mut decoder = VideoDecoder { lib, para, _config: config_str, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
         let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
         if ret != 0 {
             // `decoder` is dropped here without an open codec; Drop only closes an open one

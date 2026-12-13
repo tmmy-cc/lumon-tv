@@ -315,15 +315,44 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
         }
         let video = tracks
             .iter()
-            .position(|t| &t.handler == b"vide" && matches!(&t.entry, b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"avc1" | b"avc3"))
-            .ok_or("no video track in a format the decoder plays (HEVC, H.264)")?;
+            .position(|t| &t.handler == b"vide" && mp4_video_codec(&t.entry).is_some())
+            .ok_or("no video track in a format the decoder plays")?;
         let v = &tracks[video];
-        let codec = if matches!(&v.entry, b"avc1" | b"avc3") { Codec::H264 } else { Codec::Hevc };
+        let codec = mp4_video_codec(&v.entry).expect("filtered above");
         // the sample entry of a picture: 78 bytes of fixed fields, then the boxes
         let config = v.entry_payload.get(78..).unwrap_or(&[]);
-        let private = child(config, if codec == Codec::H264 { b"avcC" } else { b"hvcC" }).ok_or("the video track has no decoder configuration")?;
-        let (nal_length_size, parameter_sets) = if codec == Codec::H264 { parse_avcc(private)? } else { parse_hvcc(private)? };
-        let (bit_depth, chroma) = if codec == Codec::H264 { avcc_format(private) } else { (hvcc_bit_depth(private), hvcc_chroma(private)) };
+        let (nal_length_size, parameter_sets, bit_depth, chroma) = match codec {
+            Codec::Hevc => {
+                let private = child(config, b"hvcC").ok_or("the video track has no decoder configuration")?;
+                let (n, p) = parse_hvcc(private)?;
+                (n, p, hvcc_bit_depth(private), hvcc_chroma(private))
+            }
+            Codec::H264 | Codec::H264Mvc => {
+                let private = child(config, b"avcC").ok_or("the video track has no decoder configuration")?;
+                let (n, p) = parse_avcc(private)?;
+                let (d, c) = avcc_format(private);
+                (n, p, d, c)
+            }
+            Codec::Av1 => {
+                let (d, c) = child(config, b"av1C").map(crate::demux::av1_format).unwrap_or((8, "4:2:0"));
+                (0, Vec::new(), d, c)
+            }
+            Codec::Vp9 => {
+                let depth = child(config, b"vpcC").and_then(|b| b.get(6)).map(|&v| (v >> 4) as u32).filter(|&d| d == 8 || d == 10 || d == 12).unwrap_or(8);
+                (0, Vec::new(), depth, "4:2:0")
+            }
+            Codec::Vc1 => {
+                // dvc1 box: 7-byte header followed by VC-1 sequence header bytes
+                let seq = child(config, b"dvc1").and_then(|b| b.get(7..)).unwrap_or(&[]).to_vec();
+                (0, seq, 8, "4:2:0")
+            }
+            Codec::Mpeg4 | Codec::Mpeg12 => {
+                // esds box may carry DecoderSpecificInfo (tag 0x05)
+                let extra = child(config, b"esds").and_then(parse_esds_dsi).unwrap_or_default();
+                (0, extra, 8, "4:2:0")
+            }
+            Codec::Wmv3 | Codec::Mjpeg => (0, Vec::new(), 8, "4:2:0"),
+        };
         let (fps_num, fps_den) = if v.delta > 0.0 { snap_fps(1_000_000_000, (v.delta * 1e9 / v.timescale.max(1) as f64) as u64) } else { (24000, 1001) };
         // colour: `colr` of type nclx holds primaries and transfer characteristics
         let (mut transfer, mut primaries) = (Transfer::Sdr, None);
@@ -424,15 +453,78 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
                 continue;
             }
             let (data, keyframe, dv_rpu, dv_el) = match self.codec {
-                Codec::H264 => {
+                Codec::Hevc => to_annex_b(&data, self.nal_length_size, &self.parameter_sets, self.dv)?,
+                Codec::H264 | Codec::H264Mvc => {
                     let keyframe = h264_keyframe(&data, self.nal_length_size);
                     (h264_annex_b(&data, self.nal_length_size, &self.parameter_sets)?, keyframe, false, false)
                 }
-                _ => to_annex_b(&data, self.nal_length_size, &self.parameter_sets, self.dv)?,
+                Codec::Vp9 => (crate::codec_frame::vp9_frame_aml(&data), sample.sync || crate::demux::vp9_keyframe(&data), false, false),
+                Codec::Av1 => (crate::codec_frame::av1_frame_aml(&data), sample.sync, false, false),
+                Codec::Vc1 => (crate::codec_frame::wvc1_frame_aml(&data, &self.parameter_sets, sample.sync), sample.sync, false, false),
+                Codec::Mpeg4 => (crate::codec_frame::mpeg4_frame_aml(&data, &self.parameter_sets, sample.sync), sample.sync, false, false),
+                Codec::Mpeg12 | Codec::Mjpeg | Codec::Wmv3 => (data, sample.sync, false, false),
             };
             return Ok(Some(AccessUnit { pts_us: sample.pts_us, keyframe, dv_rpu, dv_el, data }));
         }
     }
+}
+
+fn mp4_video_codec(entry: &[u8; 4]) -> Option<Codec> {
+    match entry {
+        b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => Some(Codec::Hevc),
+        b"avc1" | b"avc3" => Some(Codec::H264),
+        b"vp09" => Some(Codec::Vp9),
+        b"av01" => Some(Codec::Av1),
+        b"mp4v" => Some(Codec::Mpeg4),
+        b"vc-1" => Some(Codec::Vc1),
+        b"mp2v" | b"m2v1" => Some(Codec::Mpeg12),
+        b"mjpa" | b"mjpb" | b"jpeg" => Some(Codec::Mjpeg),
+        _ => None,
+    }
+}
+
+/// Extracts the DecoderSpecificInfo (MPEG-4 descriptor tag 0x05) payload from an `esds` FullBox.
+fn parse_esds_dsi(esds: &[u8]) -> Option<Vec<u8>> {
+    // skip 4-byte version/flags; scan for tag 0x05 preceded by DecoderConfigDescriptor (0x04)
+    let mut i = 4usize;
+    while i + 2 < esds.len() {
+        let tag = esds[i];
+        i += 1;
+        let mut len = 0usize;
+        for _ in 0..4 {
+            if i >= esds.len() {
+                return None;
+            }
+            let b = esds[i];
+            i += 1;
+            len = (len << 7) | (b & 0x7f) as usize;
+            if (b & 0x80) == 0 {
+                break;
+            }
+        }
+        match tag {
+            0x03 => {
+                // ES_Descriptor: skip 2-byte ES_ID + 1-byte flags (+ optional fields)
+                if i + 3 > esds.len() {
+                    return None;
+                }
+                let flags = esds[i + 2];
+                i += 3;
+                if (flags & 0x80) != 0 { i += 2; }
+                if (flags & 0x40) != 0 { i += 1 + *esds.get(i)? as usize; }
+                if (flags & 0x20) != 0 { i += 2; }
+            }
+            0x04 => {
+                // DecoderConfigDescriptor: 13-byte fixed header, then child descriptors
+                i += 13;
+            }
+            0x05 => {
+                return esds.get(i..i + len).map(|s| s.to_vec());
+            }
+            _ => i += len,
+        }
+    }
+    None
 }
 
 #[cfg(test)]
