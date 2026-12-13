@@ -11,7 +11,8 @@
 //! it. Pausing drops what the card has buffered; [`AudioOut::resume`] replays the most recent bursts from the
 //! position of the picture.
 
-use crate::iec61937::{pack_ac3, pack_dts, Eac3Packer, TruehdPacker};
+use crate::iec61937::{pack_ac3, pack_dts, pack_dtshd, Eac3Packer, TruehdPacker};
+use crate::pcm::{decode_pcm_to_f32, downmix_to_stereo, f32_to_s16_le, NightModeDrc, PcmFormat};
 use crate::avsync::Position;
 use crate::{AudioPacket, Result};
 use std::collections::VecDeque;
@@ -29,25 +30,32 @@ pub enum AudioKind {
     Eac3 { sample_rate: u32 },
     /// The core of DTS: a burst per frame of 512, 1024 or 2048 samples, sent as stereo at the sample rate.
     Dts { sample_rate: u32 },
+    /// DTS-HD MA and DTS:X: 32768-byte HBR bursts sent as eight channels at 192 kHz (or 176.4 kHz).
+    DtsHd { sample_rate: u32 },
     /// Dolby TrueHD (and Atmos): a burst per MAT frame of 20 ms, sent as eight channels at 192 kHz.
     TrueHd { sample_rate: u32 },
+    /// Decoded linear PCM (with optional stereo downmix and Night Mode DRC).
+    Pcm { sample_rate: u32, channels: u32, format: PcmFormat, downmix_stereo: bool, night_mode: bool },
 }
 
 impl AudioKind {
     /// The rate the sound card is opened with.
     pub fn link_rate(self) -> u32 {
         match self {
-            AudioKind::Ac3 { sample_rate } | AudioKind::Dts { sample_rate } => sample_rate,
+            AudioKind::Ac3 { sample_rate } | AudioKind::Dts { sample_rate } | AudioKind::Pcm { sample_rate, .. } => sample_rate,
             AudioKind::Eac3 { sample_rate } => sample_rate * 4,
-            // a MAT frame always fills the same time; 44.1 kHz material uses the 44.1 kHz family
-            AudioKind::TrueHd { sample_rate } => if sample_rate % 11025 == 0 { 176400 } else { 192000 },
+            // HBR links (TrueHD / DTS-HD) run at 192 kHz (or 176.4 kHz for 44.1 kHz family)
+            AudioKind::TrueHd { sample_rate } | AudioKind::DtsHd { sample_rate } => if sample_rate % 11025 == 0 { 176400 } else { 192000 },
         }
     }
 
     /// Channels the sound card is opened with.
     pub fn link_channels(self) -> u32 {
         match self {
-            AudioKind::TrueHd { .. } => 8,
+            AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => 8,
+            AudioKind::Pcm { channels, downmix_stereo, .. } => {
+                if downmix_stereo || channels <= 2 { 2 } else { channels.min(8) }
+            }
             _ => 2,
         }
     }
@@ -62,9 +70,10 @@ impl AudioKind {
         match self {
             AudioKind::Ac3 { sample_rate } | AudioKind::Eac3 { sample_rate } => 1536 * 1_000_000 / sample_rate as u64,
             // the shortest frame: an older packet is dropped only when it surely ends before the position
-            AudioKind::Dts { sample_rate } => 512 * 1_000_000 / sample_rate as u64,
+            AudioKind::Dts { sample_rate } | AudioKind::DtsHd { sample_rate } => 512 * 1_000_000 / sample_rate as u64,
             // one access unit of 40 samples
             AudioKind::TrueHd { sample_rate } => 40 * 1_000_000 / sample_rate as u64,
+            AudioKind::Pcm { sample_rate, .. } => 256 * 1_000_000 / sample_rate.max(1) as u64,
         }
     }
 }
@@ -229,6 +238,7 @@ struct State {
     /// Timestamp of the first packet in the burst being collected.
     eac3_pts: Option<u64>,
     truehd: TruehdPacker,
+    drc: NightModeDrc,
     /// Bursts waiting for their turn.
     queue: VecDeque<Burst>,
     /// The latest bursts that were written.
@@ -267,7 +277,22 @@ impl State {
                 burst.map(|b| self.burst(first, b)).into_iter().collect()
             }
             AudioKind::Dts { .. } => pack_dts(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
+            AudioKind::DtsHd { .. } => pack_dtshd(&packet.data).map(|b| self.burst(packet.pts_us, b)).into_iter().collect(),
             AudioKind::TrueHd { .. } => self.truehd.push(packet.pts_us, &packet.data).into_iter().map(|(pts, b)| self.burst(pts, b)).collect(),
+            AudioKind::Pcm { channels, format, downmix_stereo, night_mode, .. } => {
+                let mut samples = decode_pcm_to_f32(&packet.data, format);
+                let out_ch = if downmix_stereo || channels <= 2 {
+                    samples = downmix_to_stereo(&samples, channels as usize);
+                    2
+                } else {
+                    channels as usize
+                };
+                if night_mode {
+                    self.drc.process_in_place(&mut samples, out_ch);
+                }
+                let bytes = f32_to_s16_le(&samples);
+                if bytes.is_empty() { Vec::new() } else { vec![self.burst(packet.pts_us, bytes)] }
+            }
         }
     }
 
@@ -433,6 +458,7 @@ fn run(kind: AudioKind, open: SinkFactory, rx: Receiver<Message>, published: Arc
         eac3: Eac3Packer::default(),
         eac3_pts: None,
         truehd: TruehdPacker::default(),
+        drc: NightModeDrc::new(kind.link_rate()),
         queue: VecDeque::new(),
         history: VecDeque::new(),
         from_us: 0,
@@ -654,18 +680,24 @@ impl Api {
 /// The values of the Amlogic "IEC958 mode codec" controls.
 fn codec_item(kind: AudioKind) -> u32 {
     match kind {
+        AudioKind::Pcm { channels, downmix_stereo, .. } => if downmix_stereo || channels <= 2 { 0 } else { 1 },
         AudioKind::Ac3 { .. } => 2,
         AudioKind::Dts { .. } => 3,
         AudioKind::Eac3 { .. } => 4,
+        AudioKind::DtsHd { .. } => 5,
         AudioKind::TrueHd { .. } => 7,
     }
 }
 
 /// The controls that route the sound to the HDMI transmitter: the source (Spdif_b = 1, Tdm_B = 3) and the format
-/// of each source. TrueHD goes over the eight-channel TDM-B link, the others over SPDIF-B.
+/// of each source. TrueHD, DTS-HD and multichannel PCM go over TDM-B, the others over SPDIF-B.
 fn route_controls(kind: AudioKind) -> Vec<(&'static str, u32)> {
     let codec = codec_item(kind);
-    let source = if matches!(kind, AudioKind::TrueHd { .. }) { 3 } else { 1 };
+    let source = match kind {
+        AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => 3,
+        AudioKind::Pcm { channels, downmix_stereo, .. } if !downmix_stereo && channels > 2 => 3,
+        _ => 1,
+    };
     vec![("HDMITX Audio Source Select", source), ("Audio spdif_b format", codec), ("Audio I2S to HDMITX Format", codec), ("Audio spdif format", codec)]
 }
 
@@ -690,7 +722,8 @@ impl Alsa {
         let rate = kind.link_rate();
         let device = match kind {
             // the eight-channel link of the card, the device that Kodi's "surround71" leads to
-            AudioKind::TrueHd { .. } => std::env::var("LUMON_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
+            AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => std::env::var("LUMON_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
+            AudioKind::Pcm { .. } => std::env::var("LUMON_ALSA_PCM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
             _ => passthrough_device(rate),
         };
         let name = CString::new(device).map_err(|e| e.to_string())?;
@@ -1147,6 +1180,7 @@ mod tests {
             eac3: Eac3Packer::default(),
             eac3_pts: None,
             truehd: TruehdPacker::default(),
+            drc: NightModeDrc::new(48000),
             queue: VecDeque::new(),
             history: VecDeque::new(),
             from_us: 0,

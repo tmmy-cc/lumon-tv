@@ -111,7 +111,10 @@ pub struct AudioOptions {
     pub ac3: bool,
     pub eac3: bool,
     pub dts: bool,
+    pub dts_hd: bool,
     pub truehd: bool,
+    pub downmix_stereo: bool,
+    pub night_mode: bool,
     /// Per format: how much later (earlier when negative) than it leaves the sound card the sound is heard, against
     /// the delay of the display, in milliseconds.
     pub delay_ac3_ms: i32,
@@ -125,15 +128,15 @@ impl AudioOptions {
         let ms = match kind {
             AudioKind::Ac3 { .. } => self.delay_ac3_ms,
             AudioKind::Eac3 { .. } => self.delay_eac3_ms,
-            AudioKind::Dts { .. } => self.delay_dts_ms,
+            AudioKind::Dts { .. } | AudioKind::DtsHd { .. } => self.delay_dts_ms,
             AudioKind::TrueHd { .. } => self.delay_truehd_ms,
+            AudioKind::Pcm { .. } => 0,
         };
         ms.clamp(-1000, 1000) as i64
     }
 }
 
-/// How a track is passed through, `None` when the setting or the receiver does not allow its format (or the file
-/// does not say its sample rate).
+/// How a track is played: passed through as compressed IEC 61937 bursts or decoded to linear PCM.
 pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
     if t.sample_rate == 0 {
         return None;
@@ -141,9 +144,18 @@ pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
     match t.codec.as_str() {
         "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
         "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
+        "A_DTS" if options.dts_hd && t.name.as_deref().is_some_and(|n| n.to_lowercase().contains("hd") || n.to_lowercase().contains("dts:x")) => {
+            Some(AudioKind::DtsHd { sample_rate: t.sample_rate })
+        }
         "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
         "A_TRUEHD" if options.truehd => Some(AudioKind::TrueHd { sample_rate: t.sample_rate }),
-        _ => None,
+        codec => crate::pcm::PcmFormat::from_codec(codec, 16).map(|format| AudioKind::Pcm {
+            sample_rate: t.sample_rate,
+            channels: t.channels.max(2),
+            format,
+            downmix_stereo: options.downmix_stereo,
+            night_mode: options.night_mode,
+        }),
     }
 }
 
@@ -985,7 +997,7 @@ mod tests {
         AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, name: None, default }
     }
 
-    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0, delay_truehd_ms: 0, truehd: false };
+    const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, dts_hd: false, truehd: false, downmix_stereo: false, night_mode: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0, delay_truehd_ms: 0 };
 
     #[test]
     fn the_default_track_is_played_when_it_can_be_passed_through_else_the_first_that_can() {

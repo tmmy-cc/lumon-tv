@@ -22,11 +22,20 @@ pub const AC3_BURST: usize = 6144;
 pub const EAC3_BURST: usize = 24576;
 
 const TYPE_AC3: u16 = 1;
-const TYPE_TRUEHD: u16 = 22;
 const TYPE_DTS1: u16 = 11;
 const TYPE_DTS2: u16 = 12;
 const TYPE_DTS3: u16 = 13;
+/// IEC 61937-5 DTS-HD type 4 (subtype 4 << 8 | 17 = 0x0411, 32768-byte HBR burst).
+const TYPE_DTSHD_4: u16 = (4 << 8) | 17;
 const TYPE_EAC3: u16 = 21;
+const TYPE_TRUEHD: u16 = 22;
+
+/// Size of one DTS-HD MA / DTS:X HBR burst, in bytes (8 channels @ 192 kHz).
+pub const DTSHD_BURST: usize = 32768;
+/// 12-byte IEC 61937-5 DTS-HD header prefix (first 10 bytes fixed, bytes 10..12 = payload byte length BE).
+const DTSHD_HDR: [u8; 10] = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFE, 0xFE];
+/// DTS-HD extension substream sync word (`0x64582025`).
+const DTSHD_SYNC: [u8; 4] = [0x64, 0x58, 0x20, 0x25];
 
 /// Writes the preamble, the payload (byte-swapped in pairs) and zero padding up to `size` bytes.
 fn burst(size: usize, type_code: u16, length_code: u16, payload: &[u8]) -> Option<Vec<u8>> {
@@ -81,6 +90,25 @@ pub fn pack_dts(frame: &[u8]) -> Option<Vec<u8>> {
         return Some(out);
     }
     burst(burst_size, type_code, (size * 8) as u16, core)
+}
+
+/// True when a DTS packet contains a DTS-HD extension substream (`0x64582025`, used by DTS-HD MA and DTS:X).
+pub fn has_dtshd_extension(frame: &[u8]) -> bool {
+    frame.windows(4).any(|w| w == DTSHD_SYNC)
+}
+
+/// Packs a DTS-HD MA / DTS:X access unit into a 32768-byte IEC 61937-5 HBR burst (type 0x0411).
+pub fn pack_dtshd(frame: &[u8]) -> Option<Vec<u8>> {
+    let payload_len = DTSHD_HDR.len() + 2 + frame.len();
+    if frame.is_empty() || payload_len + 8 > DTSHD_BURST || frame.len() > u16::MAX as usize {
+        return None;
+    }
+    let mut payload = Vec::with_capacity(payload_len);
+    payload.extend_from_slice(&DTSHD_HDR);
+    payload.extend_from_slice(&(frame.len() as u16).to_be_bytes());
+    payload.extend_from_slice(frame);
+    // IEC 61937-5 specifies Pd (length_code) in BYTES for DTS-HD (unlike AC-3/DTS core which use bits).
+    burst(DTSHD_BURST, TYPE_DTSHD_4, payload.len() as u16, &payload)
 }
 
 /// Size of one burst of a MAT frame, in bytes.
@@ -502,5 +530,17 @@ mod tests {
         packer.push(&unit);
         packer.reset();
         assert!(packer.push(&unit).is_none());
+    }
+
+    #[test]
+    fn dtshd_packs_into_32k_hbr_burst_with_byte_length() {
+        let mut frame = vec![0x7F, 0xFE, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00];
+        frame.extend_from_slice(&[0x64, 0x58, 0x20, 0x25, 0xAA, 0xBB]);
+        assert!(has_dtshd_extension(&frame));
+        assert!(!has_dtshd_extension(&frame[..8]));
+        let burst = pack_dtshd(&frame).expect("valid DTS-HD HBR burst");
+        assert_eq!(burst.len(), DTSHD_BURST);
+        let words: Vec<u16> = burst[..8].chunks(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect();
+        assert_eq!(words, [SYNC_PA, SYNC_PB, TYPE_DTSHD_4, (12 + frame.len()) as u16]);
     }
 }
