@@ -17,10 +17,41 @@ pub enum Source {
 impl Source {
     pub fn open(&self) -> Result<Box<dyn MediaRead>> {
         match self {
-            Source::File(path) => Ok(Box::new(std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?)),
+            Source::File(path) => {
+                let target = if path.is_dir() { resolve_disc_folder(path)? } else { path.clone() };
+                Ok(Box::new(std::fs::File::open(&target).map_err(|e| format!("{}: {e}", target.display()))?))
+            }
             Source::Http(url) => Ok(Box::new(HttpRange::open(url)?)),
         }
     }
+}
+
+/// Resolves a Blu-ray (`BDMV/STREAM/*.m2ts`) or DVD (`VIDEO_TS/VTS_*.VOB`) directory to its largest title stream.
+fn resolve_disc_folder(dir: &std::path::Path) -> Result<PathBuf> {
+    let candidates = [
+        (dir.join("BDMV/STREAM"), "m2ts"),
+        (dir.join("STREAM"), "m2ts"),
+        (dir.join("VIDEO_TS"), "vob"),
+        (dir.to_path_buf(), "m2ts"),
+        (dir.to_path_buf(), "vob"),
+    ];
+    for (folder, ext) in candidates {
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            let best = entries
+                .flatten()
+                .filter(|e| {
+                    e.path()
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(ext))
+                })
+                .max_by_key(|e| e.metadata().map(|m| m.len()).unwrap_or(0));
+            if let Some(entry) = best {
+                return Ok(entry.path());
+            }
+        }
+    }
+    Err(format!("{}: no Blu-ray .m2ts or DVD .vob stream found", dir.display()))
 }
 
 /// Bytes fetched per request; the demuxer reads small elements, so a chunk serves many reads.

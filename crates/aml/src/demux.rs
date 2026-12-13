@@ -325,47 +325,81 @@ pub struct AccessUnit {
     pub data: Vec<u8>,
 }
 
-/// The demuxer of a file of either container: Matroska or MP4, found by the first bytes.
+/// The demuxer of a file in any supported container (Matroska/WebM, MP4/MOV, AVI,
+/// MPEG-TS/M2TS, MPEG-PS/VOB, FLV, ASF/WMV, Ogg), detected by its leading magic bytes.
 pub enum Demuxer<R: Read + Seek> {
     Mkv(VideoDemuxer<R>),
     Mp4(crate::mp4::Mp4Demuxer<R>),
+    Avi(crate::avi::AviDemuxer<R>),
+    Ts(crate::ts::TsDemuxer<R>),
+    Ps(crate::ps::PsDemuxer<R>),
+    Flv(crate::flv::FlvDemuxer<R>),
+    Asf(crate::asf::AsfDemuxer<R>),
+    Ogg(crate::ogg::OggDemuxer<R>),
+}
+
+macro_rules! dispatch_demux {
+    ($self:expr, $method:ident $(, $arg:expr)*) => {
+        match $self {
+            Demuxer::Mkv(d) => d.$method($($arg),*),
+            Demuxer::Mp4(d) => d.$method($($arg),*),
+            Demuxer::Avi(d) => d.$method($($arg),*),
+            Demuxer::Ts(d) => d.$method($($arg),*),
+            Demuxer::Ps(d) => d.$method($($arg),*),
+            Demuxer::Flv(d) => d.$method($($arg),*),
+            Demuxer::Asf(d) => d.$method($($arg),*),
+            Demuxer::Ogg(d) => d.$method($($arg),*),
+        }
+    };
 }
 
 impl<R: Read + Seek> Demuxer<R> {
     pub fn open(mut reader: R, dv: DvHandling) -> Result<(Demuxer<R>, VideoInfo)> {
-        let mut head = [0u8; 12];
-        let n = reader.read(&mut head).map_err(|e| format!("read error: {e}"))?;
+        let mut head = [0u8; 640];
+        let mut n = 0usize;
+        while n < head.len() {
+            match reader.read(&mut head[n..]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) => return Err(format!("read error: {e}")),
+            }
+        }
+        let probe = &head[..n];
         reader.seek(std::io::SeekFrom::Start(0)).map_err(|e| format!("read error: {e}"))?;
-        if n >= 8 && matches!(&head[4..8], b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide") {
+        if n >= 8 && matches!(&probe[4..8], b"ftyp" | b"moov" | b"mdat" | b"free" | b"wide") {
             let (d, info) = crate::mp4::Mp4Demuxer::open(reader, dv)?;
             Ok((Demuxer::Mp4(d), info))
+        } else if crate::avi::detect(probe) {
+            let (d, info) = crate::avi::AviDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Avi(d), info))
+        } else if crate::flv::detect(probe) {
+            let (d, info) = crate::flv::FlvDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Flv(d), info))
+        } else if crate::asf::detect(probe) {
+            let (d, info) = crate::asf::AsfDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Asf(d), info))
+        } else if crate::ogg::detect(probe) {
+            let (d, info) = crate::ogg::OggDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Ogg(d), info))
+        } else if crate::ps::detect(probe) {
+            let (d, info) = crate::ps::PsDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Ps(d), info))
+        } else if crate::ts::detect(probe).is_some() {
+            let (d, info) = crate::ts::TsDemuxer::open(reader, dv)?;
+            Ok((Demuxer::Ts(d), info))
         } else {
             let (d, info) = VideoDemuxer::open(reader, dv)?;
             Ok((Demuxer::Mkv(d), info))
         }
     }
 
-    pub fn next_access_unit(&mut self) -> Result<Option<AccessUnit>> {
-        match self { Demuxer::Mkv(d) => d.next_access_unit(), Demuxer::Mp4(d) => d.next_access_unit() }
-    }
-    pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> {
-        match self { Demuxer::Mkv(d) => d.seek(target_us), Demuxer::Mp4(d) => d.seek(target_us) }
-    }
-    pub fn select_audio(&mut self, track: Option<u64>) {
-        match self { Demuxer::Mkv(d) => d.select_audio(track), Demuxer::Mp4(d) => d.select_audio(track) }
-    }
-    pub fn select_subtitle(&mut self, track: Option<u64>) {
-        match self { Demuxer::Mkv(d) => d.select_subtitle(track), Demuxer::Mp4(d) => d.select_subtitle(track) }
-    }
-    pub fn subtitle_track(&self) -> Option<u64> {
-        match self { Demuxer::Mkv(d) => d.subtitle_track(), Demuxer::Mp4(d) => d.subtitle_track() }
-    }
-    pub fn take_audio(&mut self) -> Vec<AudioPacket> {
-        match self { Demuxer::Mkv(d) => d.take_audio(), Demuxer::Mp4(d) => d.take_audio() }
-    }
-    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> {
-        match self { Demuxer::Mkv(d) => d.take_subtitles(), Demuxer::Mp4(d) => d.take_subtitles() }
-    }
+    pub fn next_access_unit(&mut self) -> Result<Option<AccessUnit>> { dispatch_demux!(self, next_access_unit) }
+    pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> { dispatch_demux!(self, seek, target_us) }
+    pub fn select_audio(&mut self, track: Option<u64>) { dispatch_demux!(self, select_audio, track) }
+    pub fn select_subtitle(&mut self, track: Option<u64>) { dispatch_demux!(self, select_subtitle, track) }
+    pub fn subtitle_track(&self) -> Option<u64> { dispatch_demux!(self, subtitle_track) }
+    pub fn take_audio(&mut self) -> Vec<AudioPacket> { dispatch_demux!(self, take_audio) }
+    pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> { dispatch_demux!(self, take_subtitles) }
 }
 
 pub struct VideoDemuxer<R: Read + Seek> {
