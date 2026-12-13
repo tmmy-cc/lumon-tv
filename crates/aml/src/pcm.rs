@@ -8,7 +8,7 @@ use symphonia::core::codecs::{
 };
 use symphonia::core::formats::Packet;
 
-/// Compressed audio formats decoded in software via Symphonia into linear PCM.
+/// Compressed audio formats decoded in software (Symphonia or runtime `libavcodec`) into linear PCM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwAudioCodec {
     Aac,
@@ -18,10 +18,16 @@ pub enum SwAudioCodec {
     Mp1,
     Vorbis,
     Alac,
+    Opus,
+    Wma,
+    Ac3,
+    Eac3,
+    Dts,
+    TrueHd,
 }
 
 impl SwAudioCodec {
-    /// Recognises Matroska/container codec IDs handled by the software audio decoder.
+    /// Recognises Matroska/container codec IDs always handled by the software audio decoder.
     pub fn from_codec(codec: &str) -> Option<Self> {
         match codec {
             c if c == "A_AAC" || c.starts_with("A_AAC/") => Some(SwAudioCodec::Aac),
@@ -31,19 +37,49 @@ impl SwAudioCodec {
             "A_MPEG/L1" => Some(SwAudioCodec::Mp1),
             "A_VORBIS" => Some(SwAudioCodec::Vorbis),
             "A_ALAC" => Some(SwAudioCodec::Alac),
+            "A_OPUS" if crate::lavc_audio::is_available() => Some(SwAudioCodec::Opus),
+            "A_WMA" if crate::lavc_audio::is_available() => Some(SwAudioCodec::Wma),
             _ => None,
         }
     }
 
-    fn symphonia_type(self) -> CodecType {
+    /// Recognises passthrough codecs for software-decode fallback when passthrough is disabled
+    /// (e.g. stereo downmix or Night Mode DRC on AC-3 / E-AC-3 / DTS / TrueHD).
+    pub fn from_passthrough_fallback(codec: &str) -> Option<Self> {
+        if !crate::lavc_audio::is_available() {
+            return None;
+        }
+        match codec {
+            "A_AC3" => Some(SwAudioCodec::Ac3),
+            "A_EAC3" => Some(SwAudioCodec::Eac3),
+            "A_DTS" => Some(SwAudioCodec::Dts),
+            "A_TRUEHD" => Some(SwAudioCodec::TrueHd),
+            _ => None,
+        }
+    }
+
+    fn symphonia_type(self) -> Option<CodecType> {
         match self {
-            SwAudioCodec::Aac => CODEC_TYPE_AAC,
-            SwAudioCodec::Flac => CODEC_TYPE_FLAC,
-            SwAudioCodec::Mp3 => CODEC_TYPE_MP3,
-            SwAudioCodec::Mp2 => CODEC_TYPE_MP2,
-            SwAudioCodec::Mp1 => CODEC_TYPE_MP1,
-            SwAudioCodec::Vorbis => CODEC_TYPE_VORBIS,
-            SwAudioCodec::Alac => CODEC_TYPE_ALAC,
+            SwAudioCodec::Aac => Some(CODEC_TYPE_AAC),
+            SwAudioCodec::Flac => Some(CODEC_TYPE_FLAC),
+            SwAudioCodec::Mp3 => Some(CODEC_TYPE_MP3),
+            SwAudioCodec::Mp2 => Some(CODEC_TYPE_MP2),
+            SwAudioCodec::Mp1 => Some(CODEC_TYPE_MP1),
+            SwAudioCodec::Vorbis => Some(CODEC_TYPE_VORBIS),
+            SwAudioCodec::Alac => Some(CODEC_TYPE_ALAC),
+            _ => None,
+        }
+    }
+
+    fn lavc_name(self) -> Option<&'static str> {
+        match self {
+            SwAudioCodec::Opus => Some("opus"),
+            SwAudioCodec::Wma => Some("wmav2"),
+            SwAudioCodec::Ac3 => Some("ac3"),
+            SwAudioCodec::Eac3 => Some("eac3"),
+            SwAudioCodec::Dts => Some("dca"),
+            SwAudioCodec::TrueHd => Some("truehd"),
+            _ => None,
         }
     }
 }
@@ -100,37 +136,56 @@ pub fn normalize_extra_data(codec: SwAudioCodec, raw: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Pure-Rust software audio packet decoder producing interleaved `[-1.0, 1.0]` `f32` samples.
+enum SwBackend {
+    Symphonia {
+        decoder: Box<dyn Decoder>,
+        sample_buf: Option<SampleBuffer<f32>>,
+    },
+    Lavc(crate::lavc_audio::LavcAudioDecoder),
+}
+
+/// Software audio packet decoder producing interleaved `[-1.0, 1.0]` `f32` samples.
 pub struct SwAudioDecoder {
-    decoder: Box<dyn Decoder>,
-    sample_buf: Option<SampleBuffer<f32>>,
+    backend: SwBackend,
     channels: usize,
 }
 
 impl SwAudioDecoder {
     pub fn new(codec: SwAudioCodec, sample_rate: u32, channels: u32, extra_data: &[u8]) -> Result<Self, String> {
-        let mut params = CodecParameters::new();
-        params.for_codec(codec.symphonia_type());
-        if sample_rate > 0 {
-            params.with_sample_rate(sample_rate);
+        if let Some(sym_type) = codec.symphonia_type() {
+            let mut params = CodecParameters::new();
+            params.for_codec(sym_type);
+            if sample_rate > 0 {
+                params.with_sample_rate(sample_rate);
+            }
+            let norm = normalize_extra_data(codec, extra_data);
+            if !norm.is_empty() {
+                params.with_extra_data(norm.into_boxed_slice());
+            }
+            let decoder = symphonia::default::get_codecs()
+                .make(&params, &DecoderOptions::default())
+                .map_err(|e| format!("software audio decoder init ({codec:?}): {e}"))?;
+            return Ok(Self {
+                backend: SwBackend::Symphonia { decoder, sample_buf: None },
+                channels: channels.max(1) as usize,
+            });
         }
-        let norm = normalize_extra_data(codec, extra_data);
-        if !norm.is_empty() {
-            params.with_extra_data(norm.into_boxed_slice());
+        if let Some(name) = codec.lavc_name() {
+            let dec = crate::lavc_audio::LavcAudioDecoder::new(name, sample_rate, channels)?;
+            return Ok(Self {
+                backend: SwBackend::Lavc(dec),
+                channels: channels.max(1) as usize,
+            });
         }
-        let decoder = symphonia::default::get_codecs()
-            .make(&params, &DecoderOptions::default())
-            .map_err(|e| format!("software audio decoder init ({codec:?}): {e}"))?;
-        Ok(Self {
-            decoder,
-            sample_buf: None,
-            channels: channels.max(1) as usize,
-        })
+        Err(format!("unsupported software audio codec: {codec:?}"))
     }
 
     /// Resets internal decoder state after a seek.
     pub fn reset(&mut self) {
-        self.decoder.reset();
+        match &mut self.backend {
+            SwBackend::Symphonia { decoder, .. } => decoder.reset(),
+            SwBackend::Lavc(dec) => dec.reset(),
+        }
     }
 
     /// Decodes a single container packet into interleaved `f32` samples and the decoded channel count.
@@ -138,24 +193,29 @@ impl SwAudioDecoder {
         if data.is_empty() {
             return (Vec::new(), self.channels);
         }
-        let pkt = Packet::new_from_slice(0, 0, 0, data);
-        let Ok(audio_buf) = self.decoder.decode(&pkt) else {
-            return (Vec::new(), self.channels);
-        };
-        let frames = audio_buf.frames();
-        if frames == 0 {
-            return (Vec::new(), self.channels);
+        match &mut self.backend {
+            SwBackend::Symphonia { decoder, sample_buf } => {
+                let pkt = Packet::new_from_slice(0, 0, 0, data);
+                let Ok(audio_buf) = decoder.decode(&pkt) else {
+                    return (Vec::new(), self.channels);
+                };
+                let frames = audio_buf.frames();
+                if frames == 0 {
+                    return (Vec::new(), self.channels);
+                }
+                let spec = *audio_buf.spec();
+                let ch = spec.channels.count().max(1);
+                self.channels = ch;
+                let needed = frames as u64;
+                let buf = sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(needed, spec));
+                if buf.capacity() < frames * ch {
+                    *buf = SampleBuffer::<f32>::new(needed, spec);
+                }
+                buf.copy_interleaved_ref(audio_buf);
+                (buf.samples().to_vec(), ch)
+            }
+            SwBackend::Lavc(dec) => dec.decode_packet(data),
         }
-        let spec = *audio_buf.spec();
-        let ch = spec.channels.count().max(1);
-        self.channels = ch;
-        let needed = frames as u64;
-        let buf = self.sample_buf.get_or_insert_with(|| SampleBuffer::<f32>::new(needed, spec));
-        if buf.capacity() < frames * ch {
-            *buf = SampleBuffer::<f32>::new(needed, spec);
-        }
-        buf.copy_interleaved_ref(audio_buf);
-        (buf.samples().to_vec(), ch)
     }
 }
 

@@ -17,6 +17,7 @@ mod demux;
 pub mod disc;
 mod flv;
 mod iec61937;
+pub mod lavc_audio;
 mod mp4;
 mod ogg;
 pub mod pcm;

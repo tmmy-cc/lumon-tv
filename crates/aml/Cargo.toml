@@ -12,4 +12,4 @@ matroska-demuxer = "0.8"
 ureq = "2"
 dolby_vision = "3"
 flate2 = "1"
-symphonia = { version = "0.5", default-features = false, features = ["aac", "flac", "mp3", "vorbis", "alac"] }
+symphonia = { version = "0.5", default-features = false, features = ["aac", "flac", "mp3", "vorbis", "alac", "adpcm"] }

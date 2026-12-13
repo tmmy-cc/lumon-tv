@@ -168,6 +168,17 @@ pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
                     downmix_stereo: options.downmix_stereo,
                     night_mode: options.night_mode,
                 })
+            } else if (options.downmix_stereo || options.night_mode)
+                && crate::pcm::SwAudioCodec::from_passthrough_fallback(codec).is_some()
+            {
+                let sw = crate::pcm::SwAudioCodec::from_passthrough_fallback(codec).unwrap();
+                Some(AudioKind::Decoded {
+                    codec: sw,
+                    sample_rate: t.sample_rate,
+                    channels: t.channels.max(2),
+                    downmix_stereo: options.downmix_stereo,
+                    night_mode: options.night_mode,
+                })
             } else {
                 None
             }
@@ -210,6 +221,8 @@ pub fn audio_label(track: &AudioInfo) -> String {
         "A_FLAC" => "FLAC",
         "A_VORBIS" => "VORBIS",
         "A_ALAC" => "ALAC",
+        "A_OPUS" => "OPUS",
+        "A_WMA" => "WMA",
         other => other.trim_start_matches("A_"),
     };
     let layout = match track.channels {

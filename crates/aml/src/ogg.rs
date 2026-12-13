@@ -4,7 +4,7 @@
 //! and reassembles laced packets across pages.
 
 use crate::codec_frame;
-use crate::demux::{AccessUnit, AudioPacket, Codec, DvHandling, SubtitleCue, Transfer, VideoInfo};
+use crate::demux::{AccessUnit, AudioInfo, AudioPacket, Codec, DvHandling, SubtitleCue, Transfer, VideoInfo};
 use crate::Result;
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
@@ -23,6 +23,12 @@ pub struct OggDemuxer<R: Read + Seek> {
     duration_us: u64,
     frame_idx: u64,
     cur_pkt: Vec<u8>,
+    audio_serial: Option<u32>,
+    audio_rate: u32,
+    audio_skip_headers: u8,
+    audio_cur_pkt: Vec<u8>,
+    audio_out: VecDeque<AudioPacket>,
+    audio_streams: Vec<(u32, u32, u8)>, // (serial, sample_rate, header_packets_to_skip)
     pending: VecDeque<AccessUnit>,
 }
 
@@ -32,14 +38,63 @@ impl<R: Read + Seek> OggDemuxer<R> {
         reader.seek(SeekFrom::Start(0)).map_err(|e| format!("seek error: {e}"))?;
 
         let mut video: Option<(u32, Codec, u32, u32, u32, u32)> = None;
-        for _ in 0..16 {
+        let mut audio_tracks: Vec<AudioInfo> = Vec::new();
+        let mut audio_streams: Vec<(u32, u32, u8)> = Vec::new();
+        let mut vorbis_headers: std::collections::HashMap<u32, Vec<Vec<u8>>> = std::collections::HashMap::new();
+
+        for _ in 0..32 {
             let Some(page) = read_ogg_page(&mut reader)? else { break };
-            if (page.header_type & 0x02) == 0 {
-                break; // end of BOS pages
+            if (page.header_type & 0x02) != 0 {
+                if video.is_none() {
+                    if let Some((codec, w, h, fn_, fd)) = parse_ogg_video_bos(&page.payload) {
+                        video = Some((page.serial, codec, w, h, fn_, fd));
+                        continue;
+                    }
+                }
+                if let Some((codec_id, ch, sr, skip, extra)) = parse_ogg_audio_bos(&page.payload) {
+                    if codec_id == "A_VORBIS" {
+                        vorbis_headers.insert(page.serial, vec![page.payload.clone()]);
+                    }
+                    audio_streams.push((page.serial, sr, skip));
+                    audio_tracks.push(AudioInfo {
+                        track: page.serial as u64,
+                        codec: codec_id.to_string(),
+                        channels: ch,
+                        sample_rate: sr,
+                        language: None,
+                        name: None,
+                        default: audio_tracks.is_empty(),
+                        codec_private: extra,
+                    });
+                }
+            } else if let Some(hdrs) = vorbis_headers.get_mut(&page.serial) {
+                if hdrs.len() < 3 {
+                    let mut off = 0usize;
+                    let mut pkt = Vec::new();
+                    for &seg in &page.segments {
+                        let end = (off + seg as usize).min(page.payload.len());
+                        pkt.extend_from_slice(&page.payload[off..end]);
+                        off = end;
+                        if seg < 255 {
+                            if !pkt.is_empty() && hdrs.len() < 3 {
+                                hdrs.push(std::mem::take(&mut pkt));
+                            }
+                        }
+                    }
+                }
             }
-            if let Some((codec, w, h, fn_, fd)) = parse_ogg_video_bos(&page.payload) {
-                video = Some((page.serial, codec, w, h, fn_, fd));
-                break;
+        }
+        // Pack collected Vorbis ident + setup headers into codec_private for Symphonia.
+        for track in &mut audio_tracks {
+            if track.codec == "A_VORBIS" {
+                if let Some(hdrs) = vorbis_headers.get(&(track.track as u32)) {
+                    if hdrs.len() >= 3 {
+                        let mut extra = Vec::with_capacity(hdrs[0].len() + hdrs[2].len());
+                        extra.extend_from_slice(&hdrs[0]);
+                        extra.extend_from_slice(&hdrs[2]);
+                        track.codec_private = extra;
+                    }
+                }
             }
         }
         let (serial, codec, width, height, fps_num, fps_den) = video.ok_or("Ogg file has no supported hardware video stream")?;
@@ -68,7 +123,7 @@ impl<R: Read + Seek> OggDemuxer<R> {
             bit_depth: 8,
             chroma: "4:2:0",
             primaries: None,
-            audio: Vec::new(),
+            audio: audio_tracks,
             subtitles: Vec::new(),
         };
         Ok((
@@ -82,21 +137,42 @@ impl<R: Read + Seek> OggDemuxer<R> {
                 duration_us,
                 frame_idx: 0,
                 cur_pkt: Vec::new(),
+                audio_serial: None,
+                audio_rate: 48_000,
+                audio_skip_headers: 0,
+                audio_cur_pkt: Vec::new(),
+                audio_out: VecDeque::new(),
+                audio_streams,
                 pending: VecDeque::new(),
             },
             info,
         ))
     }
 
-    pub fn select_audio(&mut self, _track: Option<u64>) {}
+    pub fn select_audio(&mut self, track: Option<u64>) {
+        self.audio_out.clear();
+        self.audio_cur_pkt.clear();
+        if let Some(id) = track {
+            if let Some(&(s, sr, skip)) = self.audio_streams.iter().find(|(s, _, _)| *s as u64 == id) {
+                self.audio_serial = Some(s);
+                self.audio_rate = sr.max(1);
+                self.audio_skip_headers = skip;
+                return;
+            }
+        }
+        self.audio_serial = None;
+    }
+
     pub fn select_subtitle(&mut self, _track: Option<u64>) {}
     pub fn subtitle_track(&self) -> Option<u64> { None }
-    pub fn take_audio(&mut self) -> Vec<AudioPacket> { Vec::new() }
+    pub fn take_audio(&mut self) -> Vec<AudioPacket> { self.audio_out.drain(..).collect() }
     pub fn take_subtitles(&mut self) -> Vec<SubtitleCue> { Vec::new() }
 
     pub fn seek(&mut self, target_us: u64) -> Result<Option<u64>> {
         self.pending.clear();
         self.cur_pkt.clear();
+        self.audio_cur_pkt.clear();
+        self.audio_out.clear();
         let off = if self.duration_us > 0 && target_us > 0 {
             let frac = (target_us as f64 / self.duration_us as f64).clamp(0.0, 0.99);
             (self.file_len as f64 * frac) as u64
@@ -104,6 +180,9 @@ impl<R: Read + Seek> OggDemuxer<R> {
             0
         };
         self.reader.seek(SeekFrom::Start(off)).map_err(|e| format!("seek error: {e}"))?;
+        if off > 0 {
+            self.audio_skip_headers = 0;
+        }
         self.frame_idx = if self.fps_den > 0 { target_us * self.fps_num as u64 / (1_000_000 * self.fps_den as u64) } else { 0 };
         Ok(Some(target_us))
     }
@@ -113,7 +192,32 @@ impl<R: Read + Seek> OggDemuxer<R> {
             return Ok(Some(au));
         }
         while let Some(page) = read_ogg_page(&mut self.reader)? {
-            if page.serial != self.serial || (page.header_type & 0x02) != 0 {
+            if (page.header_type & 0x02) != 0 {
+                continue;
+            }
+            if Some(page.serial) == self.audio_serial {
+                let page_pts_us = if page.granule != u64::MAX {
+                    page.granule.saturating_mul(1_000_000) / self.audio_rate as u64
+                } else {
+                    0
+                };
+                let mut off = 0usize;
+                for &seg in &page.segments {
+                    let end = (off + seg as usize).min(page.payload.len());
+                    self.audio_cur_pkt.extend_from_slice(&page.payload[off..end]);
+                    off = end;
+                    if seg < 255 {
+                        let raw = std::mem::take(&mut self.audio_cur_pkt);
+                        if self.audio_skip_headers > 0 {
+                            self.audio_skip_headers -= 1;
+                        } else if !raw.is_empty() {
+                            self.audio_out.push_back(AudioPacket { pts_us: page_pts_us, data: raw });
+                        }
+                    }
+                }
+                continue;
+            }
+            if page.serial != self.serial {
                 continue;
             }
             let mut off = 0usize;
@@ -197,6 +301,28 @@ fn parse_ogg_video_bos(payload: &[u8]) -> Option<(Codec, u32, u32, u32, u32)> {
         let width = u32::from_le_bytes(payload[44..48].try_into().unwrap());
         let height = u32::from_le_bytes(payload[48..52].try_into().unwrap());
         return Some((codec, width, height, fps_num, 1));
+    }
+    None
+}
+
+/// Parses an Ogg audio BOS header (`\x01vorbis`, `OpusHead`, or `\x7fFLAC`).
+/// Returns `(codec_id, channels, sample_rate, extra_header_packets_to_skip, codec_private)`.
+fn parse_ogg_audio_bos(payload: &[u8]) -> Option<(&'static str, u32, u32, u8, Vec<u8>)> {
+    if payload.len() >= 16 && &payload[0..7] == b"\x01vorbis" {
+        let ch = payload[11] as u32;
+        let sr = u32::from_le_bytes(payload[12..16].try_into().ok()?);
+        return Some(("A_VORBIS", ch.max(1), sr.max(1), 2, Vec::new()));
+    }
+    if payload.len() >= 19 && &payload[0..8] == b"OpusHead" {
+        let ch = payload[9] as u32;
+        return Some(("A_OPUS", ch.max(1), 48_000, 1, payload.to_vec()));
+    }
+    if payload.len() >= 51 && &payload[0..5] == b"\x7fFLAC" && &payload[9..13] == b"fLaC" {
+        let si = &payload[17..51];
+        let packed = u64::from_be_bytes(si[10..18].try_into().ok()?);
+        let sr = ((packed >> 44) & 0xFFFFF) as u32;
+        let ch = (((packed >> 41) & 0x07) + 1) as u32;
+        return Some(("A_FLAC", ch, sr.max(1), 0, si.to_vec()));
     }
     None
 }
