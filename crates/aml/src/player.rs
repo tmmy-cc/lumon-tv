@@ -670,21 +670,42 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     }
     let hdr10_meta = shared.status.lock().unwrap().hdr10.clone();
     let output = VideoOutput::open()?;
-    let mut decoder = VideoDecoder::open_with_hdr(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv, hdr10_meta.as_ref())?;
+    let mut decoder = Some(VideoDecoder::open_with_hdr(info.codec, info.width, info.height, info.fps_num, info.fps_den, dv, hdr10_meta.as_ref())?);
     let send_hdr10p = options.hdr10_plus && dv == DvMode::Off;
     let mut audio_out = audio_choice.as_ref().map(|(track, kind)| {
         AudioOut::start_alsa_with_extra(*kind, track.codec_private.clone()).with_receiver_delay(audio_options.delay_ms(*kind))
     });
-    // one segment per start position: a seek ends the segment and the next one starts at the target
-    // a resume point is a seek before the first segment: the loop below opens the file again at that position
+    // one segment per start position: a seek ends the segment and the next one starts at the target,
+    // reusing the already-open demuxer so seeks skip re-parsing container headers
     let mut target_us = options.start_us;
-    let mut segment = if options.start_us > 0 { None } else { Some((demuxer, first)) };
+    let mut initial_first = if options.start_us > 0 { None } else { Some(first) };
     let mut decoder_used = false;
     let outcome = loop {
-        let (demuxer, first) = match segment.take() {
-            Some(open) => open,
+        let first = match initial_first.take() {
+            Some(first) => first,
             None => {
                 set_state(shared, State::Loading);
+                // coalesce rapid skip presses so only the final target resets/reopens the decoder
+                if decoder_used
+                    && shared.audio_request.lock().unwrap().is_none()
+                    && shared.audio_delays.lock().unwrap().is_none()
+                {
+                    const SEEK_COALESCE: Duration = Duration::from_millis(350);
+                    let mut last_seek = Instant::now();
+                    while last_seek.elapsed() < SEEK_COALESCE {
+                        if shared.stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if let Some(newer) = shared.seek_to.lock().unwrap().take() {
+                            target_us = newer;
+                            last_seek = Instant::now();
+                        }
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    if shared.stop.load(Ordering::Relaxed) {
+                        break Ok(());
+                    }
+                }
                 let started = Instant::now();
                 if let Some(delays) = shared.audio_delays.lock().unwrap().take() {
                     audio_options = delays;
@@ -711,27 +732,54 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
                 }
                 // lines read for the old position are of no use at the new one
                 shared.subtitles.lock().unwrap().cues.clear();
-                let (mut demuxer, _) = Demuxer::open(source.open()?, handling)?;
                 demuxer.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
                 demuxer.select_subtitle(shared.subtitles.lock().unwrap().track);
-                demuxer.seek(target_us)?;
+                if demuxer.seek(target_us).is_err() {
+                    let (mut reopened, _) = Demuxer::open(source.open()?, handling)?;
+                    reopened.select_audio(audio_choice.as_ref().map(|(track, _)| track.track));
+                    reopened.select_subtitle(shared.subtitles.lock().unwrap().track);
+                    reopened.seek(target_us)?;
+                    demuxer = reopened;
+                }
+                if let Some(newer) = shared.seek_to.lock().unwrap().take() {
+                    target_us = newer;
+                    continue;
+                }
                 // a position at the very end of the file has nothing left to show: the playback is over
                 let Some(first) = demuxer.next_access_unit()? else {
                     set_state(shared, State::Ended);
                     break Ok(());
                 };
-                // the codec and the video queue stay open across seeks (including profile 7 FEL stream mode),
-                // resetting via codec_reset with pre_decode_buf_level gating as CoreELEC's Kodi does;
-                // skip the reset when the decoder was just opened for an initial resume point
                 if decoder_used {
-                    decoder.reset();
+                    if dv == DvMode::Layered {
+                        // Dual-layer Profile 7 FEL (STREAM_TYPE_STREAM) can desync its BL+EL parser across
+                        // codec_reset(); reopen back-to-back now that `first` is buffered (~40-60 ms)
+                        // so amdolby_vision stays in Dolby Vision without dropping to SDR.
+                        let reopen_started = Instant::now();
+                        drop(decoder.take());
+                        while let Ok(Some(frame)) = output.dequeue() {
+                            let _ = output.queue(frame.index, true);
+                        }
+                        decoder = Some(VideoDecoder::open_with_hdr(
+                            info.codec,
+                            info.width,
+                            info.height,
+                            info.fps_num,
+                            info.fps_den,
+                            dv,
+                            hdr10_meta.as_ref(),
+                        )?);
+                        eprintln!("player: profile 7 FEL decoder reopened in {} ms", reopen_started.elapsed().as_millis());
+                    } else if let Some(dec) = decoder.as_mut() {
+                        dec.reset();
+                    }
                 }
                 eprintln!("player: seek to {} ms prepared in {} ms", target_us / 1000, started.elapsed().as_millis());
-                (demuxer, first)
+                first
             }
         };
         decoder_used = true;
-        match play_segment(shared, &output, &mut decoder, audio_out.as_ref(), demuxer, first, target_us, send_hdr10p) {
+        match play_segment(shared, &output, decoder.as_mut().unwrap(), audio_out.as_ref(), &mut demuxer, first, target_us, send_hdr10p) {
             Ok(SegmentEnd::Seek(position)) => target_us = position,
             Ok(SegmentEnd::Done) => break Ok(()),
             Err(e) => break Err(e),
@@ -763,7 +811,7 @@ enum SegmentEnd {
 
 /// Plays from the keyframe `first` until the file ends, the session is stopped or a seek is requested.
 /// `target_us` is the position to show first; frames of the keyframe's group before it are decoded and dropped.
-fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecoder, audio: Option<&AudioOut>, mut demuxer: Demuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64, send_hdr10p: bool) -> Result<SegmentEnd> {
+fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecoder, audio: Option<&AudioOut>, demuxer: &mut Demuxer<Box<dyn crate::MediaRead>>, first: crate::AccessUnit, target_us: u64, send_hdr10p: bool) -> Result<SegmentEnd> {
     let origin_pts = first.pts_us;
     let skip_before_us = target_us.saturating_sub(origin_pts);
     let started = Instant::now();
@@ -815,7 +863,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
                     }
                 }
             };
-            forward(&mut demuxer);
+            forward(demuxer);
             while let Some(au) = unit.take() {
                 if shared.stop.load(Ordering::Relaxed) || display_done.load(Ordering::Relaxed) {
                     break;
@@ -837,7 +885,7 @@ fn play_segment(shared: &Shared, output: &VideoOutput, decoder: &mut VideoDecode
                     decoder.resume();
                 }
                 let next = demuxer.next_access_unit();
-                forward(&mut demuxer);
+                forward(demuxer);
                 match next {
                     Ok(next) => unit = next,
                     Err(e) => {

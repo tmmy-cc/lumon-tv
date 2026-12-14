@@ -370,11 +370,40 @@ impl VideoDecoder {
                 }
             }
         }
-        if self.stream_mode && !self.buffer_ready {
-            if let Some(buffer) = self.buffer_status() {
-                if stream_buffer_ready(buffer.size, buffer.data_len, buffer.free_len, data.len()) {
+        if self.stream_mode {
+            // Keep at least 25% (minimum 2 MiB) of the STREAM_TYPE_STREAM ring buffer free so a
+            // dual-layer BL+EL+RPU access unit is never split across a 100%-full buffer, which jams
+            // amvdec_h265's dual-layer stream parser (free=0, VD1 off).
+            let mut headroom_stalls = 0;
+            loop {
+                let Some(buffer) = self.buffer_status() else { break };
+                if buffer.size <= 0 {
+                    break;
+                }
+                if !self.buffer_ready && stream_buffer_ready(buffer.size, buffer.data_len, buffer.free_len, data.len()) {
                     self.mark_stream_ready();
                 }
+                let reserve = (buffer.size / 4).min(4 * 1024 * 1024) as i64;
+                if (buffer.free_len as i64) >= data.len() as i64 + reserve {
+                    break;
+                }
+                if abort() {
+                    return Err("aborted".into());
+                }
+                if waiting() {
+                    headroom_stalls = 0;
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                headroom_stalls += 1;
+                if headroom_stalls == 200 {
+                    let state = self.decoder_status().map(|v| (v.status, v.error_count, v.width, v.height, v.fps));
+                    eprintln!("decoder: stream headroom wait for {} bytes stalled for a second: input buffer (size, data, free) {:?}, vdec (status, errors, width, height, fps) {:?}", data.len(), (buffer.size, buffer.data_len, buffer.free_len), state);
+                }
+                if headroom_stalls > 6000 {
+                    return Err("decoder buffer did not drain for thirty seconds".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
         }
         unsafe { self.lib.codec_checkin_pts_us64(&mut *self.para, pts_us) };
@@ -451,14 +480,12 @@ fn stream_pre_decode_level(buf_size: i32) -> i32 {
     (buf_size / 10).max(4096)
 }
 
-/// True once the `STREAM_TYPE_STREAM` input buffer has reached 90% fill or cannot fit the next packet with margin.
+/// True once the `STREAM_TYPE_STREAM` input buffer has reached the `pre_decode_buf_level` prefill threshold
+/// (10% of the stream buffer) or cannot fit the next packet with margin.
 fn stream_buffer_ready(buf_size: i32, data_len: i32, free_len: i32, next_len: usize) -> bool {
-    let fill_pct = if buf_size > 0 {
-        ((data_len.max(0) as u64 + next_len as u64) * 100) / buf_size as u64
-    } else {
-        0
-    };
-    fill_pct >= 90 || (free_len as i64) < next_len as i64 + PREFILL_MARGIN
+    let min_prefill = stream_pre_decode_level(buf_size) as u64;
+    let queued = data_len.max(0) as u64 + next_len as u64;
+    queued >= min_prefill || (free_len as i64) < next_len as i64 + PREFILL_MARGIN
 }
 
 /// Writes a sysfs attribute; failures are ignored because some attributes exist on one SoC only.
@@ -568,8 +595,8 @@ mod tests {
     fn stream_mode_prefill_thresholds_match_kodi() {
         assert_eq!(stream_pre_decode_level(9_437_184), 943_718);
         assert_eq!(stream_pre_decode_level(0), 4096);
-        assert!(!stream_buffer_ready(10_000_000, 5_000_000, 5_000_000, 200_000));
-        assert!(stream_buffer_ready(10_000_000, 8_900_000, 1_100_000, 200_000));
-        assert!(stream_buffer_ready(10_000_000, 2_000_000, 300_000, 200_000));
+        assert!(!stream_buffer_ready(10_000_000, 500_000, 9_500_000, 200_000));
+        assert!(stream_buffer_ready(10_000_000, 900_000, 9_100_000, 200_000));
+        assert!(stream_buffer_ready(10_000_000, 200_000, 300_000, 200_000));
     }
 }
