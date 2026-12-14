@@ -52,7 +52,7 @@
             version = "0.1.0";
             src = rustSource;
             inherit cargoLock;
-            cargoBuildFlags = [ "--package" "lumon-server" "--package" "aml" "--package" "lumon-shell-ultralight" "--package" "lumon-shell" "--package" "vframe-cap" "--package" "vframe-gl" ];
+            cargoBuildFlags = [ "--package" "lumon-server" "--package" "aml" "--package" "lumon-shell" "--package" "lumon-splash" "--package" "vframe-cap" "--package" "vframe-gl" ];
             doCheck = false; # the tests run natively, see checks.rust-tests
             nativeBuildInputs = [ pkgs.patchelf ];
             postFixup = ''
@@ -74,27 +74,26 @@
             "0007-wpe-prefer-afbc-modifier.patch"
             "0008-wpe-drm-live-modeset.patch"
           ];
+          amlogicDevices = import ./nix/amlogic-devices.nix;
+          maliGpus = [ "dvalin" "gondul-g12b" "gondul" "valhall-g57" "valhall-g310" ];
           pkgsNix = import inputs.nixpkgs {
             inherit system;
-            config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
-              "coreelec-s7d-vendor"
-              "mali-g310"
+            config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) ([
+              "coreelec-vendor"
               "libamcodec"
-            ];
+            ] ++ map (g: "mali-${g}") maliGpus);
           };
           nixRoute =
             if system != "aarch64-linux" then { packages = { }; devShells = { }; } else
             let
-              # `tools/nix/linux-builder.sh cached-build` sets LUMON_CCACHE_DIR (the cache of the incremental build in the Docker volume);
-              # evaluation stays pure without it, so the release build of the flake does not depend on the builder.
               ccacheDir = let dir = builtins.getEnv "LUMON_CCACHE_DIR"; in if dir == "" then null else dir;
-              coreelecVendor = pkgsNix.callPackage ./nix/coreelec-s7d-vendor.nix { };
-              mali-g310 = pkgsNix.callPackage ./nix/mali-g310.nix { inherit coreelecVendor; };
+              coreelecVendor = pkgsNix.callPackage ./nix/coreelec-vendor.nix { };
+              maliPackages = lib.genAttrs maliGpus (gpu: pkgsNix.callPackage ./nix/mali.nix { inherit coreelecVendor gpu; });
               libamcodec = pkgsNix.callPackage ./nix/libamcodec.nix { };
-              # libepoxy opens libEGL.so.1 by the path it was built with: the vendor library of the box
+              # libepoxy resolves libEGL.so.1 / libGLESv2.so.2 via lumon-shell's LD_LIBRARY_PATH so one
+              # wpewebkit-glass build is shared across all 5 Mali GPU families.
               libepoxy = pkgsNix.libepoxy.overrideAttrs (_: {
                 doCheck = false;
-                env.NIX_CFLAGS_COMPILE = ''-DLIBGL_PATH="${mali-g310}/lib"'';
               });
               mkWebkit = { patches, ccacheDir ? null, precompiledHeaders ? true }: pkgsNix.callPackage ./nix/wpewebkit.nix {
                 inherit libepoxy patches ccacheDir precompiledHeaders;
@@ -102,40 +101,45 @@
                 lumonVframeSksl = if patches == [ ] then null else ./ui/src/shaders/vframe.sksl;
               };
               wpewebkit-glass = mkWebkit { patches = webkitPatches; inherit ccacheDir; precompiledHeaders = ccacheDir == null; };
-              lumon-shell-nix = pkgsNix.callPackage ./nix/lumon-shell.nix {
-                inherit mali-g310 rustSource;
+              shellPackages = lib.genAttrs maliGpus (gpu: pkgsNix.callPackage ./nix/lumon-shell.nix {
+                mali = maliPackages.${gpu};
+                inherit rustSource;
                 wpewebkit = wpewebkit-glass;
-              };
+              });
+              lumon-shell-nix = shellPackages.valhall-g310;
               lumon-server-nix = pkgsNix.callPackage ./nix/lumon-server.nix {
                 inherit libamcodec rustSource;
                 lumon-ui = ui;
               };
-              lumon-nixos = inputs.nixpkgs.lib.nixosSystem {
+              nixosByGpu = lib.genAttrs maliGpus (gpu: inputs.nixpkgs.lib.nixosSystem {
                 system = "aarch64-linux";
                 specialArgs = {
                   lumonServer = lumon-server-nix;
-                  lumonShell = lumon-shell-nix;
+                  lumonShell = shellPackages.${gpu};
                   lumonUi = ui;
                 };
                 modules = [
                   ./nix/nixos/configuration.nix
                 ];
-              };
-              lumon-usb-image = pkgsNix.callPackage ./nix/nixos/usb-image.nix {
-                toplevel = lumon-nixos.config.system.build.toplevel;
-                vendorKernel = "${coreelecVendor}/kernel.img";
-                vendorDtb = "${coreelecVendor}/dtb.img";
-                vendorModulesFirmware = "${coreelecVendor}/modules-firmware.tar.gz";
-              };
+              });
+              deviceImages = lib.mapAttrs' (dev: info:
+                lib.nameValuePair "lumon-usb-image-${dev}" (pkgsNix.callPackage ./nix/nixos/usb-image.nix {
+                  toplevel = nixosByGpu.${info.gpu}.config.system.build.toplevel;
+                  vendorKernel = "${coreelecVendor}/kernel.img";
+                  vendorDtb = "${coreelecVendor}/device_trees/${info.dtb}";
+                  vendorModulesFirmware = "${coreelecVendor}/modules-firmware.tar.gz";
+                })
+              ) amlogicDevices;
+              lumon-usb-image = deviceImages.lumon-usb-image-s7d_s905x5m_xiaomi_3rd_gen;
               # coreutils for /usr/bin/env, which the supervisor of the box runs in its root file system
               closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix pkgsNix.coreutils ]; };
               wpewebkit-plain = mkWebkit { patches = [ ]; };
             in
             {
-              packages = {
-                inherit mali-g310 libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
-                # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
-                # run in a chroot (tools/webkit/deploy-nix-closure.sh).
+              packages = ({
+                inherit coreelecVendor libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
+                mali-g310 = maliPackages.valhall-g310;
+                # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box.
                 lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
                   mkdir -p $out
                   tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C / \
@@ -144,7 +148,10 @@
                   echo ${lumon-shell-nix} > $out/shell
                   echo ${pkgsNix.coreutils} > $out/coreutils
                 '';
-              };
+              })
+              // (lib.mapAttrs' (gpu: pkg: lib.nameValuePair "mali-${gpu}" pkg) maliPackages)
+              // (lib.mapAttrs' (gpu: pkg: lib.nameValuePair "lumon-shell-${gpu}" pkg) shellPackages)
+              // deviceImages;
 
               # The environment of the incremental WebKit build (tools/webkit/dev-build.sh, `tools/nix/linux-builder.sh dev`): the derivation
               # of wpewebkit-glass with its phases not run, so the compiler, the hooks (separate debug info among them), the inputs, the
@@ -224,6 +231,8 @@
         };
 
         lib = {
+          amlogicDevices = import ./nix/amlogic-devices.nix;
+
           # Overlay a directory of optional logo SVGs/PNGs onto a built lumon-ui package without rebuilding Vite.
           mkUiWithLogos = pkgs: uiPkg: logosDir:
             pkgs.runCommand "lumon-ui-with-logos" { } ''
@@ -234,18 +243,23 @@
             '';
 
           # Build a complete, ready-to-flash aarch64-linux USB image ($out/lumon-s7d-usb.img)
-          # purely through Nix, with generic extension points (extraModules, extraLogos, extraBootFiles).
+          # for any supported Amlogic device in lib.amlogicDevices, with generic extension points.
           mkLumonUsbImage =
-            { pkgs ? import inputs.nixpkgs {
+            { device ? "s7d_s905x5m_xiaomi_3rd_gen"
+            , pkgs ? import inputs.nixpkgs {
                 system = "aarch64-linux";
                 config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
-                  "coreelec-s7d-vendor"
-                  "mali-g310"
+                  "coreelec-vendor"
                   "libamcodec"
+                  "mali-dvalin"
+                  "mali-gondul-g12b"
+                  "mali-gondul"
+                  "mali-valhall-g57"
+                  "mali-valhall-g310"
                 ];
               }
             , lumonServer ? inputs.self.packages.aarch64-linux.lumon-server-nix
-            , lumonShell ? inputs.self.packages.aarch64-linux.lumon-shell-nix
+            , lumonShell ? null
             , lumonUi ? inputs.self.packages.aarch64-linux.ui
             , extraLogos ? null
             , extraModules ? [ ]
@@ -256,11 +270,15 @@
             , vframeDmabufKo ? null
             }:
             let
-              coreelecVendor = pkgs.callPackage ./nix/coreelec-s7d-vendor.nix { };
+              devices = import ./nix/amlogic-devices.nix;
+              devInfo = devices.${device};
+              coreelecVendor = pkgs.callPackage ./nix/coreelec-vendor.nix { };
+              shell = if lumonShell != null then lumonShell else inputs.self.packages.aarch64-linux."lumon-shell-${devInfo.gpu}";
               sys = inputs.nixpkgs.lib.nixosSystem {
                 system = "aarch64-linux";
                 specialArgs = {
-                  inherit lumonServer lumonShell lumonUi;
+                  inherit lumonServer lumonUi;
+                  lumonShell = shell;
                 };
                 modules = [
                   ./nix/nixos/configuration.nix
@@ -273,7 +291,7 @@
             pkgs.callPackage ./nix/nixos/usb-image.nix {
               toplevel = sys.config.system.build.toplevel;
               vendorKernel = if vendorKernel != null then vendorKernel else "${coreelecVendor}/kernel.img";
-              vendorDtb = if vendorDtb != null then vendorDtb else "${coreelecVendor}/dtb.img";
+              vendorDtb = if vendorDtb != null then vendorDtb else "${coreelecVendor}/device_trees/${devInfo.dtb}";
               vendorModulesFirmware = if vendorModulesFirmware != null then vendorModulesFirmware else "${coreelecVendor}/modules-firmware.tar.gz";
               inherit vframeDmabufKo extraBootFiles;
             };

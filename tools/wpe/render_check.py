@@ -1,8 +1,8 @@
-"""Rendering checks of the Lumon UI on the box: runs test sessions with one browser engine, captures the display plane and
-writes a report with numbers and pictures to tools/wpe/results/<time>-<engine>/ (git-ignored).
+"""Rendering checks of the Lumon UI on the box: runs test sessions with lumon-shell, captures the display plane and
+writes a report with numbers and pictures to tools/wpe/results/<time>-lumon-shell/ (git-ignored).
 
-    tools/wpe/check-render.sh [--engine lumon-shell|cog] [--parts tour,tiles,anim,soak,overlay,inject] [--runs 2]
-                              [--soak-minutes 30] [--cog-module <libcogplatform-drm.so>] [--host <box>]
+    tools/wpe/check-render.sh [--parts tour,tiles,anim,soak,overlay,inject] [--runs 2]
+                              [--soak-minutes 30] [--host <box>]
 
 Parts (each runs its own session; one session at a time, the player of the box is restored after each):
   tour     every screen of the UI by key presses (POST /api/key); after each step the display plane is captured and
@@ -229,7 +229,7 @@ class Box:
 
     def pss(self):
         """PSS in MB of the browser processes."""
-        out = self.run("for p in $(pgrep -f 'lumon-shell|cog |WPEWebProcess|WPENetworkProcess|WPEGPUProcess'); do "
+        out = self.run("for p in $(pgrep -f 'lumon-shell|WPEWebProcess|WPENetworkProcess|WPEGPUProcess'); do "
                        "echo \"$(awk '/^Pss:/{print int($2/1024)}' /proc/$p/smaps_rollup 2>/dev/null) $(tr '\\0' ' ' < /proc/$p/cmdline | cut -d' ' -f1)\"; done")
         total = {}
         for line in out.splitlines():
@@ -245,18 +245,11 @@ class Session:
 
     def __init__(self, box, args, page, seconds, web, log_path, extra_env=""):
         self.box = box
-        env = dict(os.environ, UI_ENGINE=args.engine, LUMON_PLAY_FILE=CLIP, LUMON_PLAY_FILE_FORCE="1", NO_SWITCH="1", FLIP_TRACE="1",
+        env = dict(os.environ, LUMON_PLAY_FILE=CLIP, LUMON_PLAY_FILE_FORCE="1", NO_SWITCH="1", FLIP_TRACE="1",
                    CPU_RASTER="0")
         # session.sh calls ssh and scp from the PATH: the system's first, as above
         env["PATH"] = os.path.dirname(SSH) + os.pathsep + env["PATH"] if os.path.isabs(SSH) else env["PATH"]
-        extra = extra_env
-        if args.engine == "cog":
-            extra = "COG_PLATFORM_DRM_PIPELINE=1 COG_PLATFORM_DRM_FRAME_LOG=1 " + extra
-            if args.cog_module:
-                box.run("mkdir -p %s/tuning/cog" % STORE)
-                box.copy_to(args.cog_module, STORE + "/tuning/cog/libcogplatform-drm.so")
-                extra = "COG_MODULEDIR=/storage/tuning/cog " + extra
-        env["EXTRA_ENV"] = extra.strip()
+        env["EXTRA_ENV"] = extra_env.strip()
         if not box.free():
             raise RuntimeError("the box is busy (a playback or another session)")
         self.out = open(log_path, "w")
@@ -575,12 +568,12 @@ def part_anim(box, args, out, scratch, run):
 
 def flips_logged(box):
     """The flips the browser reported so far (the lines of its frame log)."""
-    out = box.run("grep -h 'frames: flips=' %s/cog.log %s/cog.log.1 2>/dev/null | sed 's/.*flips=\\([0-9]*\\).*/\\1/'" % (STORE, STORE))
+    out = box.run("grep -h 'frames: flips=' %s/shell.log %s/shell.log.1 2>/dev/null | sed 's/.*flips=\\([0-9]*\\).*/\\1/'" % (STORE, STORE))
     return sum(int(n) for n in out.split() if n.isdigit())
 
 
 def refusals(box):
-    return int(box.run("grep -c 'refused a frame\\|Cannot schedule page flip\\|Failed to render frame' %s/cog.log" % STORE).strip() or 0)
+    return int(box.run("grep -c 'refused a frame\\|Cannot schedule page flip\\|Failed to render frame' %s/shell.log" % STORE).strip() or 0)
 
 
 def safe_key(state):
@@ -724,7 +717,7 @@ PARTS = {"tour": part_tour, "tiles": part_tiles, "anim": part_anim, "soak": part
 
 
 def report(out, args, results, display):
-    lines = ["# Rendering checks: %s" % args.engine, "", "Box display: %s. Started %s." % (display, os.path.basename(out)), ""]
+    lines = ["# Rendering checks: lumon-shell", "", "Box display: %s. Started %s." % (display, os.path.basename(out)), ""]
     for result in results:
         part, run = result["part"], result["run"]
         lines.append("## %s, run %d" % (part, run))
@@ -780,16 +773,14 @@ def report(out, args, results, display):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--engine", default="lumon-shell", choices=["lumon-shell", "cog"])
     parser.add_argument("--parts", default="tour,tiles,anim,overlay,inject,soak")
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--soak-minutes", type=float, default=30)
     parser.add_argument("--tile-seconds", type=int, default=300)
-    parser.add_argument("--cog-module", help="a libcogplatform-drm.so to load instead of the installed one (engine cog)")
     parser.add_argument("--host", default="coreelec.local")
     parser.add_argument("--out", default=os.path.join(ROOT, "tools/wpe/results"))
     args = parser.parse_args()
-    out = os.path.join(args.out, datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + args.engine)
+    out = os.path.join(args.out, datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-lumon-shell")
     os.makedirs(out)
     scratch = tempfile.mkdtemp(prefix="render-check-")
     box = Box(args.host, scratch)

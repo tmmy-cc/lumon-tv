@@ -8,7 +8,7 @@
 , glib
 , libdrm
 , wpewebkit
-, mali-g310
+, mali
 , rustSource
 }:
 
@@ -31,7 +31,7 @@ rustPlatform.buildRustPackage {
   # links to the vendor library there. The same list goes into the service of a NixOS module.
   postFixup = ''
     wrapProgram $out/bin/lumon-shell \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ mali-g310 wpewebkit glib libdrm ]} \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ mali wpewebkit glib libdrm ]} \
       --set FONTCONFIG_FILE ${fonts} \
       --set-default WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS 1
   '';

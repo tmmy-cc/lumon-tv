@@ -1,12 +1,11 @@
-# Extracts Amlogic S7D vendor boot artifacts (kernel, DTB, kernel modules/firmware, and Mali-G310
-# userspace) directly from the official public CoreELEC Amlogic-no release tarball on GitHub.
+# Extracts Amlogic vendor boot artifacts (kernel, all device trees, kernel modules/firmware, and
+# all Mali GPU userspace drivers) from the official public CoreELEC Amlogic-no release tarball.
 { lib
 , stdenv
 , fetchurl
 , squashfsTools
 , gnutar
 , gzip
-, dtbName ? "s7d_s905x5m_xiaomi_3rd_gen.dtb"
 }:
 
 let
@@ -14,7 +13,7 @@ let
   prefix = "CoreELEC-Amlogic-no.aarch64-${release}";
 in
 stdenv.mkDerivation {
-  pname = "coreelec-s7d-vendor";
+  pname = "coreelec-vendor";
   version = release;
 
   src = fetchurl {
@@ -28,22 +27,26 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     work=$(mktemp -d)
-    mkdir -p "$out"
+    mkdir -p "$out/device_trees" "$out/lib"
 
     tar -xf "$src" -C "$work" \
       "${prefix}/target/KERNEL" \
       "${prefix}/target/SYSTEM" \
-      "${prefix}/3rdparty/bootloader/device_trees/${dtbName}"
+      "${prefix}/3rdparty/bootloader/device_trees"
 
     cp "$work/${prefix}/target/KERNEL" "$out/kernel.img"
-    cp "$work/${prefix}/3rdparty/bootloader/device_trees/${dtbName}" "$out/dtb.img"
+    cp "$work/${prefix}/3rdparty/bootloader/device_trees/"*.dtb "$out/device_trees/"
 
     unsquashfs -d "$work/sqsh" -no-progress "$work/${prefix}/target/SYSTEM" \
       usr/lib/kernel-overlays/base/lib/modules \
       usr/lib/kernel-overlays/base/lib/firmware \
+      usr/lib/libMali.dvalin.so \
+      usr/lib/libMali.gondul.g12b.so \
+      usr/lib/libMali.gondul.so \
+      usr/lib/libMali.valhall.g57.so \
       usr/lib/libMali.valhall.g310.so
 
-    cp "$work/sqsh/usr/lib/libMali.valhall.g310.so" "$out/libMali.valhall.g310.so"
+    cp "$work/sqsh/usr/lib/libMali."*.so "$out/lib/"
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
       -C "$work/sqsh/usr/lib/kernel-overlays/base" -czf "$out/modules-firmware.tar.gz" \
       lib/modules lib/firmware
@@ -52,7 +55,7 @@ stdenv.mkDerivation {
   '';
 
   meta = {
-    description = "Amlogic S7D vendor kernel, DTB, modules, firmware and Mali-G310 library from CoreELEC";
+    description = "Amlogic kernel, device trees, modules, firmware and Mali GPU libraries from CoreELEC";
     license = lib.licenses.unfree;
     platforms = [ "aarch64-linux" ];
   };

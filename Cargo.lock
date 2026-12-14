@@ -603,14 +603,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lumon-shell-ultralight"
-version = "0.1.0"
-dependencies = [
- "libc",
- "libloading",
-]
-
-[[package]]
 name = "lumon-splash"
 version = "0.1.0"
 dependencies = [

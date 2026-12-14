@@ -2,7 +2,7 @@
 
 Each line is "<time> {json}" with fps, p95 and max frame times per two-second window. The first
 window covers page load and is left out. These are the frames the page's main thread produced: WebKit drives them
-with a timer of its own. What reached the display are the flips that cog reports with COG_PLATFORM_DRM_FRAME_LOG=1
+with a timer of its own. What reached the display are the flips that lumon-shell reports
 ("frames: flips=..."); a refresh counts as missed when the picture was moving and no new frame was there for it.
 
 Usage: session.sh ... | summarize.py

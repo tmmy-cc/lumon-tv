@@ -72,7 +72,7 @@ Measured on the box with `demo=play` (UI opens the focused item and presses Play
 
 ## Display mode and HDR
 
-The display mode belongs to the process that owns the DRM device, here the browser: writes to `/sys/class/display/mode` are accepted and ignored while it runs. The browser picks its mode at start-up from `COG_PLATFORM_DRM_VIDEO_MODE`, so a mode change is a browser restart.
+The display mode belongs to the process that owns the DRM device, here the browser: writes to `/sys/class/display/mode` are accepted and ignored while it runs. `lumon-shell` sets its mode at start-up from `--mode`, so a mode change is a browser restart.
 
 `tools/wpe/supervise.sh` (started by `tools/wpe/session.sh`) runs lumon-server and the browser and restarts the browser when the server writes a request file (mode on the first line, page on the second):
 

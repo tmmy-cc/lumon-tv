@@ -2,17 +2,9 @@
 
 How the UI is shown on the box's display, and how it is checked.
 
-## Engines
+## Engine
 
-| Engine | Program | Root filesystem | Presentation |
-|---|---|---|---|
-| `lumon-shell` (default) | `crates/lumon-shell`, a Rust program on WPE WebKit's WPE Platform API | `/storage/wpe-next`: Debian testing, WPE WebKit 2.54 | the buffers of the web process go to the primary plane by atomic commits, without a copy |
-| `cog` | `cog` 0.18.4 with its DRM platform | `/storage/wpe`: Debian trixie, WPE WebKit 2.48 | cog copies each frame with GLES into its own scanout buffer and flips one page at a time |
-| `ultralight` | `lumon-shell-ultralight` (not used) | `/storage/wpe` | CPU rendering into dumb buffers |
-
-`tools/wpe/supervise.sh` uses `lumon-shell` when `/storage/wpe-next/usr/local/bin/lumon-shell` exists, `cog` otherwise;
-`UI_ENGINE` fixes the choice (the drop-in `tools/box/lumon.service.d-wpe.conf` sets `lumon-shell`). Debian trixie's WPE WebKit
-is built without the WPE Platform API, which is why lumon-shell has a root filesystem of its own.
+`lumon-shell` (`crates/lumon-shell`) is a Rust browser on WPE WebKit 2.54's WPE Platform API running from `/storage/wpe-next` (or directly in the NixOS image). The web process buffers go to the primary plane by atomic DRM commits without an intermediate copy.
 
 ## lumon-shell
 
@@ -103,8 +95,8 @@ once at start-up with this blob; it has no effect.
 
 ## Rendering checks
 
-`tools/wpe/check-render.sh [--engine lumon-shell|cog] [--parts ...] [--runs 2]` runs them against the box, one session per part,
-and writes `report.md`, `results.json` and the pictures to `tools/wpe/results/<time>-<engine>/` (git-ignored). Each session
+`tools/wpe/check-render.sh [--parts ...] [--runs 2]` runs them against the box, one session per part,
+and writes `report.md`, `results.json` and the pictures to `tools/wpe/results/<time>-lumon-shell/` (git-ignored). Each session
 stops the player of the box and starts it again afterwards; the report notes the state of the box after each.
 
 | Part | What it does | What counts as a defect |
@@ -120,17 +112,17 @@ The monitor on the box offers 1080p modes only (`/sys/class/amhdmitx/amhdmitx0/d
 
 ## Results (12 December 2026, monitor at 1080p60)
 
-| | lumon-shell | cog 0.18.4 (patched: alpha, overlapping frames) |
-|---|---|---|
-| tile damage (pictures at rest with defects) | 0 of 282 | 13 of 281 |
-| tour: alpha holes / colour-shifted tiles | 0 / 0 in each of 3 runs | 0 / 202 and 59 tiles (21838 pixels) / 272 |
-| tour: flagged tiles | 189 in each run, all in downscaled artwork (see below) | 2148 and 911 |
-| player over the video: opaque pixels in the middle | 0 | 0 and 2656 |
-| demo: frames on the display while moving | 57.8 fps (97 of 2650 refreshes missed) | 57.9 fps |
-| demo: home transitions (page frames) | 53.0 fps | 56.5 fps |
-| web process killed | picture moves again after 0.6 to 2.2 s | does not move again within 45 s |
-| display mode changed under the browser | 2.6 to 5.3 s | does not move again within 45 s |
-| soak, 30 minutes (3 runs) | no frozen picture, 0 refused frames, PSS 296 to 374 MB without a rising trend | not run |
+| | lumon-shell |
+|---|---|
+| tile damage (pictures at rest with defects) | 0 of 282 |
+| tour: alpha holes / colour-shifted tiles | 0 / 0 in each of 3 runs |
+| tour: flagged tiles | 189 in each run, all in downscaled artwork (see below) |
+| player over the video: opaque pixels in the middle | 0 |
+| demo: frames on the display while moving | 57.8 fps (97 of 2650 refreshes missed) |
+| demo: home transitions (page frames) | 53.0 fps |
+| web process killed | picture moves again after 0.6 to 2.2 s |
+| display mode changed under the browser | 2.6 to 5.3 s |
+| soak, 30 minutes (3 runs) | no frozen picture, 0 refused frames, PSS 296 to 374 MB without a rising trend |
 
 The flagged tiles of lumon-shell are artwork scaled down by about two (480-pixel posters in 210-pixel cards, logos): WebKit's
 Skia scales bitmaps bilinearly without mipmaps, Chrome smooths them, so the box shows the same pictures slightly sharper.
@@ -148,8 +140,6 @@ by 3 levels).
 |------|---------|
 | `crates/lumon-shell` | the browser |
 | `tools/wpe/build-rootfs-next.sh` | builds `/storage/wpe-next` (Debian testing, WPE WebKit 2.54) and unpacks it on the box |
-| `tools/wpe/build-rootfs.sh` | builds `/storage/wpe` (Debian trixie, cog, WPE WebKit 2.48) |
-| `tools/wpe/build-cog-alpha.sh`, `cog-drm-alpha.patch` | cog's DRM module with an alpha-capable output and overlapping frames |
 | `tools/wpe/supervise.sh`, `session.sh` | the supervisor of the player and test sessions |
 | `tools/wpe/check-render.sh`, `render_check.py` | the rendering checks |
 | `tools/wpe/tiles.html`, `tile-check.py` | the tile damage test |

@@ -13,11 +13,9 @@ On the CoreELEC box Lumon TV is the player that starts at boot, and Kodi does no
   Exit to Kodi allowed it. The unit has no `Conflicts=` with Kodi: a start of Kodi that its condition refuses would still stop it.
 - The power dialog's Exit to Kodi runs `exit-to-kodi.sh`: it allows Kodi once, stops Lumon TV and starts Kodi in a transient
   unit. Going back is `systemctl stop kodi; systemctl start lumon`, or a reboot.
-- The UI is shown by `lumon-shell` (`crates/lumon-shell`, WPE WebKit's WPE Platform API, GPU rasterisation) from the second root
-  filesystem `/storage/wpe-next` (`tools/wpe/build-rootfs-next.sh`). `install.sh` copies it there and installs the drop-in
-  `tools/box/lumon.service.d-wpe.conf` as `/storage/.config/system.d/lumon.service.d/engine.conf`, which sets `UI_ENGINE=lumon-shell`.
-  Without `/storage/wpe-next` the supervisor uses the WPE browser `cog` from `/storage/wpe`; `UI_ENGINE=cog` chooses it, and
-  `UI_ENGINE=ultralight` the Ultralight program `lumon-shell-ultralight`, which is not used and not installed. lumon-shell makes its
+- The UI is shown by `lumon-shell` (`crates/lumon-shell`, WPE WebKit's WPE Platform API, GPU rasterisation) from
+  `/storage/wpe-next` (`tools/wpe/build-rootfs-next.sh`). `install.sh` copies it there and installs the drop-in
+  `tools/box/lumon.service.d-wpe.conf` as `/storage/.config/system.d/lumon.service.d/engine.conf`. `lumon-shell` makes its
   view again when the display refuses a frame, and the supervisor starts it again when it ends. See
   [wpe-on-coreelec.md](wpe-on-coreelec.md); `systemctl daemon-reload; systemctl restart lumon` applies a changed drop-in.
 - `tools/box/uninstall.sh [host]` removes the marker and the unit files and starts Kodi.

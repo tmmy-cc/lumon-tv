@@ -1,6 +1,6 @@
 # Lumon TV
 
-The repository is `lumon-tv`; the crates are `lumon-server`, `lumon-shell` and `lumon-shell-ultralight`, and the service is `lumon.service`.
+The repository is `lumon-tv`; the crates are `lumon-server`, `lumon-shell`, and `lumon-splash`, and the service is `lumon.service`.
 
 A Rust server and a React UI that replace Kodi's interface on the CoreELEC box
 (`coreelec.local`, Amlogic S905-class SoC with a Mali-G310 GPU). The UI
@@ -16,7 +16,7 @@ in sync and serves the UI and its data. Roadmap and open work: [PLAN.md](PLAN.md
 | `crates/server` | `lumon-server` (axum): serves the built UI, `/api/rows`, `/api/item/:id`, `/art/:id/:file` (artwork fetched from Jellyfin and cached), `/api/ratings`, `/api/power`, `/api/settings`, `/api/jellyfin`, `/api/player`; see [docs/library.md](docs/library.md) |
 | `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, Matroska demuxing, display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
 | `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; settings and power dialogs; Apple TV style text entry; keyboard and controller navigation; glass controls, audio and subtitle menus, a glass progress bar; scores and Dolby Vision and Atmos marks on the details page |
-| `crates/lumon-shell` | `lumon-shell`, the browser that shows the UI on the box: WPE WebKit's WPE Platform API, the page buffers on the display plane without a copy; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md). The Ultralight program is `lumon-shell-ultralight` (`crates/shell`) |
+| `crates/lumon-shell` | `lumon-shell`, the browser that shows the UI on the box: WPE WebKit's WPE Platform API, the page buffers on the display plane without a copy; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/wpe/` | Root filesystems with WPE WebKit for the box, test sessions, frame-rate reports and the rendering checks (`check-render.sh`); see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/fetch-artwork.sh` | Downloads posters, cards, backdrops and logos of the fixture items from Jellyfin (they are not in git) |
 | `tools/aml-play-on-box.sh`, `tools/gen-aml-bindings.sh` | play a clip on the box; regenerate the libamcodec bindings |
@@ -59,14 +59,13 @@ docker run --rm -v "$PWD":/work -v lumon-cargo:/usr/local/cargo/registry -v lumo
 ## Run on the box
 
 ```sh
-tools/wpe/build-rootfs.sh                # once: Debian trixie rootfs in /storage/wpe (cog, the tools)
 tools/wpe/build-rootfs-next.sh           # once: Debian testing rootfs with WPE WebKit 2.54 in /storage/wpe-next
 LUMON_PLAY_FILE=/storage/videos/sync90.mkv LUMON_PLAY_FILE_FORCE=1 \
     tools/wpe/session.sh ui/dist "index.html?demo=1&telemetry=1&video=1" 75 | tools/wpe/summarize.py
 tools/wpe/check-render.sh --parts tour,tiles,anim,overlay,inject,soak --runs 2   # rendering checks, report in tools/wpe/results
 ```
 
-A session stops the player of the box, shows the page with `lumon-shell` (`UI_ENGINE=cog` for the WPE browser), and starts the
+A session stops the player of the box, shows the page with `lumon-shell`, and starts the
 player again. `?video=1` makes the player page transparent so that the video layer shows through it, `?demo=1` drives the UI with
 a key press every 650 ms, and `?telemetry=1` reports the frame rate to the server.
 
@@ -77,7 +76,7 @@ See [docs/box.md](docs/box.md): `tools/box/install.sh` makes Lumon TV start at b
 ## Measured on the box (12 December 2026)
 
 `lumon-shell` on WPE WebKit 2.54 (Debian testing chroot) on CoreELEC 22, Mali-G310, a monitor at 1080p60, GPU rasterisation;
-the rendering checks and the comparison with cog are in [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md).
+the rendering checks are in [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md).
 
 | Workload | Result |
 |----------|--------|

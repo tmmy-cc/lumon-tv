@@ -159,7 +159,7 @@ def run_variant(box, variant, directory, cycles):
         time.sleep(1.0)
         result["menu_open_ms"] = dialog_latency(box, tour, lambda: tour.press("c"), cycles)
         result["pss_mb"] = box.pss()
-        result["frames"] = box.run("grep -h 'frames:' %s/cog.log | tail -n 30" % STORE).splitlines()
+        result["frames"] = box.run("grep -h 'frames:' %s/shell.log | tail -n 30" % STORE).splitlines()
     finally:
         stop_session(box, process)
     return shots, result
