@@ -189,7 +189,11 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
             let current_dv = dv_state.lock().unwrap().clone();
             let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
                 *state.lock().unwrap() = dv.to_string();
+                if shell.switch_live(mode, dv, hdr10_plus) {
+                    return true;
+                }
                 shell.request_mode(mode, &page, dv, hdr10_plus);
+                false
             });
             Some(aml::ModeControl { current_dv, request })
         } else {
@@ -200,6 +204,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
                 let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
                     *state.lock().unwrap() = dv.to_string();
                     write_mode_request(&path, mode, &page, dv, hdr10_plus);
+                    false
                 });
                 aml::ModeControl { current_dv, request }
             })
@@ -243,7 +248,9 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
             if (!current.trim().is_empty() && current.trim() != default_mode) || !dv.is_empty() {
                 let page = page_for("detail", &id, "");
                 if let Some(shell) = shell {
-                    shell.request_mode(&default_mode, &page, "", hdr10_plus);
+                    if !shell.switch_live(&default_mode, "", hdr10_plus) {
+                        shell.request_mode(&default_mode, &page, "", hdr10_plus);
+                    }
                 } else if let Some(path) = mode_request {
                     write_mode_request(&path, &default_mode, &page, "", hdr10_plus);
                 }

@@ -30,9 +30,27 @@ enum ShellCmd {
 #[derive(Clone)]
 pub struct ShellHandle {
     tx: mpsc::Sender<ShellCmd>,
+    ctrl_socket: PathBuf,
 }
 
 impl ShellHandle {
+    /// Attempts a live DRM modeset + Dolby Vision CRTC switch inside the running `lumon-shell`
+    /// without restarting the shell or WebKit. Returns `true` on success.
+    pub fn switch_live(&self, mode: &str, dv: &str, hdr10_plus: bool) -> bool {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        let Ok(mut stream) = UnixStream::connect(&self.ctrl_socket) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        if writeln!(stream, "{mode}\t{dv}\t{}", hdr10_plus as u8).is_err() {
+            return false;
+        }
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).is_ok() && reply.trim() == "ok"
+    }
+
     pub fn request_mode(&self, mode: &str, page: &str, dv: &str, hdr10_plus: bool) {
         let _ = self.tx.send(ShellCmd::Switch {
             mode: mode.to_string(),
@@ -50,10 +68,16 @@ impl ShellHandle {
     }
 }
 
+const CTRL_SOCKET_INNER: &str = "/tmp/lumon-shell-ctrl.sock";
+
 pub fn start(config: ShellConfig) -> (ShellHandle, JoinHandle<()>) {
+    let ctrl_socket = match &config.chroot {
+        Some(root) => root.join(CTRL_SOCKET_INNER.trim_start_matches('/')),
+        None => PathBuf::from(CTRL_SOCKET_INNER),
+    };
     let (tx, rx) = mpsc::channel();
     let thread = thread::spawn(move || run_supervisor(config, rx));
-    (ShellHandle { tx }, thread)
+    (ShellHandle { tx, ctrl_socket }, thread)
 }
 
 fn spawn_shell(cfg: &ShellConfig, mode: &str, page: &str) -> Option<Child> {
@@ -65,7 +89,8 @@ fn spawn_shell(cfg: &ShellConfig, mode: &str, page: &str) -> Option<Child> {
             .arg("HOME=/tmp")
             .arg("XDG_RUNTIME_DIR=/tmp")
             .arg("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1")
-            .arg("WEBKIT_SKIA_ENABLE_CPU_RENDERING=0");
+            .arg("WEBKIT_SKIA_ENABLE_CPU_RENDERING=0")
+            .arg(format!("LUMON_CONTROL_SOCKET={CTRL_SOCKET_INNER}"));
         for key in ["LUMON_NATIVE_4K_OSD", "LUMON_NO_AFBC"] {
             if let Ok(val) = std::env::var(key) {
                 if !val.is_empty() {
@@ -80,7 +105,8 @@ fn spawn_shell(cfg: &ShellConfig, mode: &str, page: &str) -> Option<Child> {
         c.env("HOME", "/tmp")
             .env("XDG_RUNTIME_DIR", "/tmp")
             .env("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1")
-            .env("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "0");
+            .env("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "0")
+            .env("LUMON_CONTROL_SOCKET", CTRL_SOCKET_INNER);
         c
     };
     cmd.args(["--url", &url, "--mode", mode, "--alpha"]);

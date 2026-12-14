@@ -63,6 +63,7 @@ pub struct Api {
     pub g_main_loop_run: unsafe extern "C" fn(main_loop: *mut c_void),
     pub g_main_loop_quit: unsafe extern "C" fn(main_loop: *mut c_void),
     pub g_timeout_add: unsafe extern "C" fn(interval_ms: c_uint, function: GSourceFunc, data: *mut c_void) -> c_uint,
+    pub g_idle_add: unsafe extern "C" fn(function: GSourceFunc, data: *mut c_void) -> c_uint,
     pub g_unix_signal_add: unsafe extern "C" fn(signum: c_int, handler: GSourceFunc, data: *mut c_void) -> c_uint,
     pub g_log_set_writer_func: unsafe extern "C" fn(func: GLogWriterFunc, data: *mut c_void, destroy: *mut c_void),
     pub g_log_writer_standard_streams: GLogWriterFunc,
@@ -91,6 +92,8 @@ pub struct Api {
     pub wpe_toplevel_fullscreen: unsafe extern "C" fn(toplevel: *mut c_void) -> Gboolean,
     pub wpe_view_get_width: unsafe extern "C" fn(view: *mut c_void) -> c_int,
     pub wpe_view_get_height: unsafe extern "C" fn(view: *mut c_void) -> c_int,
+    /// Optional live DRM modeset + Amlogic DV switch (added by 0008-wpe-drm-live-modeset.patch).
+    pub wpe_view_drm_set_mode: Option<unsafe extern "C" fn(view: *mut c_void, mode_name: *const c_char, dv_mode: *const c_char, hdr10_plus: Gboolean) -> Gboolean>,
     /// The functions of the glass protocol; None when this WebKit lacks one, and the shell then does not offer the glass.
     pub glass: Option<GlassFns>,
     /// The functions of the glass pass; None when this WebKit lacks one.
@@ -249,6 +252,7 @@ impl Api {
                 g_main_loop_run = "g_main_loop_run",
                 g_main_loop_quit = "g_main_loop_quit",
                 g_timeout_add = "g_timeout_add",
+                g_idle_add = "g_idle_add",
                 g_unix_signal_add = "g_unix_signal_add",
                 g_log_set_writer_func = "g_log_set_writer_func",
                 g_log_writer_standard_streams = "g_log_writer_standard_streams",
@@ -272,6 +276,10 @@ impl Api {
                 wpe_view_get_width = "wpe_view_get_width",
                 wpe_view_get_height = "wpe_view_get_height",
             );
+            let wpe_view_drm_set_mode = webkit
+                .get::<unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, Gboolean) -> Gboolean>(b"wpe_view_drm_set_mode\0")
+                .ok()
+                .map(|s| *s);
             let glass = match GlassFns::load(&glib, &webkit) {
                 Ok(fns) => Some(fns),
                 Err(e) => {
@@ -291,6 +299,7 @@ impl Api {
                 g_main_loop_run,
                 g_main_loop_quit,
                 g_timeout_add,
+                g_idle_add,
                 g_unix_signal_add,
                 g_log_set_writer_func,
                 g_log_writer_standard_streams,
@@ -309,6 +318,7 @@ impl Api {
                 wpe_toplevel_fullscreen,
                 wpe_view_get_width,
                 wpe_view_get_height,
+                wpe_view_drm_set_mode,
                 glass,
                 compose,
                 _libraries: [glib, gobject, webkit],

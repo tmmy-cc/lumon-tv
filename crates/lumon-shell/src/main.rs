@@ -374,6 +374,11 @@ fn main() {
         (api.g_unix_signal_add)(libc::SIGTERM, quit, null_mut());
         (api.g_unix_signal_add)(libc::SIGINT, quit, null_mut());
         make_view();
+        if let Ok(sock_path) = std::env::var("LUMON_CONTROL_SOCKET") {
+            if !sock_path.is_empty() {
+                start_control_socket(sock_path);
+            }
+        }
         (api.g_main_loop_run)(main_loop);
         // the view ends its web process. The display is left to the end of the process, which gives the screen back: its
         // teardown calls eglReleaseThread through libepoxy, which aborts with the Mali library (an EGL older than 1.2 to it)
@@ -383,6 +388,77 @@ fn main() {
         }
     }
     eprintln!("lumon-shell: ended");
+}
+
+struct LiveModeReq {
+    mode: CString,
+    dv: CString,
+    hdr10_plus: bool,
+    refresh: u32,
+    reply: std::sync::mpsc::Sender<bool>,
+}
+
+fn parse_mode_refresh(mode: &str) -> u32 {
+    mode.trim_end_matches("hz")
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|&hz| hz > 0)
+        .unwrap_or(60)
+}
+
+unsafe extern "C" fn apply_live_mode_switch(data: *mut c_void) -> Gboolean {
+    let req = Box::from_raw(data as *mut LiveModeReq);
+    let api = api();
+    let ok = match api.wpe_view_drm_set_mode {
+        Some(set_mode) => {
+            let web_view = VIEW.get();
+            let wpe_view = if !web_view.is_null() { (api.webkit_web_view_get_wpe_view)(web_view) } else { null_mut() };
+            if !wpe_view.is_null() && set_mode(wpe_view, req.mode.as_ptr(), req.dv.as_ptr(), i32::from(req.hdr10_plus)) != 0 {
+                *FLIPS.lock().unwrap() = Some(flips::FlipLog::new(req.refresh));
+                true
+            } else {
+                false
+            }
+        }
+        None => false,
+    };
+    let _ = req.reply.send(ok);
+    G_SOURCE_REMOVE
+}
+
+fn start_control_socket(path: String) {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let _ = std::fs::remove_file(&path);
+    let Ok(listener) = UnixListener::bind(&path) else {
+        eprintln!("lumon-shell: cannot bind control socket {path}");
+        return;
+    };
+    eprintln!("lumon-shell: control socket at {path}");
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let mut reader = BufReader::new(conn);
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let parts: Vec<&str> = line.trim_end_matches(['\r', '\n']).split('\t').collect();
+            let mode_str = parts.first().copied().unwrap_or("");
+            let dv_str = parts.get(1).copied().unwrap_or("");
+            let hdr10_plus = parts.get(2).copied().unwrap_or("1") != "0";
+            let ok = if let (Ok(mode), Ok(dv)) = (CString::new(mode_str), CString::new(dv_str)) {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let req = Box::new(LiveModeReq { mode, dv, hdr10_plus, refresh: parse_mode_refresh(mode_str), reply: tx });
+                unsafe { (api().g_idle_add)(apply_live_mode_switch, Box::into_raw(req) as *mut c_void) };
+                rx.recv_timeout(Duration::from_secs(15)).unwrap_or(false)
+            } else {
+                false
+            };
+            let mut stream = reader.into_inner();
+            let _ = stream.write_all(if ok { b"ok\n" } else { b"err\n" });
+        }
+    });
 }
 
 #[cfg(test)]

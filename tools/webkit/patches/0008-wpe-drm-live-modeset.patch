@@ -1,0 +1,202 @@
+Description: wpe-drm: add live DRM modeset and Amlogic Dolby Vision CRTC switching without restarting WPEViewDRM
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEScreenDRMPrivate.h
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEScreenDRMPrivate.h
+@@ -30,6 +30,7 @@
+ 
+ WPEScreen* wpeScreenDRMCreate(std::unique_ptr<WPE::DRM::Crtc>&&, const WPE::DRM::Connector&);
+ drmModeModeInfo* wpeScreenDRMGetMode(WPEScreenDRM*);
++uint32_t wpeScreenDRMSetMode(WPEScreenDRM*, const drmModeModeInfo&);
+ WPE::DRM::Crtc& wpeScreenDRMGetCrtc(WPEScreenDRM*);
+ double wpeScreenDRMGuessScale(WPEScreenDRM*);
+ void wpeScreenDRMCreateDumbBufferIfNeeded(WPEScreenDRM*, int, uint32_t connectorID);
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEScreenDRM.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEScreenDRM.cpp
+@@ -143,6 +143,22 @@ drmModeModeInfo* wpeScreenDRMGetMode(WPEScreenDRM* screen)
+     return &screen->priv->mode;
+ }
+ 
++uint32_t wpeScreenDRMSetMode(WPEScreenDRM* screen, const drmModeModeInfo& mode)
++{
++    auto* priv = screen->priv;
++    priv->mode = mode;
++    uint64_t refresh = (static_cast<uint64_t>(priv->mode.clock) * 1000000LL / priv->mode.htotal + priv->mode.vtotal / 2) / priv->mode.vtotal;
++    if (priv->mode.flags & DRM_MODE_FLAG_INTERLACE)
++        refresh *= 2;
++    if (priv->mode.flags & DRM_MODE_FLAG_DBLSCAN)
++        refresh /= 2;
++    if (priv->mode.vscan > 1)
++        refresh /= priv->mode.vscan;
++    wpe_screen_set_size(WPE_SCREEN(screen), priv->mode.hdisplay, priv->mode.vdisplay);
++    wpe_screen_set_refresh_rate(WPE_SCREEN(screen), static_cast<uint32_t>(refresh));
++    return static_cast<uint32_t>(refresh);
++}
++
+ WPE::DRM::Crtc& wpeScreenDRMGetCrtc(WPEScreenDRM* screen)
+ {
+     return *screen->priv->crtc;
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.h
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.h
+@@ -39,6 +39,8 @@ G_BEGIN_DECLS
+ #define WPE_TYPE_VIEW_DRM (wpe_view_drm_get_type())
+ WPE_API G_DECLARE_FINAL_TYPE (WPEViewDRM, wpe_view_drm, WPE, VIEW_DRM, WPEView)
+ 
++WPE_API gboolean wpe_view_drm_set_mode(WPEView* view, const char* modeName, const char* dvMode, gboolean hdr10Plus);
++
+ G_END_DECLS
+ 
+ #endif /* WPEViewDRM_h */
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.cpp
+@@ -550,3 +550,149 @@ static void wpe_view_drm_class_init(WPEViewDRMClass* viewDRMClass)
+     viewClass->set_cursor_from_name = wpeViewDRMSetCursorFromName;
+     viewClass->set_cursor_from_bytes = wpeViewDRMSetCursorFromBytes;
+ }
++
++static uint32_t findDrmPropId(int fd, uint32_t objId, uint32_t objType, const char* propName, uint64_t* outValue = nullptr)
++{
++    uint32_t found = 0;
++    auto* props = drmModeObjectGetProperties(fd, objId, objType);
++    if (!props)
++        return 0;
++    for (uint32_t i = 0; i < props->count_props; ++i) {
++        auto* p = drmModeGetProperty(fd, props->props[i]);
++        if (p) {
++            if (!strcmp(p->name, propName)) {
++                found = p->prop_id;
++                if (outValue)
++                    *outValue = props->prop_values[i];
++            }
++            drmModeFreeProperty(p);
++            if (found)
++                break;
++        }
++    }
++    drmModeFreeObjectProperties(props);
++    return found;
++}
++
++static void setCrtcPropU64(int fd, uint32_t crtcId, const char* name, uint64_t val)
++{
++    if (uint32_t id = findDrmPropId(fd, crtcId, DRM_MODE_OBJECT_CRTC, name))
++        drmModeObjectSetProperty(fd, crtcId, DRM_MODE_OBJECT_CRTC, id, val);
++}
++
++static void setCrtcPropBlob(int fd, uint32_t crtcId, const char* name, const char* text)
++{
++    uint32_t id = findDrmPropId(fd, crtcId, DRM_MODE_OBJECT_CRTC, name);
++    if (!id)
++        return;
++    uint32_t blob = 0;
++    if (drmModeCreatePropertyBlob(fd, text, strlen(text), &blob) == 0)
++        drmModeObjectSetProperty(fd, crtcId, DRM_MODE_OBJECT_CRTC, id, blob);
++}
++
++static void applyAmlogicDv(int fd, uint32_t crtcId, const char* dvMode, gboolean hdr10Plus)
++{
++    if (dvMode && !strcmp(dvMode, "rpu")) {
++        setCrtcPropU64(fd, crtcId, "dv_enable", 1);
++        setCrtcPropU64(fd, crtcId, "dv_ll_policy", 0);
++        setCrtcPropU64(fd, crtcId, "enable_hdr10plus", 0);
++    } else if (dvMode && !strcmp(dvMode, "layered")) {
++        setCrtcPropU64(fd, crtcId, "dv_enable", 1);
++        setCrtcPropU64(fd, crtcId, "dv_ll_policy", 0);
++        setCrtcPropU64(fd, crtcId, "enable_hdr10plus", 0);
++        setCrtcPropBlob(fd, crtcId, "dv_debug", "enable_fel 1");
++        setCrtcPropBlob(fd, crtcId, "dv_debug", "enable_mel 1");
++    } else {
++        // Wait for Dolby Vision engine power-down before clearing dv_enable.
++        const gint64 deadline = g_get_monotonic_time() + 8 * G_USEC_PER_SEC;
++        while (g_get_monotonic_time() < deadline) {
++            uint64_t dvStatus = 0, dvVideoOn = 0;
++            bool hasS = findDrmPropId(fd, crtcId, DRM_MODE_OBJECT_CRTC, "dv_status", &dvStatus) != 0;
++            bool hasV = findDrmPropId(fd, crtcId, DRM_MODE_OBJECT_CRTC, "dv_video_on", &dvVideoOn) != 0;
++            if ((!hasS || dvStatus == 0) && (!hasV || dvVideoOn == 0))
++                break;
++            g_usleep(50000);
++        }
++        setCrtcPropU64(fd, crtcId, "dv_policy", 1);
++        setCrtcPropU64(fd, crtcId, "enable_hdr10plus", hdr10Plus ? 1 : 0);
++        setCrtcPropU64(fd, crtcId, "dv_enable", 0);
++        setCrtcPropBlob(fd, crtcId, "dv_debug", "enable_fel 0");
++        setCrtcPropBlob(fd, crtcId, "dv_debug", "enable_mel 0");
++        setCrtcPropBlob(fd, crtcId, "dv_debug", "force_unmap");
++    }
++}
++
++gboolean wpe_view_drm_set_mode(WPEView* view, const char* modeName, const char* dvMode, gboolean hdr10Plus)
++{
++    if (!WPE_IS_VIEW_DRM(view) || !modeName || !*modeName)
++        return FALSE;
++
++    auto* drmView = WPE_VIEW_DRM(view);
++    auto* priv = drmView->priv;
++    auto* display = WPE_DISPLAY_DRM(wpe_view_get_display(view));
++    auto* screen = WPE_SCREEN_DRM(wpeDisplayDRMGetScreen(display));
++    auto& crtc = wpeScreenDRMGetCrtc(screen);
++    const auto& connector = wpeDisplayDRMGetConnector(display);
++    auto fd = gbm_device_get_fd(wpe_display_drm_get_device(display));
++
++    // Drain any in-flight page flip before performing a synchronous modeset.
++    for (int i = 0; i < 10 && priv->pendingBuffer; ++i) {
++        struct pollfd pfd { fd, POLLIN, 0 };
++        if (poll(&pfd, 1, 50) > 0 && (pfd.revents & POLLIN))
++            drmHandleEvent(fd, &priv->eventContext);
++    }
++
++    auto* conn = drmModeGetConnector(fd, connector.id());
++    if (!conn)
++        return FALSE;
++    std::optional<drmModeModeInfo> matched;
++    for (int i = 0; i < conn->count_modes; ++i) {
++        if (!strcmp(conn->modes[i].name, modeName)) {
++            matched = conn->modes[i];
++            break;
++        }
++    }
++    drmModeFreeConnector(conn);
++    if (!matched)
++        return FALSE;
++
++    applyAmlogicDv(fd, crtc.id(), dvMode, hdr10Plus);
++
++    const char* fracEnv = getenv("LUMON_FRAC_RATE");
++    bool wantFrac = fracEnv && !strcmp(fracEnv, "1")
++        ? (matched->vrefresh == 24 || matched->vrefresh == 30 || matched->vrefresh == 60)
++        : (fracEnv && !strcmp(fracEnv, "0") ? false : matched->vrefresh == 24);
++    if (uint32_t fracId = findDrmPropId(fd, connector.id(), DRM_MODE_OBJECT_CONNECTOR, "FRAC_RATE_POLICY"))
++        drmModeConnectorSetProperty(fd, connector.id(), fracId, wantFrac ? 1 : 0);
++
++    uint32_t refresh = wpeScreenDRMSetMode(screen, *matched);
++    if (refresh > 0)
++        priv->refreshDuration = Seconds(1000.0 / static_cast<double>(refresh));
++
++    if (priv->modeBlob) {
++        drmModeDestroyPropertyBlob(fd, *priv->modeBlob);
++        priv->modeBlob = std::nullopt;
++    }
++    uint32_t blobID = 0;
++    if (drmModeCreatePropertyBlob(fd, wpeScreenDRMGetMode(screen), sizeof(drmModeModeInfo), &blobID) < 0)
++        return FALSE;
++    priv->modeBlob = blobID;
++
++    WPE::DRM::UniquePtr<drmModeAtomicReq> request(drmModeAtomicAlloc());
++    bool ok = addCrtcProperties(request.get(), crtc, blobID);
++    ok &= addConnectorProperties(request.get(), connector, crtc.id());
++    auto& plane = wpeDisplayDRMGetPrimaryPlane(display);
++    auto* activeBuf = priv->committedBuffer.get();
++    auto* drmBuf = activeBuf ? static_cast<WPE::DRM::Buffer*>(wpe_buffer_get_user_data(activeBuf)) : nullptr;
++    ok &= addPlaneProperties(request.get(), plane, drmBuf ? primaryPlaneProperties(plane, crtc.id(), wpeScreenDRMGetMode(screen), *drmBuf, std::nullopt) : emptyPlaneProperties(plane));
++    if (!ok)
++        return FALSE;
++
++    if (drmModeAtomicCommit(fd, request.get(), DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr) != 0) {
++        g_warning("wpe_view_drm_set_mode: atomic modeset to %s failed: %s", modeName, strerror(errno));
++        return FALSE;
++    }
++    crtc.setCurrentMode(wpeScreenDRMGetMode(screen));
++    g_message("lumon-drm: live mode switch to %s (dv=%s, hdr10+=%d)", modeName, (dvMode && *dvMode) ? dvMode : "off", hdr10Plus ? 1 : 0);
++    return TRUE;
++}

@@ -68,6 +68,7 @@
             "0005-wpe-drm-wait-rendering-fence.patch"
             "0006-wpe-drm-1080p-osd-scale.patch"
             "0007-wpe-prefer-afbc-modifier.patch"
+            "0008-wpe-drm-live-modeset.patch"
           ];
           pkgsNix = import inputs.nixpkgs {
             inherit system;

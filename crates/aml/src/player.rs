@@ -271,7 +271,9 @@ fn start_clock(audio: Option<&AudioOut>, media_us: u64, lead: Duration) -> AvClo
 }
 
 /// Asks the owner of the display for a mode and a Dolby Vision state (`DvMode::name`).
-pub type ModeRequest = Box<dyn Fn(&str, &str) + Send + Sync>;
+/// Returns `true` when the display switched live in-place (playback continues immediately)
+/// or `false` when the browser is restarting (the session ends in `State::Switching`).
+pub type ModeRequest = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 /// How the display owner is reached, and the Dolby Vision state it is in now.
 pub struct ModeControl {
@@ -646,15 +648,19 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     // are ignored here; the mode that fits the file is reported for whoever starts the browser.
     let advertised = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/disp_cap").unwrap_or_default();
     shared.status.lock().unwrap().wanted_mode = pick_mode(info.width, info.height, info.fps_num, info.fps_den, &advertised);
-    let mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default().trim().to_string();
+    let mut mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default().trim().to_string();
     // the lock is released before the state changes below, which take it again
     let wanted = shared.status.lock().unwrap().wanted_mode.clone();
     if let Some(control) = &on_mode {
         let switch_mode = wanted.as_ref().is_some_and(|w| *w != mode);
         if switch_mode || control.current_dv != dv.name() {
-            (control.request)(wanted.as_deref().unwrap_or(&mode), dv.name());
-            set_state(shared, State::Switching);
-            return Ok(());
+            let target_mode = wanted.as_deref().unwrap_or(&mode);
+            if (control.request)(target_mode, dv.name()) {
+                mode = target_mode.to_string();
+            } else {
+                set_state(shared, State::Switching);
+                return Ok(());
+            }
         }
     }
     let (width, height) = display_size(&mode);
