@@ -149,6 +149,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let _one_at_a_time = lifecycle.lock().await;
     let player = app.player.clone();
     let mode_request = app.mode_request.clone();
+    let shell = app.shell.clone();
     let dv_state = app.dv_state.clone();
     let (options, hdr10_plus) = {
         let settings = app.settings.read().unwrap();
@@ -182,16 +183,27 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
         if let Some(mut old) = slot.take() {
             old.stop();
         }
-        let on_mode = mode_request.map(|path| {
+        let on_mode = if let Some(shell) = shell {
             let page = page_for("player", &id, &play_id);
             let state = dv_state.clone();
             let current_dv = dv_state.lock().unwrap().clone();
             let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
                 *state.lock().unwrap() = dv.to_string();
-                write_mode_request(&path, mode, &page, dv, hdr10_plus);
+                shell.request_mode(mode, &page, dv, hdr10_plus);
             });
-            aml::ModeControl { current_dv, request }
-        });
+            Some(aml::ModeControl { current_dv, request })
+        } else {
+            mode_request.map(|path| {
+                let page = page_for("player", &id, &play_id);
+                let state = dv_state.clone();
+                let current_dv = dv_state.lock().unwrap().clone();
+                let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
+                    *state.lock().unwrap() = dv.to_string();
+                    write_mode_request(&path, mode, &page, dv, hdr10_plus);
+                });
+                aml::ModeControl { current_dv, request }
+            })
+        };
         *slot = Some(aml::Player::start(source, on_mode, options));
         status_json(&slot)
     })
@@ -211,7 +223,7 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
     let _one_at_a_time = lifecycle.lock().await;
     *app.sleep_at.lock().unwrap() = None;
     let player = app.player.clone();
-    let (mode_request, default_mode, dv_state) = (app.mode_request.clone(), app.default_mode.clone(), app.dv_state.clone());
+    let (mode_request, shell, default_mode, dv_state) = (app.mode_request.clone(), app.shell.clone(), app.default_mode.clone(), app.dv_state.clone());
     let id = app.last_played.lock().unwrap().clone();
     let hdr10_plus = app.settings.read().unwrap().hdr10_plus;
     let state = app.clone();
@@ -225,11 +237,16 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
         if let Some(mut old) = old {
             old.stop();
         }
-        if let Some(path) = mode_request {
+        if shell.is_some() || mode_request.is_some() {
             let current = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
             let mut dv = dv_state.lock().unwrap();
             if (!current.trim().is_empty() && current.trim() != default_mode) || !dv.is_empty() {
-                write_mode_request(&path, &default_mode, &page_for("detail", &id, ""), "", hdr10_plus);
+                let page = page_for("detail", &id, "");
+                if let Some(shell) = shell {
+                    shell.request_mode(&default_mode, &page, "", hdr10_plus);
+                } else if let Some(path) = mode_request {
+                    write_mode_request(&path, &default_mode, &page, "", hdr10_plus);
+                }
                 dv.clear();
             }
         }

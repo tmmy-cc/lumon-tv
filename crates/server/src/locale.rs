@@ -47,9 +47,9 @@ pub fn valid_zone(name: &str, zones: &[String]) -> bool {
     name.is_empty() || zones.iter().any(|z| z == name)
 }
 
-/// The zone of the box: `LUMON_TIMEZONE`, else `TZ`, else UTC.
+/// The zone of the box: `LUMON_TIMEZONE`, else `TIMEZONE` (from CoreELEC's timezone file), else `TZ`, else UTC.
 pub fn system_zone() -> String {
-    ["LUMON_TIMEZONE", "TZ"].iter().filter_map(|k| std::env::var(k).ok()).map(|v| v.trim().trim_start_matches(':').to_string()).find(|v| !v.is_empty()).unwrap_or_else(|| "UTC".to_string())
+    ["LUMON_TIMEZONE", "TIMEZONE", "TZ"].iter().filter_map(|k| std::env::var(k).ok()).map(|v| v.trim().trim_start_matches(':').to_string()).find(|v| !v.is_empty()).unwrap_or_else(|| "UTC".to_string())
 }
 
 /// The value the supervisor passes: the `TIMEZONE=` line of the box's settings file.

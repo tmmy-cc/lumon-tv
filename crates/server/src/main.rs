@@ -22,6 +22,7 @@
 mod account;
 mod catalog;
 mod display;
+mod drm;
 mod input;
 mod locale;
 mod player;
@@ -29,6 +30,7 @@ mod progress;
 mod power;
 mod rows;
 mod settings;
+mod shell;
 
 use axum::{
     extract::State,
@@ -76,6 +78,8 @@ pub struct App {
     pub force_play_file: bool,
     /// File the display owner watches for mode requests (LUMON_MODE_REQUEST); without it the display mode is left alone.
     pub mode_request: Option<PathBuf>,
+    /// Direct `lumon-shell` child supervisor (LUMON_SHELL_BIN), replacing `supervise.sh`.
+    pub shell: Option<shell::ShellHandle>,
     /// Mode restored when playback ends (LUMON_DEFAULT_MODE).
     pub default_mode: String,
     /// The item played last, for the page shown after the mode is restored.
@@ -367,6 +371,35 @@ async fn main() {
     let ratings_path = env("LUMON_RATINGS").map(PathBuf::from);
     let ratings = Arc::new(RwLock::new(ratings_path.as_deref().map(ratings::Cache::load).unwrap_or_default()));
     let omdb_key = Arc::new(RwLock::new(stored.omdb_key.clone().or_else(|| env("OMDB_KEY").map(settings::Secret))));
+    let default_mode = env("LUMON_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string());
+    // the API has no sign-in: it listens on the loopback address unless the operator says otherwise
+    let loopback = bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(false);
+    if !loopback && env("LUMON_ALLOW_REMOTE").is_none() {
+        eprintln!("lumon-server: {bind} is not a loopback address; the API has no sign-in. Set LUMON_ALLOW_REMOTE=1 to listen there anyway.");
+        std::process::exit(2);
+    }
+    let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
+    eprintln!("lumon-server on http://{bind}, UI from {}", web.display());
+
+    let (shell_handle, shell_thread) = match env("LUMON_SHELL_BIN") {
+        Some(bin) => {
+            let extra_args = env("LUMON_SHELL_ARGS")
+                .map(|s| s.split_whitespace().map(String::from).collect())
+                .unwrap_or_default();
+            let (handle, thread) = shell::start(shell::ShellConfig {
+                bin: PathBuf::from(bin),
+                chroot: env("LUMON_SHELL_CHROOT").map(PathBuf::from),
+                bind: bind.clone(),
+                initial_page: env("LUMON_INITIAL_PAGE").unwrap_or_else(|| "index.html?video=1&cssglass=1".to_string()),
+                default_mode: default_mode.clone(),
+                extra_args,
+                log_path: env("LUMON_SHELL_LOG").map(PathBuf::from),
+            });
+            (Some(handle), Some(thread))
+        }
+        None => (None, None),
+    };
+
     let app = App {
         omdb_key,
         ratings,
@@ -387,7 +420,8 @@ async fn main() {
         play_file: env("LUMON_PLAY_FILE").map(PathBuf::from),
         force_play_file: env("LUMON_PLAY_FILE_FORCE").is_some(),
         mode_request: env("LUMON_MODE_REQUEST").map(PathBuf::from),
-        default_mode: env("LUMON_DEFAULT_MODE").unwrap_or_else(|| "1080p60hz".to_string()),
+        shell: shell_handle.clone(),
+        default_mode,
         last_played: Arc::new(Mutex::new(String::new())),
         playing: Arc::new(Mutex::new(None)),
         dv_state: Arc::new(Mutex::new(String::new())),
@@ -399,15 +433,30 @@ async fn main() {
     catalog::start_ratings_loop(app.clone());
     progress::start_loop(app.clone());
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMON_PAD_LAYOUT").unwrap_or_default()), env("LUMON_KEYBOARDS").as_deref() != Some("0"));
-    // the API has no sign-in: it listens on the loopback address unless the operator says otherwise
-    let loopback = bind.parse::<std::net::SocketAddr>().map(|a| a.ip().is_loopback()).unwrap_or(false);
-    if !loopback && env("LUMON_ALLOW_REMOTE").is_none() {
-        eprintln!("lumon-server: {bind} is not a loopback address; the API has no sign-in. Set LUMON_ALLOW_REMOTE=1 to listen there anyway.");
-        std::process::exit(2);
+
+    let shutdown_app = app.clone();
+    axum::serve(listener, router(app, &web))
+        .with_graceful_shutdown(async {
+            let ctrl_c = tokio::signal::ctrl_c();
+            #[cfg(unix)]
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+            #[cfg(unix)]
+            tokio::select! {
+                _ = ctrl_c => {}
+                _ = term.recv() => {}
+            }
+            #[cfg(not(unix))]
+            let _ = ctrl_c.await;
+        })
+        .await
+        .expect("serve");
+    let _ = player::stop_playback(&shutdown_app).await;
+    if let Some(handle) = shell_handle {
+        handle.shutdown();
     }
-    let listener = tokio::net::TcpListener::bind(&bind).await.expect("bind");
-    eprintln!("lumon-server on http://{bind}, UI from {}", web.display());
-    axum::serve(listener, router(app, &web)).await.expect("serve");
+    if let Some(thread) = shell_thread {
+        let _ = thread.join();
+    }
 }
 
 #[cfg(test)]
@@ -440,6 +489,7 @@ pub(crate) mod tests {
             play_file: None,
             force_play_file: false,
             mode_request: None,
+            shell: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),
             playing: Arc::new(Mutex::new(None)),

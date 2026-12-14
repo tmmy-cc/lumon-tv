@@ -5,17 +5,35 @@ Wants=network-online.target
 # no Conflicts= with Kodi: it works both ways, and a start of Kodi that its condition refuses would still stop Lumon TV
 
 [Service]
-Environment=LUMON_STANDALONE=1
+Environment=LUMON_BIND=127.0.0.1:8099
+Environment=LUMON_WEB=/storage/wpe/storage/web
+Environment=LUMON_FIXTURES=/storage/wpe/storage/library.json
+Environment=LUMON_CACHE=/storage/wpe/storage/library-cache.json
+Environment=LUMON_ART=/storage/wpe/storage/art
+Environment=LUMON_RATINGS=/storage/wpe/storage/ratings.json
+Environment=LUMON_TELEMETRY=/storage/wpe/storage/telemetry.log
+Environment=LUMON_SETTINGS=/storage/wpe/storage/settings.json
+Environment=LUMON_DEFAULT_MODE=1080p60hz
+Environment=LUMON_KEYBOARDS=1
+Environment="LUMON_POWER_KODI=sh /storage/wpe/storage/exit-to-kodi.sh"
+Environment=LUMON_SHELL_BIN=/usr/local/bin/lumon-shell
+Environment=LUMON_SHELL_CHROOT=/storage/wpe-nix
+Environment=LUMON_SHELL_ARGS=--video-backdrop
+Environment=LUMON_INITIAL_PAGE=index.html?video=1&cssglass=1
+Environment=LUMON_SHELL_LOG=/storage/wpe/storage/shell.log
+EnvironmentFile=-/storage/.cache/timezone
 # a start after "Exit to Kodi" must not leave Kodi allowed
 ExecStartPre=-/bin/rm -f /run/lumon-allow-kodi
 # the boot animation of CoreELEC runs until Kodi stops it; without Kodi it would keep drawing and use most of a core
 ExecStartPre=-/usr/bin/killall splash-image
-ExecStart=/bin/sh /storage/wpe/storage/supervise.sh /storage/wpe index.html?video=1 0 /storage/videos/none.mkv
+ExecStartPre=-/bin/sh /storage/wpe/storage/video-glass.sh start
+ExecStartPre=/bin/sh -c 'for m in dev proc sys run/udev; do mkdir -p "/storage/wpe-nix/$m"; mountpoint -q "/storage/wpe-nix/$m" || { mount --bind "/$m" "/storage/wpe-nix/$m" && mount --make-rprivate "/storage/wpe-nix/$m"; }; done'
+ExecStart=/storage/wpe/storage/lumon-server
+ExecStopPost=-/bin/sh -c 'for m in /storage/wpe-nix/run/udev /storage/wpe-nix/sys /storage/wpe-nix/proc /storage/wpe-nix/dev; do umount -l "$m" 2>/dev/null; done'
 Restart=always
 RestartSec=3
 TimeoutStopSec=45
-# only the supervisor is told to stop: it ends a playback in order (the Dolby Vision engine must power down while the browser still
-# shows the display) and stops the rest; what is left is killed afterwards
+# lumon-server handles SIGTERM in order: stops playback, waits for Dolby Vision off, stops lumon-shell and restores 1080p60hz
 KillMode=mixed
 SuccessExitStatus=143
 
