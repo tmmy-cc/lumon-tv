@@ -680,6 +680,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     let mut target_us = options.start_us;
     let mut initial_first = if options.start_us > 0 { None } else { Some(first) };
     let mut decoder_used = false;
+    let mut fel_recoveries = 0u32;
     let outcome = loop {
         let first = match initial_first.take() {
             Some(first) => first,
@@ -779,9 +780,24 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
             }
         };
         decoder_used = true;
+        let frames_before = shared.status.lock().unwrap().frames_shown;
         match play_segment(shared, &output, decoder.as_mut().unwrap(), audio_out.as_ref(), &mut demuxer, first, target_us, send_hdr10p) {
-            Ok(SegmentEnd::Seek(position)) => target_us = position,
+            Ok(SegmentEnd::Seek(position)) => {
+                fel_recoveries = 0;
+                target_us = position;
+            }
             Ok(SegmentEnd::Done) => break Ok(()),
+            Err(e) if e == "decoder stalled" && dv == DvMode::Layered && fel_recoveries < 3 => {
+                let status = shared.status.lock().unwrap();
+                if status.frames_shown > frames_before + 48 {
+                    fel_recoveries = 0;
+                }
+                fel_recoveries += 1;
+                let resume_at = status.position_us.max(target_us) + 2_000_000;
+                drop(status);
+                eprintln!("player: profile 7 FEL decoder stalled, recovering at {} ms (attempt {fel_recoveries}/3)", resume_at / 1000);
+                target_us = resume_at;
+            }
             Err(e) => break Err(e),
         }
     };

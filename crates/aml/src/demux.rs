@@ -439,6 +439,8 @@ pub struct VideoDemuxer<R: Read + Seek> {
     zlib_tracks: std::collections::HashSet<u64>,
     /// Access units read ahead by `seek`, handed out before the file is read again.
     pending: VecDeque<AccessUnit>,
+    /// True right after an HEVC seek until the first non-RASL picture is emitted.
+    skip_rasl: bool,
 }
 
 impl<R: Read + Seek> VideoDemuxer<R> {
@@ -555,7 +557,7 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             subtitles: subtitles.clone(),
         };
         let number = track.track_number().get();
-        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pgs: crate::sub_pic::PgsDecoder::default(), dvb: crate::sub_pic::DvbSubDecoder::default(), vobsub_tracks, zlib_tracks, pending: VecDeque::new() }, info))
+        Ok((VideoDemuxer { mkv, track: number, codec, width, height, nal_length_size, parameter_sets, scale_ns, frame: Frame::default(), dv, duration_us, audio_track: None, lace: LaceClock::default(), audio_out: VecDeque::new(), subtitles, subtitle_track: None, subtitle_out: VecDeque::new(), pgs: crate::sub_pic::PgsDecoder::default(), dvb: crate::sub_pic::DvbSubDecoder::default(), vobsub_tracks, zlib_tracks, pending: VecDeque::new(), skip_rasl: false }, info))
     }
 
     /// Positions the demuxer so that the next access unit is the last keyframe at or before `target_us`.
@@ -600,7 +602,28 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             }
             // delta frames without a keyframe before them cannot be decoded and are skipped
         }
-        self.pending = queue;
+        // Drop undecodable RASL leading pictures (NAL 8/9) immediately following a CRA keyframe so
+        // Amlogic's dual-layer HEVC EL decoder never livelocks trying to decode missing references.
+        if self.codec == Codec::Hevc {
+            let mut filtered = VecDeque::with_capacity(queue.len());
+            let mut skipping = false;
+            for (idx, au) in queue.into_iter().enumerate() {
+                if idx == 0 {
+                    skipping = true;
+                    filtered.push_back(au);
+                } else if skipping && is_hevc_rasl(&au.data) {
+                    continue;
+                } else {
+                    skipping = false;
+                    filtered.push_back(au);
+                }
+            }
+            self.skip_rasl = skipping;
+            self.pending = filtered;
+        } else {
+            self.skip_rasl = false;
+            self.pending = queue;
+        }
         let start = self.pending.front().map(|au| au.pts_us);
         // audio read while looking for the keyframe that is older than the start is not needed
         if let Some(start) = start {
@@ -650,7 +673,16 @@ impl<R: Read + Seek> VideoDemuxer<R> {
         if let Some(au) = self.pending.pop_front() {
             return Ok(Some(au));
         }
-        self.read_access_unit()
+        while let Some(au) = self.read_access_unit()? {
+            if self.skip_rasl {
+                if is_hevc_rasl(&au.data) {
+                    continue;
+                }
+                self.skip_rasl = false;
+            }
+            return Ok(Some(au));
+        }
+        Ok(None)
     }
 
     fn read_access_unit(&mut self) -> Result<Option<AccessUnit>> {
@@ -758,6 +790,23 @@ impl<R: Read + Seek> VideoDemuxer<R> {
             return Ok(Some(AccessUnit { pts_us, keyframe, dv_rpu, dv_el, data }));
         }
     }
+}
+
+/// True when an Annex-B HEVC access unit's first VCL slice is a RASL leading picture (NAL 8 or 9).
+fn is_hevc_rasl(annex_b: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 3 < annex_b.len() {
+        if annex_b[i] == 0 && annex_b[i + 1] == 0 && annex_b[i + 2] == 1 {
+            let nal_type = (annex_b[i + 3] >> 1) & 0x3f;
+            if nal_type <= 31 {
+                return nal_type == 8 || nal_type == 9;
+            }
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    false
 }
 
 /// Bit depth and chroma subsampling from an AV1CodecConfigurationRecord (`av1C`).

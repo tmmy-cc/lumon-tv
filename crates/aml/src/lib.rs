@@ -400,8 +400,8 @@ impl VideoDecoder {
                     let state = self.decoder_status().map(|v| (v.status, v.error_count, v.width, v.height, v.fps));
                     eprintln!("decoder: stream headroom wait for {} bytes stalled for a second: input buffer (size, data, free) {:?}, vdec (status, errors, width, height, fps) {:?}", data.len(), (buffer.size, buffer.data_len, buffer.free_len), state);
                 }
-                if headroom_stalls > 6000 {
-                    return Err("decoder buffer did not drain for thirty seconds".into());
+                if headroom_stalls > 600 {
+                    return Err("decoder stalled".into());
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -432,8 +432,9 @@ impl VideoDecoder {
                     let state = self.decoder_status().map(|v| (v.status, v.error_count, v.width, v.height, v.fps));
                     eprintln!("decoder: write of {} bytes stalled for a second: input buffer (size, data, free) {:?}, vdec (status, errors, width, height, fps) {:?}, prefilling {}", data.len(), buffer, state, self.prefilling);
                 }
-                if stalls > 6000 {
-                    return Err("decoder buffer did not drain for thirty seconds".into());
+                let max_stalls = if self.stream_mode { 600 } else { 6000 };
+                if stalls > max_stalls {
+                    return Err(if self.stream_mode { "decoder stalled" } else { "decoder buffer did not drain for thirty seconds" }.into());
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
