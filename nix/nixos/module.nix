@@ -9,42 +9,6 @@
 
 let
   cfg = config.services.lumon;
-
-  modeSupervisor = pkgs.writeShellScript "lumon-shell-supervisor" ''
-    set -u
-    req_file="/run/lumon/mode.req"
-    mode="${cfg.defaultMode}"
-    url="http://127.0.0.1:${toString cfg.port}/index.html?video=1&cssglass=1"
-
-    while true; do
-      rm -f "$req_file"
-      ${cfg.shellPackage}/bin/lumon-shell \
-        --url "$url" \
-        --mode "$mode" \
-        --alpha \
-        --video-backdrop &
-      shell_pid=$!
-
-      while kill -0 "$shell_pid" 2>/dev/null; do
-        if [ -s "$req_file" ]; then
-          next_mode=$(sed -n '1p' "$req_file")
-          next_page=$(sed -n '2p' "$req_file")
-          kill "$shell_pid" 2>/dev/null || true
-          wait "$shell_pid" 2>/dev/null || true
-          [ -n "$next_mode" ] && mode="$next_mode"
-          if [ -n "$next_page" ]; then
-            url="http://127.0.0.1:${toString cfg.port}/$next_page"
-          else
-            url="http://127.0.0.1:${toString cfg.port}/index.html?video=1&cssglass=1&nosplash=1"
-          fi
-          break
-        fi
-        sleep 0.1
-      done
-      wait "$shell_pid" 2>/dev/null || true
-      sleep 0.2
-    done
-  '';
 in
 {
   options.services.lumon = {
@@ -93,15 +57,31 @@ in
     boot.enableContainers = false;
     hardware.enableRedistributableFirmware = false;
 
+    boot.tmp.useTmpfs = true;
+    swapDevices = [ ];
+
+    # Stage-1 initrd mounts rootfs.sqsh (ro) + tmpfs (rw) as an overlayfs root.
     fileSystems."/" = {
-      device = "/dev/disk/by-label/LUMONROOT";
-      fsType = "ext4";
+      device = "overlay";
+      fsType = "overlay";
     };
 
     fileSystems."/boot" = {
       device = "/dev/disk/by-label/LUMONBOOT";
       fsType = "vfat";
       options = [ "nofail" "ro" ];
+    };
+
+    fileSystems.${toString cfg.dataDir} = {
+      device = "/dev/disk/by-label/LUMONDATA";
+      fsType = "ext4";
+      options = [ "noatime" "nodiratime" "commit=60" ];
+    };
+
+    # Keep journal logs in RAM to avoid USB flash wear.
+    services.journald.settings.Journal = {
+      Storage = "volatile";
+      RuntimeMaxUse = "24M";
     };
 
     # Minified NixOS footprint: strip docs, Nix tooling, polkit, sudo and extra defaults.
@@ -139,6 +119,17 @@ in
 
     services.openssh = {
       enable = true;
+      hostKeys = [
+        {
+          path = "${cfg.dataDir}/ssh/ssh_host_ed25519_key";
+          type = "ed25519";
+        }
+        {
+          path = "${cfg.dataDir}/ssh/ssh_host_rsa_key";
+          type = "rsa";
+          bits = 4096;
+        }
+      ];
       settings = {
         PermitRootLogin = lib.mkDefault "prohibit-password";
         PasswordAuthentication = lib.mkDefault false;
@@ -148,13 +139,15 @@ in
     systemd.tmpfiles.rules = [
       "d ${cfg.dataDir} 0755 root root -"
       "d ${cfg.dataDir}/art 0755 root root -"
+      "d ${cfg.dataDir}/ssh 0700 root root -"
       "d /run/lumon 0755 root root -"
+      "d /tmp/cache 0755 root root -"
     ];
 
     systemd.services.lumon-video-glass = {
       description = "Load Amlogic vframe_dmabuf module and enable double_write_mode=3";
       wantedBy = [ "multi-user.target" ];
-      before = [ "lumon-shell.service" ];
+      before = [ "lumon-server.service" ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
@@ -170,9 +163,9 @@ in
     };
 
     systemd.services.lumon-server = {
-      description = "Lumon TV backend server and Amlogic hardware player";
+      description = "Lumon TV backend server, Amlogic hardware player and WPE WebKit shell";
       wantedBy = [ "multi-user.target" ];
-      after = [ "local-fs.target" "network.target" ];
+      after = [ "local-fs.target" "network.target" "lumon-video-glass.service" ];
       environment = {
         LUMON_BIND = "127.0.0.1:${toString cfg.port}";
         LUMON_WEB = "${cfg.uiPackage}";
@@ -180,26 +173,21 @@ in
         LUMON_CACHE = "${cfg.dataDir}/library-cache.json";
         LUMON_ART = "${cfg.dataDir}/art";
         LUMON_RATINGS = "${cfg.dataDir}/ratings.json";
-        LUMON_MODE_REQUEST = "/run/lumon/mode.req";
         LUMON_DEFAULT_MODE = cfg.defaultMode;
         LUMON_KEYBOARDS = "1";
+        LUMON_SHELL_BIN = "${cfg.shellPackage}/bin/lumon-shell";
+        LUMON_SHELL_ARGS = "--video-backdrop";
+        LUMON_INITIAL_PAGE = "index.html?video=1&cssglass=1";
+        LUMON_SHELL_LOG = "/run/lumon/shell.log";
+        XDG_CACHE_HOME = "/tmp/cache";
       };
       serviceConfig = {
         ExecStart = "${cfg.serverPackage}/bin/lumon-server";
         Restart = "always";
-        RestartSec = 1;
-      };
-    };
-
-    systemd.services.lumon-shell = {
-      description = "Lumon TV WPE WebKit shell with native GPU glass";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "lumon-server.service" "lumon-video-glass.service" ];
-      requires = [ "lumon-server.service" ];
-      serviceConfig = {
-        ExecStart = "${modeSupervisor}";
-        Restart = "always";
-        RestartSec = 1;
+        RestartSec = 3;
+        TimeoutStopSec = 45;
+        KillMode = "mixed";
+        SuccessExitStatus = 143;
         TTYPath = "/dev/tty1";
         StandardInput = "tty";
       };
