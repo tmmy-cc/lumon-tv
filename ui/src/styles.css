@@ -21,11 +21,10 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .abs { position: absolute; }
 
 /* ---------- backdrop ---------- */
-/* The scrims are part of each image's layer. They have the colour of the stage, so fading the shaded images gives the same
-   picture as shading the faded ones, and the compositor blends one opaque layer at rest and two in a crossfade. */
-.backdrop .layer { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; background: #06070a; opacity: 0; transition: opacity 300ms ease; will-change: opacity; }
+/* Each fading layer is a bare <img> so WebKit composites it directly as an image layer without allocating a 4K
+   backing store; one static scrim sits above both images. */
+.backdrop .layer { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; object-fit: cover; opacity: 0; transition: opacity 300ms ease; will-change: opacity; }
 .backdrop .layer.on { opacity: 1; }
-.backdrop img { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; object-fit: cover; }
 .backdrop .dim { position: absolute; inset: 0; background: rgba(0,0,0,0.1); }
 .backdrop .scrim { position: absolute; inset: 0; background:
   linear-gradient(180deg, rgba(6,7,10,0.7), rgba(6,7,10,0)) 0 0 / 100% 220px no-repeat,
@@ -47,7 +46,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .hero-in { position: absolute; inset: 0; animation: heroIn 420ms var(--ease) both; }
 @keyframes heroIn { from { opacity: 0; transform: translate3d(0, 16px, 0); } to { opacity: 1; transform: none; } }
 .hero .logo { position: absolute; left: 0; top: 192px; width: 640px; height: 170px; display: flex; align-items: flex-end; }
-.hero .logo img { max-width: 640px; max-height: 170px; object-fit: contain; object-position: left bottom; filter: drop-shadow(0 4px 18px rgba(0,0,0,0.5)); }
+.hero .logo img { max-width: 640px; max-height: 170px; object-fit: contain; object-position: left bottom; }
 .hero .logo .t { font: 700 72px/1.05 Inter; }
 .hero .meta { position: absolute; left: 0; top: 380px; height: 38px; display: flex; align-items: center; gap: 22px; font: 400 28px/38px Inter; color: rgba(245,245,247,0.8); white-space: nowrap; }
 .hero .rating { color: var(--text-dim); }
@@ -67,7 +66,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .card.landscape .shadow { width: 464px; height: 296px; }
 .card.poster .shadow { width: 290px; height: 395px; }
 .card.focus .shadow { opacity: 1; }
-.face { position: absolute; left: 0; top: 0; border-radius: 14px; overflow: hidden; background: #1a1e27; transition: transform 240ms var(--ease); will-change: transform; }
+.face { position: absolute; left: 0; top: 0; border-radius: 14px; overflow: hidden; background: #1a1e27; transition: transform 240ms var(--ease); }
 .landscape .face { width: 384px; height: 216px; }
 .poster .face { width: 210px; height: 315px; }
 .focus .face { transform: scale(1.1); }
@@ -114,7 +113,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .page-in { position: absolute; inset: 0; animation: pageIn 460ms var(--ease) both; }
 @keyframes pageIn { from { opacity: 0; transform: translate3d(0, 24px, 0); } to { opacity: 1; transform: none; } }
 .detail .logo { position: absolute; left: 110px; top: 90px; width: 560px; height: 220px; display: flex; align-items: flex-start; }
-.detail .logo img { max-width: 560px; max-height: 220px; object-fit: contain; object-position: left top; filter: drop-shadow(0 4px 18px rgba(0,0,0,0.5)); }
+.detail .logo img { max-width: 560px; max-height: 220px; object-fit: contain; object-position: left top; }
 .detail .meta { position: absolute; left: 110px; top: 326px; height: 38px; display: flex; align-items: center; gap: 22px; font: 400 28px/38px Inter; color: var(--text-dim); white-space: nowrap; }
 .detail .plot { position: absolute; left: 110px; top: 386px; width: 860px; height: 102px; font: 400 26px/33px Inter; color: var(--text-dim); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .detail .caption { position: absolute; left: 110px; top: 608px; font: 500 24px/34px Inter; color: var(--text-mute); }
@@ -172,7 +171,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .dialog .sview { position: absolute; left: 40px; top: 140px; width: 1460px; overflow: hidden; }
 .dialog .slist, .dialog .plist { position: absolute; left: 0; top: 0; width: 1460px; transition: transform 200ms var(--ease); will-change: transform; }
 .dialog.power .plist { left: 40px; top: 140px; width: 720px; }
-.dialog .srow { position: absolute; left: 0; width: 100%; height: 92px; border-radius: 46px; transition: background-color 160ms, color 160ms; }
+.dialog .srow { position: absolute; left: 0; width: 100%; height: 92px; border-radius: 46px; }
 .dialog .srow.f { background: #fff; color: var(--focus-text); }
 .dialog .srow.off { opacity: 0.45; }
 .dialog .slabel { position: absolute; left: 48px; top: 8px; font: 600 34px/42px Inter; }

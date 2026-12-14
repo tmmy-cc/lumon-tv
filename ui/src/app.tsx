@@ -563,8 +563,9 @@ function Backdrop({ id }: { id: string }) {
   return (
     <div className="backdrop">
       {layers.map((l, i) => (
-        <div key={i} className={cx("layer", i === front && "on")}><img ref={(el) => { images.current[i] = el; }} src={art(l, "backdrop.jpg")} alt="" /><div className="scrim" /></div>
+        <img key={i} ref={(el) => { images.current[i] = el; }} className={cx("layer", i === front && "on")} src={art(l, "backdrop.jpg")} alt="" />
       ))}
+      <div className="scrim" />
     </div>
   );
 }
@@ -1029,7 +1030,7 @@ function Player({ s }: { s: State }) {
   return (
     <div className="page player">
       {!params.get("video") && (
-        <div className="backdrop"><div className="layer on"><img src={art(item.id, "backdrop.jpg")} alt="" /><div className="dim" /></div></div>
+        <div className="backdrop"><img className="layer on" src={art(item.id, "backdrop.jpg")} alt="" /><div className="dim" /></div>
       )}
       {live?.note && (
         <div className="note">
