@@ -1,10 +1,18 @@
-Description: wpe-drm: cap DRM toplevel buffer to 1080p and hardware-scale via OSD0 on 4K modes
+Description: wpe-drm: scale 4K OSD from 1080p in display hardware by default, with LUMON_NATIVE_4K_OSD=1 opt-in
 Author: Thomas Stahl <me@tmmy.cc>
 Forwarded: not-needed
 ---
 --- a/Source/WebKit/WPEPlatform/wpe/drm/WPEToplevelDRM.cpp
 +++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEToplevelDRM.cpp
-@@ -51,9 +51,16 @@ static void wpeToplevelDRMConstructed(GObject* object)
+@@ -28,6 +28,7 @@
+ 
+ #include "WPEDisplayDRMPrivate.h"
+ #include "WPEScreenDRMPrivate.h"
++#include <cstdlib>
+ #include <wtf/glib/WTFGType.h>
+ 
+ /**
+@@ -51,9 +52,21 @@ static void wpeToplevelDRMConstructed(GObject* object)
      auto* display = WPE_DISPLAY_DRM(wpe_toplevel_get_display(toplevel));
      auto* screen = wpeDisplayDRMGetScreen(display);
      auto* mode = wpeScreenDRMGetMode(WPE_SCREEN_DRM(screen));
@@ -12,10 +20,15 @@ Forwarded: not-needed
 -    wpe_toplevel_resized(toplevel, mode->hdisplay / scale, mode->vdisplay / scale);
 -    wpe_toplevel_scale_changed(toplevel, scale);
 +    if (mode->hdisplay > 1920 || mode->vdisplay > 1080) {
-+        // Render the UI at 1080p (1:1) and let the DRM primary plane hardware scaler
-+        // upscale SRC 1920x1080 -> CRTC 3840x2160 at zero GPU cost.
-+        wpe_toplevel_resized(toplevel, 1920, 1080);
-+        wpe_toplevel_scale_changed(toplevel, 1.0);
++        if (getenv("LUMON_NATIVE_4K_OSD")) {
++            // Native 4K (3840x2160 physical) at 2x device scale over a 1920x1080 CSS viewport.
++            wpe_toplevel_resized(toplevel, 1920, 1080);
++            wpe_toplevel_scale_changed(toplevel, static_cast<double>(mode->hdisplay) / 1920.0);
++        } else {
++            // Hardware-scaled 1080p OSD (SRC 1920x1080 -> CRTC 3840x2160) avoids Amlogic's UHD OSD plane limit.
++            wpe_toplevel_resized(toplevel, 1920, 1080);
++            wpe_toplevel_scale_changed(toplevel, 1.0);
++        }
 +    } else {
 +        double scale = wpe_screen_get_scale(screen);
 +        wpe_toplevel_resized(toplevel, mode->hdisplay / scale, mode->vdisplay / scale);

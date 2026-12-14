@@ -1,0 +1,159 @@
+Description: wpe: prefer compressed (AFBC) DMA-BUF modifiers over linear when selecting scanout buffer format
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -286,8 +286,13 @@
+     uint32_t flags = bufferFormat.usage == RendererBufferFormat::Usage::Scanout ? GBM_BO_USE_SCANOUT : GBM_BO_USE_RENDERING;
+     auto enableModifiers = bufferFormat.modifiers.size() == 1 && bufferFormat.modifiers[0] == DRM_FORMAT_MOD_INVALID
+         ? DMABufBufferAttributes::EnableModifiers::No : DMABufBufferAttributes::EnableModifiers::Yes;
+-    if (enableModifiers == DMABufBufferAttributes::EnableModifiers::Yes && !bufferFormat.modifiers.isEmpty())
++    if (enableModifiers == DMABufBufferAttributes::EnableModifiers::Yes && !bufferFormat.modifiers.isEmpty()) {
+         bo = gbm_bo_create_with_modifiers2(gbmDevice->device(), size.width(), size.height(), bufferFormat.fourcc, bufferFormat.modifiers.span().data(), bufferFormat.modifiers.size(), flags);
++        if (!bo)
++            bo = gbm_bo_create_with_modifiers2(gbmDevice->device(), size.width(), size.height(), bufferFormat.fourcc, bufferFormat.modifiers.span().data(), bufferFormat.modifiers.size(), GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
++        if (!bo)
++            bo = gbm_bo_create_with_modifiers(gbmDevice->device(), size.width(), size.height(), bufferFormat.fourcc, bufferFormat.modifiers.span().data(), bufferFormat.modifiers.size());
++    }
+ 
+     if (!bo) {
+         if (bufferFormat.usage == RendererBufferFormat::Usage::Mapping)
+@@ -668,6 +675,14 @@ void AcceleratedSurface::SwapChain::setupBufferFormat()
+     Locker locker { m_bufferFormatLock };
+     BufferFormat newBufferFormat;
+     const auto& supportedFormats = PlatformDisplay::sharedDisplay().bufferFormats();
++    const bool preferCompressed = !getenv("LUMON_NO_AFBC");
++    auto hasCompressedModifier = [](const auto& mods) -> bool {
++        for (uint64_t m : mods) {
++            if (m != DRM_FORMAT_MOD_LINEAR && m != DRM_FORMAT_MOD_INVALID)
++                return true;
++        }
++        return false;
++    };
+     for (const auto& bufferFormat : webPage->preferredBufferFormats()) {
+ 
+         auto matchesOpacity = false;
+@@ -682,27 +690,40 @@ void AcceleratedSurface::SwapChain::setupBufferFormat()
+                 if (!matchesOpacity && newBufferFormat.fourcc)
+                     continue;
+ 
++                Vector<uint64_t, 1> candidateMods;
++#if USE(GBM)
++                if (preferredFormat.modifiers[0] == DRM_FORMAT_MOD_INVALID)
++                    candidateMods = preferredFormat.modifiers;
++                else {
++                    candidateMods = WTF::compactMap(preferredFormat.modifiers, [&format](uint64_t modifier) -> std::optional<uint64_t> {
++                        if (format.modifiers.contains(modifier))
++                            return modifier;
++                        return std::nullopt;
++                    });
++                }
++#endif // USE(GBM)
++
++                const bool candidateCompressed = hasCompressedModifier(candidateMods);
++                const bool currentCompressed = hasCompressedModifier(newBufferFormat.modifiers);
++                if (newBufferFormat.fourcc && matchesOpacity && currentCompressed && !candidateCompressed)
++                    continue;
++                if (newBufferFormat.fourcc && matchesOpacity && !preferCompressed)
++                    continue;
++                if (preferCompressed && candidateCompressed)
++                    candidateMods.removeAllMatching([](uint64_t m) { return m == DRM_FORMAT_MOD_LINEAR || m == DRM_FORMAT_MOD_INVALID; });
++
+                 newBufferFormat.usage = bufferFormat.usage;
+                 newBufferFormat.fourcc = preferredFormat.fourcc;
+ #if USE(GBM)
+                 newBufferFormat.drmDevice = bufferFormat.drmDevice;
+-                if (preferredFormat.modifiers[0] == DRM_FORMAT_MOD_INVALID)
+-                    newBufferFormat.modifiers = preferredFormat.modifiers;
+-                else {
+-                    newBufferFormat.modifiers = WTF::compactMap(preferredFormat.modifiers, [&format](uint64_t modifier) -> std::optional<uint64_t> {
+-                        if (format.modifiers.contains(modifier))
+-                            return modifier;
+-                        return std::nullopt;
+-                    });
+-                }
++                newBufferFormat.modifiers = WTF::move(candidateMods);
+ #endif // USE(GBM)
+ 
+-                if (matchesOpacity)
++                if (matchesOpacity && (!preferCompressed || candidateCompressed))
+                     break;
+             }
+         }
+-
+-        if (newBufferFormat.fourcc && matchesOpacity)
++        if (newBufferFormat.fourcc && matchesOpacity && (!preferCompressed || hasCompressedModifier(newBufferFormat.modifiers)))
+             break;
+     }
+ 
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEDRM.h
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEDRM.h
+@@ -26,5 +26,6 @@
+ #pragma once
+ 
++#include <drm_fourcc.h>
+ #include <gbm.h>
+ #include <optional>
+ #include <wtf/Vector.h>
+@@ -152,7 +153,7 @@ public:
+ class Buffer {
+     WTF_MAKE_TZONE_ALLOCATED(Buffer);
+ public:
+-    static std::unique_ptr<Buffer> create(struct gbm_bo*);
++    static std::unique_ptr<Buffer> create(struct gbm_bo*, uint64_t explicitModifier = DRM_FORMAT_MOD_INVALID);
+     Buffer(struct gbm_bo*, uint32_t);
+     ~Buffer();
+ 
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEDRM.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEDRM.cpp
+@@ -213,7 +213,7 @@ bool Plane::supportsFormat(uint32_t format, uint64_t modifier) const
+     return false;
+ }
+ 
+-static std::optional<uint32_t> drmAddFrameBuffer(struct gbm_bo* bo)
++static std::optional<uint32_t> drmAddFrameBuffer(struct gbm_bo* bo, uint64_t explicitModifier)
+ {
+     uint32_t handles[GBM_MAX_PLANES] = { 0, };
+     uint32_t strides[GBM_MAX_PLANES] = { 0, };
+@@ -223,14 +223,15 @@ static std::optional<uint32_t> drmAddFrameBuffer(struct gbm_bo* bo)
+         handles[0] = gbm_bo_get_handle(bo).u32;
+         strides[0] = gbm_bo_get_stride(bo);
+         offsets[0] = 0;
+-        modifiers[0] = DRM_FORMAT_MOD_INVALID;
++        modifiers[0] = explicitModifier;
+     } else {
+         int planeCount = gbm_bo_get_plane_count(bo);
+         for (int i = 0; i < planeCount; ++i) {
+             handles[i] = gbm_bo_get_handle_for_plane(bo, i).u32;
+             strides[i] = gbm_bo_get_stride_for_plane(bo, i);
+             offsets[i] = gbm_bo_get_offset(bo, i);
+-            modifiers[i] = gbm_bo_get_modifier(bo);
++            uint64_t mod = gbm_bo_get_modifier(bo);
++            modifiers[i] = (mod && mod != DRM_FORMAT_MOD_INVALID) ? mod : explicitModifier;
+         }
+     }
+     auto* device = gbm_bo_get_device(bo);
+@@ -244,9 +245,9 @@ static std::optional<uint32_t> drmAddFrameBuffer(struct gbm_bo* bo)
+     return frameBufferID;
+ }
+ 
+-std::unique_ptr<Buffer> Buffer::create(struct gbm_bo* bufferObject)
++std::unique_ptr<Buffer> Buffer::create(struct gbm_bo* bufferObject, uint64_t explicitModifier)
+ {
+-    auto frameBufferID = drmAddFrameBuffer(bufferObject);
++    auto frameBufferID = drmAddFrameBuffer(bufferObject, explicitModifier);
+     if (!frameBufferID)
+         return nullptr;
+ 
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEViewDRM.cpp
+@@ -188,7 +188,7 @@ static WPE::DRM::Buffer* drmBufferCreateDMABuf(WPEView* view, WPEBuffer* buffer,
+         return nullptr;
+     }
+ 
+-    auto drmBuffer = WPE::DRM::Buffer::create(bo);
++    auto drmBuffer = WPE::DRM::Buffer::create(bo, modifiersSupported ? wpe_buffer_dma_buf_get_modifier(dmaBuffer) : DRM_FORMAT_MOD_INVALID);
+     if (!drmBuffer) {
+         g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: failed to create DRM frame buffer");
+         gbm_bo_destroy(bo);
