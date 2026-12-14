@@ -1,7 +1,8 @@
 # Builds the U-Boot boot scripts (aml_autoscript, cfgload), a minimal BusyBox stage-1 initrd
-# that mounts LABEL=LUMONROOT and switches to NixOS systemd, and the minified NixOS rootfs tarball.
+# that mounts LABEL=LUMONBOOT (ro), loop-mounts rootfs.sqsh (ro) beneath a tmpfs overlayfs
+# and switches to NixOS systemd, and the minified NixOS rootfs tarball.
 # Combined with CoreELEC's vendor kernel, DTB, modules and firmware by tools/nixos/build-usb-image.sh
-# to produce a USB-flashable raw disk image for the Amlogic S7D box.
+# to produce a low-wear USB-flashable raw disk image for the Amlogic S7D box.
 { lib
 , pkgs
 , toplevel
@@ -31,7 +32,7 @@ let
     setenv vout "1080p60hz"
     setenv frac_rate_policy "0"
     setenv consoleopt "console=tty0 no_console_suspend"
-    setenv rootopt "root=LABEL=LUMONROOT rootwait rw init=/nix/var/nix/profiles/system/init"
+    setenv rootopt "root=LABEL=LUMONBOOT rootwait ro init=/nix/var/nix/profiles/system/init"
     setenv displayopt "vout=''${vout},dis frac_rate_policy=''${frac_rate_policy} hdmitx=''${hdmitx} hdr_policy=1"
     if test "''${loadaddr_kernel}" != ""; then setenv loadaddr "''${loadaddr_kernel}"; fi
     setenv bootargs "''${bootargs} ''${rootopt} ''${consoleopt} ''${displayopt} quiet"
@@ -47,21 +48,46 @@ let
     mount -t sysfs sysfs /sys
     mount -t devtmpfs devtmpfs /dev
 
-    # Wait up to 15 seconds for the USB stick partition LABEL=LUMONROOT to enumerate.
-    root_dev=""
+    # Wait up to 15 seconds for the USB stick partition LABEL=LUMONBOOT to enumerate.
+    boot_dev=""
     for _ in $(seq 1 150); do
-      root_dev=$(blkid -L LUMONROOT 2>/dev/null || true)
-      [ -n "$root_dev" ] && [ -b "$root_dev" ] && break
+      boot_dev=$(blkid -L LUMONBOOT 2>/dev/null || true)
+      [ -n "$boot_dev" ] && [ -b "$boot_dev" ] && break
       sleep 0.1
     done
 
-    if [ -z "$root_dev" ]; then
-      echo "lumon stage-1: LABEL=LUMONROOT not found, dropping to shell"
+    if [ -z "$boot_dev" ]; then
+      echo "lumon stage-1: LABEL=LUMONBOOT not found, dropping to shell"
       exec /bin/sh
     fi
 
-    mkdir -p /mnt
-    mount -t ext4 -o rw "$root_dev" /mnt || exec /bin/sh
+    mkdir -p /boot /ro /rw /mnt
+    mount -t vfat -o ro "$boot_dev" /boot || exec /bin/sh
+
+    if [ ! -f /boot/rootfs.sqsh ]; then
+      echo "lumon stage-1: /boot/rootfs.sqsh not found, dropping to shell"
+      exec /bin/sh
+    fi
+
+    losetup /dev/loop0 /boot/rootfs.sqsh || exec /bin/sh
+    mount -t squashfs -o ro /dev/loop0 /ro || exec /bin/sh
+
+    # CoreELEC's 5.15 kernel builds overlayfs as a zero-dependency loadable module.
+    if ! grep -q overlay /proc/filesystems; then
+      ovl_ko="/ro/lib/modules/$(uname -r)/kernel/fs/overlayfs/overlay.ko"
+      if [ -f "$ovl_ko" ]; then
+        insmod "$ovl_ko" || exec /bin/sh
+      else
+        echo "lumon stage-1: overlayfs unavailable and $ovl_ko not found"
+        exec /bin/sh
+      fi
+    fi
+
+    mount -t tmpfs -o mode=0755 tmpfs /rw || exec /bin/sh
+    mkdir -p /rw/upper /rw/work
+    mount -t overlay overlay -o lowerdir=/ro,upperdir=/rw/upper,workdir=/rw/work /mnt || exec /bin/sh
+    mount --move /boot /mnt/boot 2>/dev/null || true
+
     exec switch_root /mnt /nix/var/nix/profiles/system/init
   '';
 
@@ -70,10 +96,10 @@ let
     {
       nativeBuildInputs = [ pkgs.cpio pkgs.gzip ];
     } ''
-    mkdir -p root/bin root/dev root/proc root/sys root/mnt
+    mkdir -p root/bin root/dev root/proc root/sys root/boot root/ro root/rw root/mnt
     cp ${pkgs.pkgsStatic.busybox}/bin/busybox root/bin/busybox
     chmod 755 root/bin/busybox
-    for applet in sh mount mkdir sleep seq blkid switch_root echo; do
+    for applet in sh mount mkdir sleep seq blkid losetup grep uname insmod switch_root echo; do
       ln -s busybox root/bin/$applet
     done
     cp ${stage1Init} root/init
