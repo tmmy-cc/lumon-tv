@@ -4,7 +4,7 @@ Forwarded: not-needed
 ---
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.h
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayerFilters.h
-@@ -37,12 +37,19 @@
+@@ -37,12 +37,22 @@
  
  class FilterOperation;
  class FilterOperations;
@@ -16,11 +16,14 @@ Forwarded: not-needed
 -sk_sp<SkImageFilter> create(const FilterOperations&, SkTileMode blurTileMode = SkTileMode::kDecal);
 +// `backdropRect` is the border box of the element, with its corner radii, for the filters that need to know the shape of the element
 +// (lumon-glass). Without it those filters pass their input through.
-+sk_sp<SkImageFilter> create(const FilterOperations&, SkTileMode blurTileMode = SkTileMode::kDecal, const FloatRoundedRect* backdropRect = nullptr);
++sk_sp<SkImageFilter> create(const FilterOperations&, SkTileMode blurTileMode = SkTileMode::kDecal, const FloatRoundedRect* backdropRect = nullptr, float filterScale = 1);
  
 +// How far beyond the element a lumon-glass filter reads the picture behind it, in layer px: the surface that the backdrop is painted into
 +// has to reach that far, or the glass would bend in what is outside the surface.
 +float backdropReach(const FilterOperations&, const FloatRoundedRect& backdropRect);
++
++// Surface scale for lumon-glass backdrop filters: 0.5x for large panels to cut FBO and shader pixel count by 4x while keeping foreground text native.
++float backdropScale(const FilterOperations&, const FloatRoundedRect& backdropRect);
 +
  } // namespace SkiaCompositingLayerFilters
  } // namespace WebCore
@@ -107,7 +110,7 @@ Forwarded: not-needed
 +    return effect.get();
 +}
 +
-+static sk_sp<SkImageFilter> createLumonGlass(const LumonGlassFilterOperation& operation, const FloatRoundedRect& rect, sk_sp<SkImageFilter> input)
++static sk_sp<SkImageFilter> createLumonGlass(const LumonGlassFilterOperation& operation, const FloatRoundedRect& rect, sk_sp<SkImageFilter> input, float filterScale)
 +{
 +    auto effect = glassEffect();
 +    if (!effect || rect.rect().isEmpty())
@@ -115,11 +118,11 @@ Forwarded: not-needed
 +
 +    auto look = glassLook(operation.parameters(), rect);
 +    SkRuntimeShaderBuilder builder(effect);
-+    builder.uniform("origin") = SkV2 { rect.rect().x(), rect.rect().y() };
-+    builder.uniform("size") = SkV2 { rect.rect().width(), rect.rect().height() };
-+    builder.uniform("look") = SkV4 { look.radius, look.bezel, look.strength, look.dispersion };
-+    builder.uniform("look2") = SkV4 { look.frost, look.frostEdge, look.darken, look.lift };
-+    return SkImageFilters::RuntimeShader(builder, glassReach(look), "backdrop", WTF::move(input));
++    builder.uniform("origin") = SkV2 { rect.rect().x() * filterScale, rect.rect().y() * filterScale };
++    builder.uniform("size") = SkV2 { rect.rect().width() * filterScale, rect.rect().height() * filterScale };
++    builder.uniform("look") = SkV4 { look.radius * filterScale, look.bezel * filterScale, look.strength * filterScale, look.dispersion };
++    builder.uniform("look2") = SkV4 { look.frost * filterScale, look.frostEdge * filterScale, look.darken, look.lift };
++    return SkImageFilters::RuntimeShader(builder, glassReach(look) * filterScale, "backdrop", WTF::move(input));
 +}
 +
  sk_sp<SkImageFilter> create(const FilterOperation& filterOperation, sk_sp<SkImageFilter> input, SkTileMode blurTileMode)
@@ -135,19 +138,19 @@ Forwarded: not-needed
      case FilterOperation::Type::Passthrough:
      case FilterOperation::Type::Default:
      case FilterOperation::Type::None:
-@@ -91,14 +176,28 @@
+@@ -91,14 +176,38 @@
      return nullptr;
  }
  
 -sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode)
-+sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode, const FloatRoundedRect* backdropRect)
++sk_sp<SkImageFilter> create(const FilterOperations& filterOperations, SkTileMode blurTileMode, const FloatRoundedRect* backdropRect, float filterScale)
  {
      sk_sp<SkImageFilter> filter;
 -    for (const auto& filterOperation : filterOperations)
 -        filter = create(filterOperation, filter, blurTileMode);
 +    for (const auto& filterOperation : filterOperations) {
 +        if (backdropRect && filterOperation->type() == FilterOperation::Type::LumonGlass)
-+            filter = createLumonGlass(downcast<LumonGlassFilterOperation>(filterOperation.get()), *backdropRect, filter);
++            filter = createLumonGlass(downcast<LumonGlassFilterOperation>(filterOperation.get()), *backdropRect, filter, filterScale);
 +        else
 +            filter = create(filterOperation, filter, blurTileMode);
 +    }
@@ -162,6 +165,16 @@ Forwarded: not-needed
 +            reach = std::max(reach, glassReach(glassLook(downcast<LumonGlassFilterOperation>(filterOperation.get()).parameters(), backdropRect)));
 +    }
 +    return reach;
++}
++
++float backdropScale(const FilterOperations& filterOperations, const FloatRoundedRect& backdropRect)
++{
++    for (const auto& filterOperation : filterOperations) {
++        if (filterOperation->type() == FilterOperation::Type::LumonGlass
++            && backdropRect.rect().width() * backdropRect.rect().height() > 100000.0f)
++            return 0.5f;
++    }
++    return 1.0f;
 +}
 +
  } // namespace SkiaCompositingLayerFilters
@@ -185,7 +198,7 @@ Forwarded: not-needed
      void setIsBackdropRoot(bool isBackdropRoot) { m_isBackdropRoot = isBackdropRoot; }
      void setChildren(Vector<Ref<SkiaCompositingLayer>>&&);
  
-@@ -382,8 +384,11 @@
+@@ -382,8 +384,12 @@
  
      std::optional<Filter> m_filter;
      struct {
@@ -194,12 +207,13 @@ Forwarded: not-needed
          FloatRoundedRect clipRect;
 +        // How far beyond clipRect the filter reads the backdrop (lumon-glass), layer px.
 +        float reach { 0 };
++        float scale { 1 };
      } m_backdrop;
      bool m_isBackdropRoot { false };
      bool m_shouldBlend { false };
 --- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
 +++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
-@@ -243,14 +243,23 @@
+@@ -243,14 +243,24 @@
  
  void SkiaCompositingLayer::setBackdropFilters(const FilterOperations& filterOperations)
  {
@@ -217,7 +231,8 @@ Forwarded: not-needed
 +void SkiaCompositingLayer::updateBackdropFilter()
 +{
 +    // The filters that depend on the shape of the element (lumon-glass) are built from the filter and the rect together.
-+    m_backdrop.filter = SkiaCompositingLayerFilters::create(m_backdrop.filters, SkTileMode::kClamp, &m_backdrop.clipRect);
++    m_backdrop.scale = SkiaCompositingLayerFilters::backdropScale(m_backdrop.filters, m_backdrop.clipRect);
++    m_backdrop.filter = SkiaCompositingLayerFilters::create(m_backdrop.filters, SkTileMode::kClamp, &m_backdrop.clipRect, m_backdrop.scale);
 +    m_backdrop.reach = SkiaCompositingLayerFilters::backdropReach(m_backdrop.filters, m_backdrop.clipRect);
 +}
 +

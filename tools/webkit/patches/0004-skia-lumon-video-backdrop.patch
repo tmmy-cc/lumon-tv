@@ -130,7 +130,7 @@ Forwarded: not-needed
 +#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.cpp
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,434 @@
 +/*
 + * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
 + *
@@ -452,10 +452,14 @@ Forwarded: not-needed
 +
 +    bool ok = false;
 +    if (yImage && uvImage) {
-+        // Decode at half resolution for >960px frames (e.g. 1920x1080 -> 960x540): 4x fewer pixels
-+        // through vframe.sksl and 4x shorter GrSyncCpu wait while staying sharp behind darkened glass.
-+        const int w = static_cast<int>(msg.width > 960 ? msg.width / 2 : msg.width);
-+        const int h = static_cast<int>(msg.height > 540 ? msg.height / 2 : msg.height);
++        // Decode at 640px width for large frames (e.g. 1920x1080 -> 640x360): 9x fewer pixels
++        // through vframe.sksl and much shorter GrSyncCpu wait while staying smooth behind frosted glass.
++        int w = static_cast<int>(msg.width);
++        int h = static_cast<int>(msg.height);
++        if (w > 640) {
++            h = std::max(1, static_cast<int>((static_cast<uint64_t>(h) * 640 + w / 2) / w));
++            w = 640;
++        }
 +        auto& surface = m_decodeSurfaces[slot];
 +        if (!surface || surface->width() != w || surface->height() != h) {
 +            auto outInfo = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
@@ -579,10 +583,11 @@ Forwarded: not-needed
          SkiaCompositingLayerImageSetBatch imageSetBatch;
  
          // Painting a backdrop walks the backdrop root's subtree, which reaches the earlier backdrop-filter
-@@ -387,6 +389,9 @@ private:
+@@ -387,7 +389,10 @@ private:
          FloatRoundedRect clipRect;
          // How far beyond clipRect the filter reads the backdrop (lumon-glass), layer px.
          float reach { 0 };
+         float scale { 1 };
 +        // Cached filtered backdrop reused across frames when only foreground content inside the layer changes.
 +        std::optional<PaintContext::FilteredBackdrop> cached;
 +        uint64_t cachedVideoGeneration { 0 };
@@ -607,7 +612,7 @@ Forwarded: not-needed
  #include "PlatformDisplay.h"
  #include "Region.h"
  #include "SkiaBackingStore.h"
-@@ -243,21 +244,26 @@ void SkiaCompositingLayer::setFilters(const FilterOperations& filterOperations)
+@@ -243,22 +244,27 @@ void SkiaCompositingLayer::setFilters(const FilterOperations& filterOperations)
  
  void SkiaCompositingLayer::setBackdropFilters(const FilterOperations& filterOperations)
  {
@@ -628,7 +633,8 @@ Forwarded: not-needed
  void SkiaCompositingLayer::updateBackdropFilter()
  {
      // The filters that depend on the shape of the element (lumon-glass) are built from the filter and the rect together.
-     m_backdrop.filter = SkiaCompositingLayerFilters::create(m_backdrop.filters, SkTileMode::kClamp, &m_backdrop.clipRect);
+     m_backdrop.scale = SkiaCompositingLayerFilters::backdropScale(m_backdrop.filters, m_backdrop.clipRect);
+     m_backdrop.filter = SkiaCompositingLayerFilters::create(m_backdrop.filters, SkTileMode::kClamp, &m_backdrop.clipRect, m_backdrop.scale);
      m_backdrop.reach = SkiaCompositingLayerFilters::backdropReach(m_backdrop.filters, m_backdrop.clipRect);
 +    m_backdrop.cached.reset();
  }
@@ -718,7 +724,7 @@ Forwarded: not-needed
      };
  
      // A layer plane that maps to zero area paints nothing - so we can skip the subtree paint.
-@@ -1375,23 +1424,32 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
+@@ -1375,23 +1424,39 @@ void SkiaCompositingLayer::paintWithFilter(SkCanvas& canvas, PaintContext& conte
      auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
 -    const auto scale = filterSurfaceScale(context);
 +    auto scale = filterSurfaceScale(context);
@@ -728,7 +734,14 @@ Forwarded: not-needed
 -    const auto layerToScaled = deviceAlignedTransform.value_or(SkMatrix::Scale(scale.width(), scale.height()));
 +    auto deviceAlignedTransform = alignment == FilterSurfaceAlignment::DevicePixels ? computeDeviceAlignedSurfaceTransform(TransformationMatrix(canvas.getLocalToDevice()).multiply(layerTransform), localBounds) : std::nullopt;
 +    auto layerToScaled = deviceAlignedTransform.value_or(SkMatrix::Scale(scale.width(), scale.height()));
-+    if (!layerToScaled.isTranslate() && !layerPaint.refImageFilter()->makeWithLocalMatrix(layerToScaled)) {
++    const bool prescaledBackdrop = shouldReuseFilteredBackdrop == ShouldReuseFilteredBackdrop::Yes && m_backdrop.scale < 1.0f;
++    if (prescaledBackdrop) {
++        // Large lumon-glass panels bake m_backdrop.scale into their shader uniforms so the FBO and shader run at
++        // reduced resolution while drawFiltered upscales smoothly behind native-resolution foreground text.
++        deviceAlignedTransform = std::nullopt;
++        scale = { m_backdrop.scale, m_backdrop.scale };
++        layerToScaled = SkMatrix::Scale(scale.width(), scale.height());
++    } else if (!layerToScaled.isTranslate() && !layerPaint.refImageFilter()->makeWithLocalMatrix(layerToScaled)) {
 +        // SkRuntimeImageFilter only supports translate-only local matrices; render at 1:1 layer scale
 +        // and let drawFiltered apply the layer transform with linear sampling.
 +        deviceAlignedTransform = std::nullopt;
@@ -746,7 +759,8 @@ Forwarded: not-needed
          return;
  
      // Filter parameters are in layer units, the surface is in scaled pixels relative to its origin.
-     auto layerToSurface = layerToScaled;
+-    auto layerToSurface = layerToScaled;
++    auto layerToSurface = prescaledBackdrop ? SkMatrix::I() : layerToScaled;
      layerToSurface.postTranslate(-surfaceRect.x(), -surfaceRect.y());
      auto filter = layerPaint.refImageFilter()->makeWithLocalMatrix(layerToSurface);
 +    if (!filter)
