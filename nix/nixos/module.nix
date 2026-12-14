@@ -84,24 +84,30 @@ in
       RuntimeMaxUse = "24M";
     };
 
-    # Minified NixOS footprint: strip docs, Nix tooling, polkit, sudo and extra defaults.
+    # Minified NixOS footprint: strip docs, Nix tooling, polkit, sudo, Perl and extra defaults.
     documentation.enable = false;
     documentation.man.enable = false;
     documentation.doc.enable = false;
     documentation.info.enable = false;
     documentation.nixos.enable = false;
     programs.command-not-found.enable = false;
+    programs.bash.completion.enable = false;
     nix.enable = false;
     security.polkit.enable = false;
     security.sudo.enable = false;
     services.udisks2.enable = false;
     services.logrotate.enable = false;
+    services.userborn.enable = true;
+    system.switch.enable = false;
+    system.etc.overlay.enable = true;
+    users.defaultUserShell = "${pkgs.busybox}/bin/ash";
+    environment.binsh = "${pkgs.busybox}/bin/sh";
+    environment.shells = lib.mkForce [ "${pkgs.busybox}/bin/ash" "${pkgs.busybox}/bin/sh" ];
     environment.defaultPackages = lib.mkForce [ ];
     environment.systemPackages = with pkgs; [
-      coreutils
+      busybox
       kmod
       iproute2
-      procps
     ];
 
     networking = {

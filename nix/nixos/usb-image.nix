@@ -86,6 +86,9 @@ let
     mount -t tmpfs -o mode=0755 tmpfs /rw || exec /bin/sh
     mkdir -p /rw/upper /rw/work
     mount -t overlay overlay -o lowerdir=/ro,upperdir=/rw/upper,workdir=/rw/work /mnt || exec /bin/sh
+    # NixOS system.etc.overlay needs a non-overlayfs backing filesystem for /.rw-etc/upper and work.
+    mkdir -p /mnt/.rw-etc
+    mount -t tmpfs -o mode=0755 tmpfs /mnt/.rw-etc || exec /bin/sh
     mount --move /boot /mnt/boot 2>/dev/null || true
 
     exec switch_root /mnt /nix/var/nix/profiles/system/init
