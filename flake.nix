@@ -88,6 +88,10 @@
             let
               ccacheDir = let dir = builtins.getEnv "LUMON_CCACHE_DIR"; in if dir == "" then null else dir;
               coreelecVendor = pkgsNix.callPackage ./nix/coreelec-vendor.nix { };
+              kernel = pkgsNix.callPackage ./nix/kernel.nix { };
+              media-modules-aml = pkgsNix.callPackage ./nix/media-modules-aml.nix { inherit kernel; };
+              gpu-aml = pkgsNix.callPackage ./nix/gpu-aml.nix { inherit kernel; };
+              vframe-dmabuf = pkgsNix.callPackage ./nix/vframe-dmabuf.nix { inherit kernel; };
               maliPackages = lib.genAttrs maliGpus (gpu: pkgsNix.callPackage ./nix/mali.nix { inherit coreelecVendor gpu; });
               libamcodec = pkgsNix.callPackage ./nix/libamcodec.nix { };
               # libepoxy resolves libEGL.so.1 / libGLESv2.so.2 via lumon-shell's LD_LIBRARY_PATH so one
@@ -125,8 +129,11 @@
               deviceImages = lib.mapAttrs' (dev: info:
                 lib.nameValuePair "lumon-usb-image-${dev}" (pkgsNix.callPackage ./nix/nixos/usb-image.nix {
                   toplevel = nixosByGpu.${info.gpu}.config.system.build.toplevel;
-                  vendorKernel = "${coreelecVendor}/kernel.img";
-                  vendorDtb = "${coreelecVendor}/device_trees/${info.dtb}";
+                  inherit kernel;
+                  dtb = "${kernel}/device_trees/${info.dtb}";
+                  mediaModulesAml = media-modules-aml;
+                  gpuAml = gpu-aml;
+                  vframeDmabuf = vframe-dmabuf;
                   vendorModulesFirmware = "${coreelecVendor}/modules-firmware.tar.gz";
                 })
               ) amlogicDevices;
@@ -137,7 +144,7 @@
             in
             {
               packages = ({
-                inherit coreelecVendor libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
+                inherit coreelecVendor kernel media-modules-aml gpu-aml vframe-dmabuf libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
                 mali-g310 = maliPackages.valhall-g310;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box.
                 lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
@@ -263,11 +270,14 @@
             , lumonUi ? inputs.self.packages.aarch64-linux.ui
             , extraLogos ? null
             , extraModules ? [ ]
+            , extraKernelModules ? [ ]
             , extraBootFiles ? { }
-            , vendorKernel ? null
-            , vendorDtb ? null
+            , kernel ? inputs.self.packages.aarch64-linux.kernel
+            , mediaModulesAml ? inputs.self.packages.aarch64-linux.media-modules-aml
+            , gpuAml ? inputs.self.packages.aarch64-linux.gpu-aml
+            , vframeDmabuf ? inputs.self.packages.aarch64-linux.vframe-dmabuf
+            , dtb ? null
             , vendorModulesFirmware ? null
-            , vframeDmabufKo ? null
             }:
             let
               devices = import ./nix/amlogic-devices.nix;
@@ -290,10 +300,9 @@
             in
             pkgs.callPackage ./nix/nixos/usb-image.nix {
               toplevel = sys.config.system.build.toplevel;
-              vendorKernel = if vendorKernel != null then vendorKernel else "${coreelecVendor}/kernel.img";
-              vendorDtb = if vendorDtb != null then vendorDtb else "${coreelecVendor}/device_trees/${devInfo.dtb}";
+              inherit kernel mediaModulesAml gpuAml vframeDmabuf extraKernelModules extraBootFiles;
+              dtb = if dtb != null then dtb else "${kernel}/device_trees/${devInfo.dtb}";
               vendorModulesFirmware = if vendorModulesFirmware != null then vendorModulesFirmware else "${coreelecVendor}/modules-firmware.tar.gz";
-              inherit vframeDmabufKo extraBootFiles;
             };
         };
       };

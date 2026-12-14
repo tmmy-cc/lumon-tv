@@ -1,16 +1,20 @@
-# Pure Nix derivation that builds the complete, ready-to-flash Amlogic S7D USB disk image
+# Pure Nix derivation that builds the complete, ready-to-flash Amlogic USB disk image
 # ($out/lumon-s7d-usb.img):
-#   - Partition 1 (LUMONBOOT, FAT32, ro): U-Boot aml_autoscript & cfgload, repacked kernel.img
-#     (CoreELEC 5.15 kernel + static BusyBox stage-1 initrd), dtb.img, zstd-compressed read-only
-#     SquashFS rootfs (rootfs.sqsh), and any extraBootFiles supplied by downstream callers.
+#   - Partition 1 (LUMONBOOT, FAT32, ro): U-Boot aml_autoscript & cfgload, Android boot.img
+#     kernel.img (Nix-built CoreELEC 5.15.196 kernel + static BusyBox stage-1 initrd), dtb.img,
+#     zstd-compressed read-only SquashFS rootfs (rootfs.sqsh), and any extraBootFiles supplied
+#     by downstream callers.
 #   - Partition 2 (LUMONDATA, 256 MiB ext4): persistent /var/lib/lumon (settings, art, SSH keys).
 { lib
 , pkgs
 , toplevel
-, vendorKernel
-, vendorDtb
+, kernel
+, dtb
+, mediaModulesAml
+, gpuAml
+, vframeDmabuf
 , vendorModulesFirmware
-, vframeDmabufKo ? null
+, extraKernelModules ? [ ]
 , extraBootFiles ? { }
 }:
 
@@ -126,6 +130,7 @@ pkgs.runCommand "lumon-s7d-usb-image"
     pkgs.ubootTools
     pkgs.gnutar
     pkgs.gzip
+    pkgs.kmod
     pkgs.python3
     pkgs.dosfstools
     pkgs.mtools
@@ -144,26 +149,38 @@ pkgs.runCommand "lumon-s7d-usb-image"
   mkimage -A arm64 -O linux -T script -C none -n "Lumon cfgload" \
     -d ${cfgloadSrc} "$work/boot/cfgload"
 
-  # 2. Repack CoreELEC Android boot.img with the 5.15 kernel and our BusyBox stage-1 initrd
-  python3 - "$work/boot/kernel.img" "${vendorKernel}" "${stage1Initrd}" <<'PY'
-import struct, sys
-out_path, src_path, initrd_path = sys.argv[1], sys.argv[2], sys.argv[3]
-src = open(src_path, "rb").read()
-assert src[:8] == b"ANDROID!", "expected Android boot image"
-ksize, kaddr, rsize, raddr, ssize, saddr, tags, page_sz = struct.unpack_from("<8I", src, 8)
-align = lambda n: (n + page_sz - 1) // page_sz * page_sz
-kernel = src[page_sz : page_sz + ksize]
+  # 2. Pack Android boot.img from Nix-built Image.lzo and our BusyBox stage-1 initrd
+  #    Matches CoreELEC Amlogic-no mkbootimg (--base 0x0 --kernel_offset 0x2000000).
+  python3 - "$work/boot/kernel.img" "${kernel}/Image.lzo" "${stage1Initrd}" <<'PY'
+import hashlib, struct, sys
+out_path, kernel_path, initrd_path = sys.argv[1], sys.argv[2], sys.argv[3]
+kernel = open(kernel_path, "rb").read()
 initrd = open(initrd_path, "rb").read()
-hdr = bytearray(src[:page_sz])
-struct.pack_into("<I", hdr, 16, len(initrd))
+page_sz = 2048
+align = lambda n: (n + page_sz - 1) // page_sz * page_sz
+sha = hashlib.sha1()
+for blob in (kernel, initrd):
+    sha.update(blob)
+    sha.update(struct.pack("<I", len(blob)))
+sha.update(struct.pack("<I", 0))
+hdr = bytearray(page_sz)
+hdr[0:8] = b"ANDROID!"
+struct.pack_into(
+    "<8I", hdr, 8,
+    len(kernel), 0x02000000,
+    len(initrd), 0x01000000,
+    0, 0x00f00000,
+    0x00000100, page_sz,
+)
+hdr[576:596] = sha.digest()
 with open(out_path, "wb") as f:
     f.write(hdr)
     f.write(kernel + b"\x00" * (align(len(kernel)) - len(kernel)))
     f.write(initrd + b"\x00" * (align(len(initrd)) - len(initrd)))
-print(f"repacked kernel.img: kernel={len(kernel)} bytes, initrd={len(initrd)} bytes")
+print(f"packed kernel.img: kernel={len(kernel)} bytes, initrd={len(initrd)} bytes")
 PY
 
-  # 3. Assemble zstd-compressed read-only SquashFS rootfs (NixOS closure + vendor modules/firmware + vframe_dmabuf.ko)
+  # 3. Assemble zstd-compressed read-only SquashFS rootfs (NixOS closure + Nix kernel modules + firmware)
   ln -s ${toplevel} "$work/root/nix/var/nix/profiles/system"
   ln -s /nix/var/nix/profiles/system/init "$work/root/sbin/init"
   touch "$work/root/etc/NIXOS"
@@ -172,18 +189,28 @@ PY
     cp -a "$store_path" "$work/root$store_path"
   done < ${closure}/store-paths
 
-  tar -xzf "${vendorModulesFirmware}" -C "$work/root"
-  ${lib.optionalString (vframeDmabufKo != null) ''
-    kver=$(ls "$work/root/lib/modules" | head -n 1)
-    mkdir -p "$work/root/lib/modules/$kver/extra"
-    cp "${vframeDmabufKo}" "$work/root/lib/modules/$kver/extra/vframe_dmabuf.ko"
-  ''}
+  # Extract vendor firmware blobs only; all kernel modules come from Nix builds.
+  tar -xzf "${vendorModulesFirmware}" -C "$work/root" lib/firmware
+
+  kver=$(cat "${kernel}/kernel-release")
+  mkdir -p "$work/root/lib/modules/$kver/extra" "$work/root/lib/firmware"
+  cp -a "${kernel}/lib/modules/$kver/." "$work/root/lib/modules/$kver/"
+  chmod -R u+w "$work/root/lib/modules/$kver" "$work/root/lib/firmware"
+  for modpkg in "${mediaModulesAml}" "${gpuAml}" "${vframeDmabuf}" ${lib.concatMapStringsSep " " (p: "\"${p}\"") extraKernelModules}; do
+    if [ -d "$modpkg/lib/modules/$kver" ]; then
+      cp -a "$modpkg/lib/modules/$kver/." "$work/root/lib/modules/$kver/"
+    fi
+    if [ -d "$modpkg/lib/firmware" ]; then
+      cp -a "$modpkg/lib/firmware/." "$work/root/lib/firmware/"
+    fi
+  done
+  depmod -b "$work/root" "$kver"
 
   mksquashfs "$work/root" "$work/boot/rootfs.sqsh" \
     -comp zstd -Xcompression-level 15 -noappend -all-root -no-progress
 
   # 4. Partition 1: auto-sized FAT32 LUMONBOOT (+64 MiB headroom)
-  cp "${vendorDtb}" "$work/boot/dtb.img"
+  cp "${dtb}" "$work/boot/dtb.img"
   ${copyExtraBootFiles}
 
   boot_bytes=0
