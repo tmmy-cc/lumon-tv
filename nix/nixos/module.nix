@@ -150,6 +150,19 @@ in
       "d /tmp/cache 0755 root root -"
     ];
 
+    systemd.services.lumon-splash = {
+      description = "Animated Lumon TV boot splash on /dev/fb0";
+      wantedBy = [ "sysinit.target" ];
+      after = [ "systemd-udevd.service" ];
+      before = [ "basic.target" "lumon-server.service" ];
+      unitConfig.DefaultDependencies = false;
+      serviceConfig = {
+        ExecStart = "${cfg.serverPackage}/bin/lumon-splash";
+        KillSignal = "SIGTERM";
+        TimeoutStopSec = 2;
+      };
+    };
+
     systemd.services.lumon-video-glass = {
       description = "Load Amlogic vframe_dmabuf module and enable double_write_mode=3";
       wantedBy = [ "multi-user.target" ];
@@ -183,11 +196,12 @@ in
         LUMON_KEYBOARDS = "1";
         LUMON_SHELL_BIN = "${cfg.shellPackage}/bin/lumon-shell";
         LUMON_SHELL_ARGS = "--video-backdrop";
-        LUMON_INITIAL_PAGE = "index.html?video=1&cssglass=1";
+        LUMON_INITIAL_PAGE = "index.html?video=1&cssglass=1&nosplash=1";
         LUMON_SHELL_LOG = "/run/lumon/shell.log";
         XDG_CACHE_HOME = "/tmp/cache";
       };
       serviceConfig = {
+        ExecStartPre = "-${pkgs.systemd}/bin/systemctl stop lumon-splash.service";
         ExecStart = "${cfg.serverPackage}/bin/lumon-server";
         Restart = "always";
         RestartSec = 3;

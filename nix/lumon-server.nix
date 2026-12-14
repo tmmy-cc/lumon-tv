@@ -14,7 +14,7 @@ rustPlatform.buildRustPackage {
   version = "0.1.0";
   src = rustSource;
   cargoLock.lockFile = ../Cargo.lock;
-  cargoBuildFlags = [ "--package" "lumon-server" "--package" "aml" ];
+  cargoBuildFlags = [ "--package" "lumon-server" "--package" "lumon-splash" "--package" "aml" ];
   doCheck = false;
 
   nativeBuildInputs = [ makeWrapper ];

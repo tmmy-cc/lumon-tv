@@ -31,7 +31,7 @@ let
     echo "Lumon TV NixOS: booting from ''${device} ''${devnr}:''${partnr}"
     setenv vout "1080p60hz"
     setenv frac_rate_policy "0"
-    setenv consoleopt "console=tty0 no_console_suspend"
+    setenv consoleopt "console=tty0 no_console_suspend loglevel=0 vt.global_cursor_default=0"
     setenv rootopt "root=LABEL=LUMONBOOT rootwait ro init=/nix/var/nix/profiles/system/init"
     setenv displayopt "vout=''${vout},dis frac_rate_policy=''${frac_rate_policy} hdmitx=''${hdmitx} hdr_policy=1"
     if test "''${loadaddr_kernel}" != ""; then setenv loadaddr "''${loadaddr_kernel}"; fi
