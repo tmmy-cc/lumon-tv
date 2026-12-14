@@ -92,6 +92,7 @@
               media-modules-aml = pkgsNix.callPackage ./nix/media-modules-aml.nix { inherit kernel; };
               gpu-aml = pkgsNix.callPackage ./nix/gpu-aml.nix { inherit kernel; };
               vframe-dmabuf = pkgsNix.callPackage ./nix/vframe-dmabuf.nix { inherit kernel; };
+              amlogicDrivers = pkgsNix.callPackage ./nix/amlogic-drivers.nix { inherit kernel; };
               maliPackages = lib.genAttrs maliGpus (gpu: pkgsNix.callPackage ./nix/mali.nix { inherit coreelecVendor gpu; });
               libamcodec = pkgsNix.callPackage ./nix/libamcodec.nix { };
               # libepoxy resolves libEGL.so.1 / libGLESv2.so.2 via lumon-shell's LD_LIBRARY_PATH so one
@@ -134,6 +135,7 @@
                   mediaModulesAml = media-modules-aml;
                   gpuAml = gpu-aml;
                   vframeDmabuf = vframe-dmabuf;
+                  extraKernelModules = amlogicDrivers.all;
                   vendorFirmware = "${coreelecVendor}/firmware";
                 })
               ) amlogicDevices;
@@ -145,6 +147,7 @@
             {
               packages = ({
                 inherit coreelecVendor kernel media-modules-aml gpu-aml vframe-dmabuf libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
+                inherit (amlogicDrivers) w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml rtl8723ds-aml openvfd-driver;
                 mali-g310 = maliPackages.valhall-g310;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box.
                 lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
@@ -300,7 +303,17 @@
             in
             pkgs.callPackage ./nix/nixos/usb-image.nix {
               toplevel = sys.config.system.build.toplevel;
-              inherit kernel mediaModulesAml gpuAml vframeDmabuf extraKernelModules extraBootFiles;
+              inherit kernel mediaModulesAml gpuAml vframeDmabuf extraBootFiles;
+              extraKernelModules = [
+                inputs.self.packages.aarch64-linux.w1-aml
+                inputs.self.packages.aarch64-linux.w2-aml
+                inputs.self.packages.aarch64-linux.aml-bt
+                inputs.self.packages.aarch64-linux.ap6xxx-aml
+                inputs.self.packages.aarch64-linux.rtl8852bs-aml
+                inputs.self.packages.aarch64-linux.rtl8852be-aml
+                inputs.self.packages.aarch64-linux.rtl8723ds-aml
+                inputs.self.packages.aarch64-linux.openvfd-driver
+              ] ++ extraKernelModules;
               dtb = if dtb != null then dtb else "${kernel}/device_trees/${devInfo.dtb}";
               vendorFirmware = if vendorFirmware != null then vendorFirmware else "${coreelecVendor}/firmware";
             };
