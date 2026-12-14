@@ -74,9 +74,21 @@ clangStdenv.mkDerivation (finalAttrs: {
   postPatch = ''
     patchShebangs .
   '' + lib.optionalString (lumonGlassSksl != null) ''
-    bash ${../tools/webkit/gen-shader-header.sh} ${lumonGlassSksl} Source/WebCore/platform/graphics/skia/LumonGlassShader.h lumonGlassSkSL
+    {
+      printf '// Generated from glass.sksl during Nix build. Do not edit.\n'
+      printf '#pragma once\n\nnamespace WebCore {\n\n'
+      printf 'inline constexpr const char* lumonGlassSkSL = R"SKSL(\n'
+      cat ${lumonGlassSksl}
+      printf ')SKSL";\n\n} // namespace WebCore\n'
+    } > Source/WebCore/platform/graphics/skia/LumonGlassShader.h
   '' + lib.optionalString (lumonVframeSksl != null) ''
-    bash ${../tools/webkit/gen-shader-header.sh} ${lumonVframeSksl} Source/WebCore/platform/graphics/skia/LumonVframeShader.h lumonVframeSkSL
+    {
+      printf '// Generated from vframe.sksl during Nix build. Do not edit.\n'
+      printf '#pragma once\n\nnamespace WebCore {\n\n'
+      printf 'inline constexpr const char* lumonVframeSkSL = R"SKSL(\n'
+      cat ${lumonVframeSksl}
+      printf ')SKSL";\n\n} // namespace WebCore\n'
+    } > Source/WebCore/platform/graphics/skia/LumonVframeShader.h
   '';
 
   nativeBuildInputs = lib.optional (ccacheDir != null) ccache ++ [

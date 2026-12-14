@@ -105,6 +105,7 @@
                 inherit libamcodec rustSource;
                 lumon-ui = ui;
               };
+              vendorS7d = pkgsNix.callPackage ./nix/coreelec-s7d-vendor.nix { };
               lumon-nixos = inputs.nixpkgs.lib.nixosSystem {
                 system = "aarch64-linux";
                 specialArgs = {
@@ -116,8 +117,12 @@
                   ./nix/nixos/configuration.nix
                 ];
               };
-              lumon-nixos-bundle = pkgsNix.callPackage ./nix/nixos/usb-image.nix {
+              lumon-usb-image = pkgsNix.callPackage ./nix/nixos/usb-image.nix {
                 toplevel = lumon-nixos.config.system.build.toplevel;
+                vendorKernel = vendorS7d.kernel;
+                vendorDtb = vendorS7d.dtb;
+                vendorModulesFirmware = vendorS7d.modulesFirmware;
+                vframeDmabufKo = vendorS7d.vframeDmabuf;
               };
               # coreutils for /usr/bin/env, which the supervisor of the box runs in its root file system
               closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix pkgsNix.coreutils ]; };
@@ -125,7 +130,7 @@
             in
             {
               packages = {
-                inherit mali-g310 libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-nixos-bundle;
+                inherit mali-g310 libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box and
                 # run in a chroot (tools/webkit/deploy-nix-closure.sh).
                 lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
@@ -209,6 +214,61 @@
           formatter = pkgs.nixpkgs-fmt;
         };
 
-      flake.nixosModules.lumon = import ./nix/nixos/module.nix;
+      flake = {
+        nixosModules = {
+          lumon = import ./nix/nixos/module.nix;
+          default = import ./nix/nixos/module.nix;
+        };
+
+        lib = {
+          # Overlay a directory of optional logo SVGs/PNGs onto a built lumon-ui package without rebuilding Vite.
+          mkUiWithLogos = pkgs: uiPkg: logosDir:
+            pkgs.runCommand "lumon-ui-with-logos" { } ''
+              cp -r ${uiPkg} $out
+              chmod -R u+w $out
+              mkdir -p $out/logos
+              cp -r ${logosDir}/. $out/logos/
+            '';
+
+          # Build a complete, ready-to-flash aarch64-linux USB image ($out/lumon-s7d-usb.img)
+          # purely through Nix, with generic extension points (extraModules, extraLogos, extraBootFiles).
+          mkLumonUsbImage =
+            { pkgs ? import inputs.nixpkgs { system = "aarch64-linux"; }
+            , lumonServer ? inputs.self.packages.aarch64-linux.lumon-server-nix
+            , lumonShell ? inputs.self.packages.aarch64-linux.lumon-shell-nix
+            , lumonUi ? inputs.self.packages.aarch64-linux.ui
+            , extraLogos ? null
+            , extraModules ? [ ]
+            , extraBootFiles ? { }
+            , vendorKernel ? null
+            , vendorDtb ? null
+            , vendorModulesFirmware ? null
+            , vframeDmabufKo ? null
+            }:
+            let
+              vendorS7d = pkgs.callPackage ./nix/coreelec-s7d-vendor.nix { };
+              sys = inputs.nixpkgs.lib.nixosSystem {
+                system = "aarch64-linux";
+                specialArgs = {
+                  inherit lumonServer lumonShell lumonUi;
+                };
+                modules = [
+                  ./nix/nixos/configuration.nix
+                  ({ lib, ... }: lib.mkIf (extraLogos != null) {
+                    services.lumon.extraLogos = extraLogos;
+                  })
+                ] ++ extraModules;
+              };
+            in
+            pkgs.callPackage ./nix/nixos/usb-image.nix {
+              toplevel = sys.config.system.build.toplevel;
+              vendorKernel = if vendorKernel != null then vendorKernel else vendorS7d.kernel;
+              vendorDtb = if vendorDtb != null then vendorDtb else vendorS7d.dtb;
+              vendorModulesFirmware = if vendorModulesFirmware != null then vendorModulesFirmware else vendorS7d.modulesFirmware;
+              vframeDmabufKo = if vframeDmabufKo != null then vframeDmabufKo else vendorS7d.vframeDmabuf;
+              inherit extraBootFiles;
+            };
+        };
+      };
     });
 }

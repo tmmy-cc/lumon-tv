@@ -5,6 +5,7 @@ members = ["crates/jellyfin", "crates/server", "crates/aml", "crates/ratings", "
 [workspace.package]
 edition = "2021"
 license = "GPL-2.0-only"
+authors = ["Thomas Stahl <me@tmmy.cc>"]
 
 # The server is a single small binary: size first, then speed.
 [profile.release]

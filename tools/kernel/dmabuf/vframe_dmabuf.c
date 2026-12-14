@@ -432,3 +432,4 @@ module_init(vfd_init);
 module_exit(vfd_exit);
 MODULE_DESCRIPTION("The planes of the frame on the video layer as dma-bufs");
 MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Thomas Stahl <me@tmmy.cc>");

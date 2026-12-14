@@ -9,6 +9,14 @@
 
 let
   cfg = config.services.lumon;
+  webRoot =
+    if cfg.extraLogos == null then cfg.uiPackage else
+    pkgs.runCommand "lumon-ui-with-logos" { } ''
+      cp -r ${cfg.uiPackage} $out
+      chmod -R u+w $out
+      mkdir -p $out/logos
+      cp -r ${cfg.extraLogos}/. $out/logos/
+    '';
 in
 {
   options.services.lumon = {
@@ -27,6 +35,12 @@ in
     uiPackage = lib.mkOption {
       type = lib.types.package;
       description = "Built React UI directory served by lumon-server.";
+    };
+
+    extraLogos = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Optional directory of extra format logo SVGs/PNGs overlaid into web/logos/.";
     };
 
     port = lib.mkOption {
@@ -187,7 +201,7 @@ in
       after = [ "local-fs.target" "network.target" "lumon-video-glass.service" ];
       environment = {
         LUMON_BIND = "127.0.0.1:${toString cfg.port}";
-        LUMON_WEB = "${cfg.uiPackage}";
+        LUMON_WEB = "${webRoot}";
         LUMON_SETTINGS = "${cfg.dataDir}/settings.json";
         LUMON_CACHE = "${cfg.dataDir}/library-cache.json";
         LUMON_ART = "${cfg.dataDir}/art";

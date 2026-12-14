@@ -1,0 +1,31 @@
+# Third-Party Notices and Attribution
+
+Lumon TV is Copyright (C) 2026 Thomas Stahl <me@tmmy.cc> and licensed under the
+GNU General Public License v2.0 only (`GPL-2.0-only`, see `LICENSE`).
+
+This repository includes or builds upon the following third-party works, whose
+original authors and licenses are preserved and acknowledged below:
+
+## matroska-demuxer (`third_party/matroska-demuxer`)
+- Upstream: https://github.com/hasenbanck/matroska-demuxer (v0.8.1, with local seek patch documented in `third_party/matroska-demuxer/PATCHES.md`)
+- Author: hasenbanck and contributors
+- License: Triple-licensed under Zlib OR MIT OR Apache-2.0 (see `LICENSE-ZLIB`, `LICENSE-MIT`, `LICENSE-APACHE` in `third_party/matroska-demuxer/`)
+
+## Inter font (`ui/public/fonts/Inter-*.ttf`)
+- Upstream: https://rsms.me/inter/
+- Author: Rasmus Andersson (The Inter Project Authors)
+- License: SIL Open Font License 1.1 (`OFL-1.1`)
+
+## WPE WebKit patches (`tools/webkit/patches/`)
+- Target upstream: WPE WebKit 2.54.3 (https://wpewebkit.org/)
+- Upstream license: LGPL-2.1-or-later and BSD-2-Clause
+- Only patch files are distributed in this repository; WPE WebKit itself is fetched and built from upstream sources by Nix.
+
+## Lumon Kodi skin (design inspiration)
+- The visual design takes inspiration from the GPL-2.0-only Lumon Kodi skin.
+
+## Proprietary / vendor components (NOT distributed in this repository)
+- `libMali` (Mali-G310 Valhall userspace driver): required locally via Nix `requireFile` (`nix/mali-g310.nix`); not distributed.
+- `libamcodec` (Amlogic hardware codec libraries): fetched from upstream CoreELEC sources at build time (`nix/libamcodec.nix`, `license = unfree`); not distributed.
+- CoreELEC S7D vendor kernel, DTB, and kernel modules/firmware: required locally via Nix `requireFile` (`nix/coreelec-s7d-vendor.nix`); not distributed.
+- Trademarked format logos (`ui/public/logos/`): not distributed; the UI renders built-in fallback marks.

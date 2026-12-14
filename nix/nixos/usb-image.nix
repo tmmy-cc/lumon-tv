@@ -1,11 +1,17 @@
-# Builds the U-Boot boot scripts (aml_autoscript, cfgload), a minimal BusyBox stage-1 initrd
-# that mounts LABEL=LUMONBOOT (ro), loop-mounts rootfs.sqsh (ro) beneath a tmpfs overlayfs
-# and switches to NixOS systemd, and the minified NixOS rootfs tarball.
-# Combined with CoreELEC's vendor kernel, DTB, modules and firmware by tools/nixos/build-usb-image.sh
-# to produce a low-wear USB-flashable raw disk image for the Amlogic S7D box.
+# Pure Nix derivation that builds the complete, ready-to-flash Amlogic S7D USB disk image
+# ($out/lumon-s7d-usb.img):
+#   - Partition 1 (LUMONBOOT, FAT32, ro): U-Boot aml_autoscript & cfgload, repacked kernel.img
+#     (CoreELEC 5.15 kernel + static BusyBox stage-1 initrd), dtb.img, zstd-compressed read-only
+#     SquashFS rootfs (rootfs.sqsh), and any extraBootFiles supplied by downstream callers.
+#   - Partition 2 (LUMONDATA, 256 MiB ext4): persistent /var/lib/lumon (settings, art, SSH keys).
 { lib
 , pkgs
 , toplevel
+, vendorKernel
+, vendorDtb
+, vendorModulesFirmware
+, vframeDmabufKo ? null
+, extraBootFiles ? { }
 }:
 
 let
@@ -94,7 +100,7 @@ let
     exec switch_root /mnt /nix/var/nix/profiles/system/init
   '';
 
-  # Static BusyBox initrd (~1.5 MB) to replace CoreELEC's squashfs initramfs inside kernel.img.
+  # Static BusyBox initrd (~850 KB) replacing CoreELEC's squashfs initramfs inside kernel.img.
   stage1Initrd = pkgs.runCommand "lumon-stage1-initrd.cpio.gz"
     {
       nativeBuildInputs = [ pkgs.cpio pkgs.gzip ];
@@ -102,40 +108,115 @@ let
     mkdir -p root/bin root/dev root/proc root/sys root/boot root/ro root/rw root/mnt
     cp ${pkgs.pkgsStatic.busybox}/bin/busybox root/bin/busybox
     chmod 755 root/bin/busybox
-    for applet in sh mount mkdir sleep seq blkid losetup grep uname insmod switch_root echo; do
+    for applet in sh mount mkdir sleep seq blkid switch_root echo losetup grep uname insmod; do
       ln -s busybox root/bin/$applet
     done
     cp ${stage1Init} root/init
     chmod 755 root/init
     (cd root && find . -print0 | cpio --null -o -H newc --owner 0:0 | gzip -9n) > $out
   '';
+
+  copyExtraBootFiles = lib.concatStringsSep "\n" (lib.mapAttrsToList
+    (name: src: "cp ${lib.escapeShellArg (toString src)} \"$work/boot/${name}\"")
+    extraBootFiles);
 in
-pkgs.runCommand "lumon-nixos-bundle"
+pkgs.runCommand "lumon-s7d-usb-image"
 {
   nativeBuildInputs = [
     pkgs.ubootTools
     pkgs.gnutar
     pkgs.gzip
+    pkgs.python3
+    pkgs.dosfstools
+    pkgs.mtools
+    pkgs.e2fsprogs
+    pkgs.util-linux
+    pkgs.squashfsTools
   ];
 } ''
-  mkdir -p $out/boot
+  set -euo pipefail
+  work=$(mktemp -d)
+  mkdir -p "$work/boot" "$work/root/nix/var/nix/profiles" "$work/root/sbin" "$work/root/etc" "$work/root/boot" "$work/root/var/lib/lumon" "$out"
 
+  # 1. U-Boot scripts
   mkimage -A arm64 -O linux -T script -C none -n "Lumon aml_autoscript" \
-    -d ${amlAutoscriptSrc} $out/boot/aml_autoscript
+    -d ${amlAutoscriptSrc} "$work/boot/aml_autoscript"
   mkimage -A arm64 -O linux -T script -C none -n "Lumon cfgload" \
-    -d ${cfgloadSrc} $out/boot/cfgload
-  cp ${stage1Initrd} $out/boot/initrd.cpio.gz
+    -d ${cfgloadSrc} "$work/boot/cfgload"
 
-  # Pack the minimal NixOS rootfs closure with /nix/var/nix/profiles/system and /sbin/init.
-  mkdir -p root/nix/var/nix/profiles root/sbin root/etc root/boot root/var/lib/lumon
-  ln -s ${toplevel} root/nix/var/nix/profiles/system
-  ln -s /nix/var/nix/profiles/system/init root/sbin/init
-  touch root/etc/NIXOS
+  # 2. Repack CoreELEC Android boot.img with the 5.15 kernel and our BusyBox stage-1 initrd
+  python3 - "$work/boot/kernel.img" "${vendorKernel}" "${stage1Initrd}" <<'PY'
+import struct, sys
+out_path, src_path, initrd_path = sys.argv[1], sys.argv[2], sys.argv[3]
+src = open(src_path, "rb").read()
+assert src[:8] == b"ANDROID!", "expected Android boot image"
+ksize, kaddr, rsize, raddr, ssize, saddr, tags, page_sz = struct.unpack_from("<8I", src, 8)
+align = lambda n: (n + page_sz - 1) // page_sz * page_sz
+kernel = src[page_sz : page_sz + ksize]
+initrd = open(initrd_path, "rb").read()
+hdr = bytearray(src[:page_sz])
+struct.pack_into("<I", hdr, 16, len(initrd))
+with open(out_path, "wb") as f:
+    f.write(hdr)
+    f.write(kernel + b"\x00" * (align(len(kernel)) - len(kernel)))
+    f.write(initrd + b"\x00" * (align(len(initrd)) - len(initrd)))
+print(f"repacked kernel.img: kernel={len(kernel)} bytes, initrd={len(initrd)} bytes")
+PY
 
-  tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
-    -cf - -C root . -C / $(sed 's|^/||' ${closure}/store-paths) \
-    | gzip -9n > $out/lumon-nixos-rootfs.tar.gz
+  # 3. Assemble zstd-compressed read-only SquashFS rootfs (NixOS closure + vendor modules/firmware + vframe_dmabuf.ko)
+  ln -s ${toplevel} "$work/root/nix/var/nix/profiles/system"
+  ln -s /nix/var/nix/profiles/system/init "$work/root/sbin/init"
+  touch "$work/root/etc/NIXOS"
+  while IFS= read -r store_path; do
+    mkdir -p "$work/root$(dirname "$store_path")"
+    cp -a "$store_path" "$work/root$store_path"
+  done < ${closure}/store-paths
 
-  cp ${closure}/store-paths $out/store-paths
-  echo ${toplevel} > $out/toplevel
+  tar -xzf "${vendorModulesFirmware}" -C "$work/root"
+  ${lib.optionalString (vframeDmabufKo != null) ''
+    kver=$(ls "$work/root/lib/modules" | head -n 1)
+    mkdir -p "$work/root/lib/modules/$kver/extra"
+    cp "${vframeDmabufKo}" "$work/root/lib/modules/$kver/extra/vframe_dmabuf.ko"
+  ''}
+
+  mksquashfs "$work/root" "$work/boot/rootfs.sqsh" \
+    -comp zstd -Xcompression-level 15 -noappend -all-root -no-progress
+
+  # 4. Partition 1: auto-sized FAT32 LUMONBOOT (+64 MiB headroom)
+  cp "${vendorDtb}" "$work/boot/dtb.img"
+  ${copyExtraBootFiles}
+
+  boot_bytes=0
+  for f in "$work/boot/"*; do
+    sz=$(stat -c %s "$f")
+    boot_bytes=$((boot_bytes + sz))
+  done
+  boot_mb=$(( (boot_bytes + 1048575) / 1048576 + 64 ))
+  truncate -s "''${boot_mb}M" "$work/boot.fat"
+  mkfs.vfat -F 32 -n LUMONBOOT "$work/boot.fat" >/dev/null
+  for f in "$work/boot/"*; do
+    mcopy -i "$work/boot.fat" "$f" "::/$(basename "$f")"
+  done
+
+  # 5. Partition 2: 256 MiB persistent ext4 LUMONDATA (/var/lib/lumon)
+  data_mb=256
+  mkdir -p "$work/data/art" "$work/data/ssh"
+  chmod 0700 "$work/data/ssh"
+  truncate -s "''${data_mb}M" "$work/data.ext4"
+  mkfs.ext4 -q -L LUMONDATA -d "$work/data" "$work/data.ext4"
+
+  # 6. Assemble MBR disk image: 4 MiB gap + boot_mb FAT32 + data_mb ext4
+  boot_sectors=$((boot_mb * 2048))
+  part2_start=$((8192 + boot_sectors))
+  total_mb=$((4 + boot_mb + data_mb))
+  img="$out/lumon-s7d-usb.img"
+  truncate -s "''${total_mb}M" "$img"
+  sfdisk "$img" >/dev/null <<EOF
+label: dos
+start=8192, size=''${boot_sectors}, type=c, bootable
+start=''${part2_start}, type=83
+EOF
+  dd if="$work/boot.fat" of="$img" bs=1M seek=4 conv=notrunc status=none
+  dd if="$work/data.ext4" of="$img" bs=1M seek=$((4 + boot_mb)) conv=notrunc status=none
+  ls -lh "$img"
 ''

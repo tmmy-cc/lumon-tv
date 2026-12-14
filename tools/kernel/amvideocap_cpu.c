@@ -408,3 +408,4 @@ module_init(cap_init);
 module_exit(cap_exit);
 MODULE_DESCRIPTION("CPU read of the frame on the video layer");
 MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Thomas Stahl <me@tmmy.cc>");
