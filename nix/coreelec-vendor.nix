@@ -1,52 +1,58 @@
-# Extracts Amlogic vendor firmware and the 5 Mali GPU userspace libraries from the
-# official public CoreELEC Amlogic-no release tarball.
-# Kernel, device trees, and kernel modules are built from source in Nix.
+# Fetches Amlogic Mali r44p0 userspace libraries (from CoreELEC/opengl-meson) and
+# Broadcom/WLAN firmware (from CoreELEC/brcmfmac_sdio-firmware-aml and LibreELEC/wlan-firmware)
+# directly, without downloading a full CoreELEC release image.
 { lib
 , stdenv
-, fetchurl
-, squashfsTools
 , gnutar
+, gzip
 }:
 
 let
-  release = "22.0-Piers_rc2";
-  prefix = "CoreELEC-Amlogic-no.aarch64-${release}";
+  openglMesonSrc = builtins.fetchurl {
+    url = "https://github.com/CoreELEC/opengl-meson/archive/2e7fc9325857953a3ced495b752d42e055bc9ddc.tar.gz";
+    sha256 = "sha256-1cVsLmq7YJb+HRbN6pWsLGiacSOL5AixsFgAxoZ8v+A=";
+  };
+
+  brcmfmacFirmwareSrc = builtins.fetchurl {
+    url = "https://github.com/CoreELEC/brcmfmac_sdio-firmware-aml/archive/6470abe10f2f1f2623914ee19dde5f22201b2231.tar.gz";
+    sha256 = "sha256-XpZ0YI8jYgXIu9fBCD58/zW86QIYY3gmMTss2T496jo=";
+  };
+
+  wlanFirmwareSrc = builtins.fetchurl {
+    url = "https://github.com/LibreELEC/wlan-firmware/archive/c0ad2587a8037ca430fd887602bd739d769fdbc5.tar.gz";
+    sha256 = "sha256-zQGaIJ8d0MdsqpzzgiMehu8H5ESP88gbPR12tr3mymc=";
+  };
 in
 stdenv.mkDerivation {
   pname = "coreelec-vendor";
-  version = release;
-
-  src = fetchurl {
-    url = "https://github.com/CoreELEC/CoreELEC/releases/download/${release}/${prefix}.tar";
-    hash = "sha256-yr+Ir6KbEG+ETRRRDxopI5A0yBcbtfN8rT9K+qYgBFo=";
-  };
+  version = "r44p0-2e7fc93";
 
   dontUnpack = true;
-  nativeBuildInputs = [ squashfsTools gnutar ];
+  nativeBuildInputs = [ gnutar gzip ];
 
   installPhase = ''
     runHook preInstall
     work=$(mktemp -d)
-    mkdir -p "$out/lib"
+    mkdir -p "$out/lib" "$out/firmware" "$work/mali" "$work/brcm" "$work/wlan"
 
-    tar -xf "$src" -C "$work" "${prefix}/target/SYSTEM"
+    tar -xzf ${openglMesonSrc} -C "$work/mali" --strip-components=1
+    cp -p "$work/mali/lib/arm64/gondul/r44p0/wayland/libMali_dmaheap.so" "$out/lib/libMali.gondul.g12b.so"
+    cp -p "$work/mali/lib/arm64/gondul/r44p0/wayland/libMali_r1p0_dmaheap.so" "$out/lib/libMali.gondul.so"
+    cp -p "$work/mali/lib/arm64/dvalin/r44p0/wayland/libMali_dmaheap.so" "$out/lib/libMali.dvalin.so"
+    cp -p "$work/mali/lib/arm64/valhall/r44p0/wayland/libMali_g57_dmaheap.so" "$out/lib/libMali.valhall.g57.so"
+    cp -p "$work/mali/lib/arm64/valhall/r44p0/wayland/libMali_g310_dmaheap.so" "$out/lib/libMali.valhall.g310.so"
 
-    unsquashfs -d "$work/sqsh" -no-progress "$work/${prefix}/target/SYSTEM" \
-      usr/lib/kernel-overlays/base/lib/firmware \
-      usr/lib/libMali.dvalin.so \
-      usr/lib/libMali.gondul.g12b.so \
-      usr/lib/libMali.gondul.so \
-      usr/lib/libMali.valhall.g57.so \
-      usr/lib/libMali.valhall.g310.so
+    tar -xzf ${wlanFirmwareSrc} -C "$work/wlan" --strip-components=1
+    cp -a "$work/wlan/firmware/." "$out/firmware/"
 
-    cp "$work/sqsh/usr/lib/libMali."*.so "$out/lib/"
-    cp -a "$work/sqsh/usr/lib/kernel-overlays/base/lib/firmware" "$out/firmware"
+    tar -xzf ${brcmfmacFirmwareSrc} -C "$work/brcm" --strip-components=1
+    cp -a "$work/brcm/firmware/." "$out/firmware/"
 
     runHook postInstall
   '';
 
   meta = {
-    description = "Amlogic firmware and Mali GPU userspace libraries from CoreELEC";
+    description = "Amlogic Mali r44p0 userspace libraries and wireless firmware";
     license = lib.licenses.unfree;
     platforms = [ "aarch64-linux" ];
   };
