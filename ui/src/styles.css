@@ -138,15 +138,18 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .bar.f .nib { background: #ff9f0a; }
 .times { position: absolute; top: 970px; font: 500 28px/40px Inter; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 
-.menu { position: absolute; right: 110px; top: 150px; width: 640px; border-radius: 28px; background: rgba(18, 21, 28, 0.94); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.14), inset 0 2px 0 rgba(255,255,255,0.22); animation: menuIn 320ms var(--ease) both; }
+.menu { position: absolute; right: 110px; top: 150px; width: 760px; border-radius: 36px; background: rgba(18, 21, 28, 0.94); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.14), inset 0 2px 0 rgba(255,255,255,0.22); animation: menuIn 320ms var(--ease) both; }
 @keyframes menuIn { from { opacity: 0; transform: translate3d(40px, 0, 0); } to { opacity: 1; transform: none; } }
-.menu .head { height: 84px; padding: 0 40px; display: flex; align-items: center; font: 600 34px/48px Inter; }
-.menu .row-item { position: absolute; left: 24px; width: 592px; height: 76px; border-radius: 38px; transition: background-color 160ms; }
+.menu .head { height: 84px; padding: 0 36px; display: flex; align-items: center; font: 600 34px/48px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .row-item { position: absolute; left: 0; width: 100%; height: 84px; border-radius: 42px; transition: background-color 160ms; }
 .menu .row-item.f { background: #fff; color: var(--focus-text); }
-.menu .row-item .lang { position: absolute; left: 72px; top: 9px; font: 600 28px/34px Inter; }
-.menu .row-item .detail-t { position: absolute; left: 72px; top: 42px; font: 500 22px/26px Inter; color: var(--text-mute); }
+.menu .row-item .lang { position: absolute; left: 36px; right: 36px; top: 10px; font: 600 28px/34px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .row-item.checked .lang { right: 76px; }
+.menu .row-item.solo .lang { top: 25px; }
+.menu .row-item .detail-t { position: absolute; left: 36px; right: 36px; top: 46px; font: 400 22px/28px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menu .row-item.checked .detail-t { right: 76px; }
 .menu .row-item.f .detail-t { color: rgba(11, 12, 16, 0.7); }
-.menu .row-item .check { position: absolute; left: 24px; top: 24px; width: 28px; height: 28px; background: currentColor; -webkit-mask: url(/glass/check_s.png) center / contain no-repeat; mask: url(/glass/check_s.png) center / contain no-repeat; }
+.menu .row-item .check { position: absolute; right: 30px; top: 28px; width: 28px; height: 28px; background: currentColor; -webkit-mask: url(/glass/check_s.png) center / contain no-repeat; mask: url(/glass/check_s.png) center / contain no-repeat; }
 
 /* ?still=1: no animations, for deterministic screenshots */
 .still *, .still *::before, .still *::after { animation: none !important; transition: none !important; }
@@ -166,7 +169,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .dialog { position: absolute; border-radius: 48px; background: rgb(28, 30, 38); box-shadow: 0 30px 90px rgba(0,0,0,0.55), inset 0 0 0 2px rgba(255,255,255,0.10); }
 .dialog.settings { left: 190px; top: 70px; width: 1540px; height: 940px; }
 .dialog.power { left: 560px; top: 250px; width: 800px; height: 600px; }
-.dialog .stitle { position: absolute; left: 60px; top: 40px; font: 700 54px/66px Inter; }
+.dialog .stitle { position: absolute; left: 60px; right: 60px; top: 40px; font: 700 54px/66px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dialog .stitle .sub { font-weight: 500; color: var(--text-dim); }
 .dialog .sview { position: absolute; left: 40px; top: 140px; width: 1460px; overflow: hidden; }
 .dialog .slist, .dialog .plist { position: absolute; left: 0; top: 0; width: 1460px; transition: transform 200ms var(--ease); will-change: transform; }
@@ -174,7 +177,8 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .dialog .srow { position: absolute; left: 0; width: 100%; height: 92px; border-radius: 46px; }
 .dialog .srow.f { background: #fff; color: var(--focus-text); }
 .dialog .srow.off { opacity: 0.45; }
-.dialog .slabel { position: absolute; left: 48px; top: 8px; font: 600 34px/42px Inter; }
+.dialog .slabel { position: absolute; left: 48px; right: 260px; top: 8px; font: 600 34px/42px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dialog.power .slabel { right: 48px; }
 .dialog .sdesc { position: absolute; left: 48px; top: 50px; right: 260px; font: 400 23px/30px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dialog.power .sdesc { right: 48px; }
 .dialog .srow.f .sdesc { color: rgba(11, 12, 16, 0.7); }
@@ -190,9 +194,6 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .dialog .srow.f .svalue { color: rgba(11, 12, 16, 0.75); }
 .dialog .schev { position: absolute; right: 60px; top: 10px; font: 400 56px/70px Inter; color: var(--text-dim); }
 .dialog .srow.f .schev { color: rgba(11, 12, 16, 0.6); }
-.dialog .more { position: absolute; right: 70px; font: 400 40px/40px Inter; color: var(--text-mute); }
-.dialog .more.up { top: 96px; }
-.dialog .more.down { bottom: 86px; }
 .dialog .pbusy { position: absolute; left: 0; right: 0; top: 240px; text-align: center; font: 600 48px/60px Inter; }
 
 /* the power button at the right of the header */
@@ -234,7 +235,9 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .entry .entry-hint { position: absolute; left: 0; right: 0; top: 880px; text-align: center; font: 400 26px/34px Inter; color: var(--text-mute); white-space: pre; }
 
 /* ---------- player menus and subtitles ---------- */
-.menu .menu-view { position: absolute; left: 0; width: 100%; overflow: hidden; }
+.menu .menu-view { position: absolute; left: 24px; right: 24px; overflow: hidden; }
+.menu.scrollable .menu-view { right: 44px; }
+.menu.info .menu-view { left: 0; right: 0; }
 .menu .menu-list { position: absolute; left: 0; top: 0; width: 100%; transition: transform 200ms var(--ease); will-change: transform; }
 .menu .row-item.off { opacity: 0.45; }
 .menu .empty { position: absolute; left: 40px; top: 100px; font: 500 26px/34px Inter; color: var(--text-mute); }
@@ -305,7 +308,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .menu .row-item, .dialog .srow { background: rgba(255,255,255,0.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); }
 .menu .row-item.f, .dialog .srow.f { background: #fff; box-shadow: none; }
 /* on glass the secondary text is brighter than on the dark pages */
-.menu .row-item .detail-t, .dialog .sdesc, .dialog .sinfo, .dialog .svalue, .dialog .schev, .dialog .more, .menu .empty, .dialog .stitle .sub { color: rgba(245, 245, 247, 0.82); }
+.menu .row-item .detail-t, .dialog .sdesc, .dialog .sinfo, .dialog .svalue, .dialog .schev, .menu .empty, .dialog .stitle .sub { color: rgba(245, 245, 247, 0.82); }
 .menu .row-item.f .detail-t, .dialog .srow.f .sdesc, .dialog .srow.f .svalue, .dialog .srow.f .schev { color: rgba(11, 12, 16, 0.72); }
 .dialog-scrim { background: rgba(6, 7, 10, 0.78); }
 
@@ -319,12 +322,12 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .gb .glass { background: rgba(255,255,255,0.13); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.22), inset 0 1.5px 0 rgba(255,255,255,0.3); }
 .count, .seen { background: linear-gradient(180deg, rgba(255,255,255,0.20), rgba(255,255,255,0.09)), rgba(24, 28, 38, 0.80); color: var(--text); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.24), inset 0 1.5px 0 rgba(255,255,255,0.38); }
 
-/* the information window: plain lines of text and a scroll bar */
+/* the information window: plain lines of text and a shared scroll bar for all scrollable boxes */
 .menu.info .info-line { position: absolute; left: 40px; right: 52px; height: 46px; display: flex; gap: 24px; font: 500 25px/46px Inter; white-space: nowrap; }
 .menu.info .info-line .k { width: 190px; flex: none; color: rgba(245,245,247,0.72); }
 .menu.info .info-line .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-.menu.info .scrollbar { position: absolute; right: 22px; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.12); }
-.menu.info .scrollbar .thumb { position: absolute; left: 0; top: 0; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.8); transition: transform 220ms var(--ease); will-change: transform; }
+.scrollbar { position: absolute; right: 22px; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.12); }
+.scrollbar .thumb { position: absolute; left: 0; top: 0; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.8); transition: transform 220ms var(--ease); will-change: transform; }
 .menu.info { width: 800px; }
 .menu.info .info-line .k { width: 230px; }
 
@@ -351,8 +354,8 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 
 /* liquid glass: the shader draws the panel (the canvas is its first child); the tint and the rim of the CSS glass go away */
 .dialog.gl, .dialog.cg { background: transparent; box-shadow: 0 30px 90px rgba(0,0,0,0.45); }
-.dialog.gl .srow, .dialog.cg .srow { background: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22), inset 0 1px 0 rgba(255,255,255,0.35); }
-.dialog.gl .srow.f, .dialog.cg .srow.f { background: #fff; box-shadow: none; }
+.dialog.gl .srow, .dialog.cg .srow, .menu.gl .row-item, .menu.cg .row-item { background: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22), inset 0 1px 0 rgba(255,255,255,0.35); }
+.dialog.gl .srow.f, .dialog.cg .srow.f, .menu.gl .row-item.f, .menu.cg .row-item.f { background: #fff; box-shadow: none; }
 
 /* the player menu is glass over the video: the shader draws the panel */
 .menu.gl, .menu.cg { background: transparent; box-shadow: 0 20px 60px rgba(0,0,0,0.35); }

@@ -11,7 +11,7 @@ import { cssGlassOn, setCssGlassDim } from "./css-glass";
 import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt, setGlassDim, setGlassEnabled, useSnapshotGate } from "./glass-panel";
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
-import { INFO_LINES, infoScrollMax, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
+import { INFO_LINES, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
@@ -754,17 +754,30 @@ function GlassButton({ size, icon, left, top, focused, on, iconSize = 40 }: {
 
 const clockText = () => formatTime(new Date());
 
+/** Vertical scroll bar shared by all scrollable boxes when their content exceeds the visible height. */
+function Scrollbar({ total, visible, offset, top, track, right }: {
+  total: number; visible: number; offset: number; top: number; track: number; right?: number;
+}) {
+  const max = Math.max(0, total - visible);
+  if (max <= 0) return null;
+  const thumb = Math.max(40, Math.round((track * visible) / total));
+  const y = Math.round(((track - thumb) * clamp(offset, 0, max)) / max);
+  return (
+    <div className="scrollbar" style={{ top, height: track, ...(right != null ? { right } : {}) }}>
+      <div className="thumb" style={{ height: thumb, transform: `translate3d(0, ${y}px, 0)` }} />
+    </div>
+  );
+}
+
 /** The information about the playback as lines of text in a window with a scroll bar; down scrolls it smoothly. */
 function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?: string }[]; top: number }) {
   const line = 46;
   const shown = Math.min(INFO_LINES, Math.max(1, rows.length));
   const track = shown * line - 12;
-  const max = infoScrollMax(rows.length);
-  const thumb = max === 0 ? track : Math.max(40, Math.round((track * INFO_LINES) / rows.length));
   const kind = glassKind(glassSupported() ? "" : null, true);
   return (
     <div className={cx("menu info", kindClass(kind))} key="info" style={{ height: 84 + shown * line + 20 }}>
-      {kind === "shell" && <LiquidGlass src="" video radius={28} tick={shown} />}
+      {kind === "shell" && <LiquidGlass src="" video radius={36} tick={shown} />}
       <div className="head">{menuTitle("info")}</div>
       <div className="menu-view" style={{ top: 84, height: shown * line }}>
         <div className="menu-list" style={{ transform: `translate3d(0, ${-top * line}px, 0)` }}>
@@ -776,11 +789,7 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
           ))}
         </div>
       </div>
-      {max > 0 && (
-        <div className="scrollbar" style={{ top: 90, height: track }}>
-          <div className="thumb" style={{ height: thumb, transform: `translate3d(0, ${Math.round(((track - thumb) * top) / max)}px, 0)` }} />
-        </div>
-      )}
+      <Scrollbar total={rows.length} visible={INFO_LINES} offset={top} top={90} track={track} right={22} />
     </div>
   );
 }
@@ -852,7 +861,9 @@ function SettingsDialog({ s }: { s: State }) {
   const list = settingRows(s);
   const title = pageTitles[s.settingsPage];
   const pitch = 104;
+  const gap = 12;
   const visible = 6;
+  const viewHeight = visible * pitch - gap;
   const first = clamp(s.setRow - (visible - 2), 0, Math.max(0, list.length - visible));
   return (
     <div className="dialog-layer">
@@ -862,7 +873,7 @@ function SettingsDialog({ s }: { s: State }) {
         {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
-        <div className="sview" style={{ height: visible * pitch }}>
+        <div className="sview" style={{ height: viewHeight }}>
           <div className="slist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)` }}>
             {list.map((r, i) => {
               const locked = r.kind === "toggle" && !r.enabled || r.kind === "action" && !r.enabled;
@@ -884,8 +895,7 @@ function SettingsDialog({ s }: { s: State }) {
           </div>
         </div>
         <div className="sinfo">{capabilityLine(s)}</div>
-        {first > 0 && <div className="more up">⌃</div>}
-        {first + visible < list.length && <div className="more down">⌄</div>}
+        <Scrollbar total={list.length} visible={visible} offset={first} top={140} track={viewHeight} right={16} />
       </div>
       {s.kb && <Keyboard kb={s.kb} />}
     </div>
@@ -1096,9 +1106,13 @@ function Player({ s }: { s: State }) {
     moon: { size: 72, left: 1652, top: 768 }, info: { size: 72, left: 1738, top: 768 },
   };
   const menuList = s.menu ? menuRows(s.menu, menuContext(s)) : [];
-  const visibleRows = 6;
+  const visibleRows = 5;
+  const menuPitch = 96;
+  const menuGap = 12;
   const menuFirst = clamp(s.menuIdx - (visibleRows - 2), 0, Math.max(0, menuList.length - visibleRows));
   const shownRows = Math.max(1, Math.min(visibleRows, menuList.length));
+  const menuViewHeight = shownRows * menuPitch - menuGap;
+  const menuScrollable = menuList.length > visibleRows;
   return (
     <div className="page player">
       {!params.get("video") && (
@@ -1160,21 +1174,22 @@ function Player({ s }: { s: State }) {
         {s.menu && s.menu !== "info" && (() => {
           const kind = glassKind(glassSupported() ? "" : null, true);
           return (
-          <div className={cx("menu", kindClass(kind))} key={s.menu} style={{ height: 84 + shownRows * 76 + 20 }}>
-            {kind === "shell" && <LiquidGlass src="" video radius={28} tick={shownRows} />}
+          <div className={cx("menu", menuScrollable && "scrollable", kindClass(kind))} key={s.menu} style={{ height: 84 + menuViewHeight + 24 }}>
+            {kind === "shell" && <LiquidGlass src="" video radius={36} tick={shownRows} />}
             <div className="head">{menuTitle(s.menu)}</div>
             {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
-            <div className="menu-view" style={{ top: 84, height: shownRows * 76 }}>
-              <div className="menu-list" style={{ transform: `translate3d(0, ${-menuFirst * 76}px, 0)` }}>
+            <div className="menu-view" style={{ top: 84, height: menuViewHeight }}>
+              <div className="menu-list" style={{ transform: `translate3d(0, ${-menuFirst * menuPitch}px, 0)` }}>
                 {menuList.map((r, i) => (
-                  <div key={r.id} className={cx("row-item", s.menuIdx === i && "f", !r.enabled && !r.adjust && "off")} style={{ top: i * 76 }}>
-                    {r.check && <div className="check" />}
+                  <div key={r.id} className={cx("row-item", s.menuIdx === i && "f", r.check && "checked", !r.detail && "solo", !r.enabled && !r.adjust && "off")} style={{ top: i * menuPitch }}>
                     <div className="lang">{r.label}</div>
                     {r.detail && <div className="detail-t">{r.detail}</div>}
+                    {r.check && <div className="check" />}
                   </div>
                 ))}
               </div>
             </div>
+            <Scrollbar total={menuList.length} visible={visibleRows} offset={menuFirst} top={84} track={menuViewHeight} right={18} />
           </div>
           );
         })()}
