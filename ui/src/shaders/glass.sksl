@@ -25,33 +25,32 @@ float sdRound(float2 p, float2 half_size, float r) {
 // the disturbance: 0 at the inner border s = 0 with zero slope and zero curvature (no crease where the flat top meets the bevel), 1 at the outer
 // border s = 1
 const float LENS = 0.03;
+const float2 LIGHT = float2(-0.55228475, -0.83365502);
+
 float profile(float s) {
-  return 0.4 * s * s * s + 0.6 * pow(s, 8.0);
+  float s2 = s * s;
+  float s4 = s2 * s2;
+  return 0.4 * s2 * s + 0.6 * s4 * s4;
 }
 
 float3 bg(float2 at) {
   return backdrop.eval(at).rgb;
 }
 
-// a ring of taps around the position: the frost. The offsets are the golden angle spread evenly over the unit disc, written out so
-// that no tap needs a sin, a cos or a sqrt.
-float3 frosted7(float2 at, float radius) {
-  float3 sum = bg(at) * 2.0;
-  sum += bg(at + float2(0.28868, 0.00000) * radius);
-  sum += bg(at + float2(-0.36868, 0.33775) * radius);
-  sum += bg(at + float2(0.05643, -0.64303) * radius);
-  sum += bg(at + float2(0.46470, 0.60612) * radius);
-  sum += bg(at + float2(-0.85279, -0.15085) * radius);
-  sum += bg(at + float2(0.80783, -0.51388) * radius);
-  return sum / 8.0;
+// 5-tap golden-angle disc for the green channel frost; returns rgba so the caller reuses alpha without an extra tap.
+float4 frosted5(float2 at, float radius) {
+  float4 center = backdrop.eval(at);
+  float3 sum = center.rgb * 2.0;
+  sum += bg(at + float2(0.35, 0.24) * radius);
+  sum += bg(at + float2(-0.68, 0.16) * radius);
+  sum += bg(at + float2(0.54, -0.66) * radius);
+  sum += bg(at + float2(-0.22, -0.78) * radius);
+  return float4(sum * (1.0 / 6.0), center.a);
 }
 
-float3 frosted4(float2 at, float radius) {
-  float3 sum = bg(at);
-  sum += bg(at + float2(0.33694, 0.23051) * radius);
-  sum += bg(at + float2(-0.70003, 0.09981) * radius);
-  sum += bg(at + float2(0.57934, -0.70548) * radius);
-  return sum / 4.0;
+// 2-tap opposing frost for the dispersed red and blue channels.
+float3 frosted2(float2 at, float radius) {
+  return (bg(at + float2(0.45, 0.30) * radius) + bg(at + float2(-0.45, -0.30) * radius)) * 0.5;
 }
 
 half4 main(float2 coord) {
@@ -64,20 +63,24 @@ half4 main(float2 coord) {
   // the field of the disturbance comes from a corner radius that is at least the bevel: with a tighter corner the direction would
   // flip along the diagonals of the corners inside the zone where the picture is bent
   float rf = min(max(radius, bezel), min(hs.x, hs.y));
-  float df = sdRound(c, hs, rf);
-  float2 e = float2(1.5, 0.0);
-  float2 n = normalize(float2(sdRound(c + e.xy, hs, rf) - sdRound(c - e.xy, hs, rf),
-                              sdRound(c + e.yx, hs, rf) - sdRound(c - e.yx, hs, rf)) + 1e-4);   // outward
+  float2 q = abs(c) - hs + rf;
+  float df = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rf;
+  // Exact analytical outward normal of sdRound(c, hs, rf) without finite-difference SDF taps.
+  float2 gradAbs = max(q.x, q.y) > 0.0
+    ? normalize(max(q, 0.0) + 1e-5)
+    : (q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0));
+  float2 sgn = float2(c.x < 0.0 ? -1.0 : 1.0, c.y < 0.0 ? -1.0 : 1.0);
+  float2 n = gradAbs * sgn;
   float s = 1.0 - clamp(-df / bezel, 0.0, 1.0);          // 0 inside the inner border (flat top), 1 at the edge
+  float s2 = s * s;
   float bend = profile(s);
 
   // light from the top left: a bright thin rim, a soft one on the far side, a glow in the bevel
-  float2 light = normalize(float2(-0.55, -0.83));
-  float toward = dot(n, light);
+  float toward = dot(n, LIGHT);
   float rim = 1.0 - smoothstep(0.0, 3.2, -d);
   float rim2 = 1.0 - smoothstep(0.0, 9.0, -d);
   float glow = rim * (0.30 + 0.75 * max(toward, 0.0)) + rim * 0.20 * max(-toward, 0.0) + rim2 * 0.10 * max(toward, 0.0)
-             + pow(s, 3.0) * (0.06 + 0.12 * max(toward, 0.0))
+             + (s2 * s) * (0.06 + 0.12 * max(toward, 0.0))
              + 0.05 * (1.0 - smoothstep(0.0, 160.0, p.y)) * smoothstep(0.0, 6.0, -d);
 
   // the picture is seen from beyond the edge: at the rim it is pulled in from outside, the more the nearer the edge
@@ -86,26 +89,29 @@ half4 main(float2 coord) {
   // a gentle lens over the whole panel (the picture is a little larger inside it), as in glass.frag
   float2 at = coord - c * LENS;
   float3 col;
+  float cover;
   if (bend < 0.004) {
-    // the flat top: the picture is not disturbed and the frost is a pixel or two, which one tap gives
-    col = bg(at);
+    // the flat top: single texture fetch for both colour and backdrop coverage
+    float4 base = backdrop.eval(at);
+    col = base.rgb;
+    cover = base.a;
   } else if (bend < 0.08) {
     // the start of the bevel: shifted a little, the frost still small: one tap per channel
-    col = float3(bg(at + shift * (1.0 + disp)).r, bg(at + shift).g, bg(at + shift * (1.0 - disp)).b);
+    float4 g = backdrop.eval(at + shift);
+    col = float3(bg(at + shift * (1.0 + disp)).r, g.g, bg(at + shift * (1.0 - disp)).b);
+    cover = g.a;
   } else {
-    // the edge: the green channel with the full ring, red and blue, which carry the colour fringe, with a smaller one
-    col.r = frosted4(at + shift * (1.0 + disp), frost).r;
-    col.g = frosted7(at + shift, frost).g;
-    col.b = frosted4(at + shift * (1.0 - disp), frost).b;
+    // the edge: 5-tap frost on green and 2-tap frost on the dispersed red and blue channels
+    float4 g = frosted5(at + shift, frost);
+    col.r = frosted2(at + shift * (1.0 + disp), frost).r;
+    col.g = g.g;
+    col.b = frosted2(at + shift * (1.0 - disp), frost).b;
+    cover = g.a;
   }
   float3 tint = float3(0.05, 0.06, 0.09);
   col = mix(col, tint, look2.z);
-  col += look2.w;
-  col += glow;
-  // where nothing lies behind the element (a transparent page over the video layer) there is nothing to bend: a translucent dark panel with the
-  // same rim and glow, as the "none" source of glass.frag; where the backdrop is opaque this is the glass above
-  float cover = backdrop.eval(coord).a;
-  float body = 0.70 + 0.12 * s * s;
+  col += look2.w + glow;
+  float body = 0.70 + 0.12 * s2;
   float alpha_t = clamp(body + glow, 0.0, 1.0);
   float3 pre_t = min(float3(0.05) * body + float3(glow), float3(alpha_t));
   float3 pre_g = clamp(col, 0.0, 1.0);

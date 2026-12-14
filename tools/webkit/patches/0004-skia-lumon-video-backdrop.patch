@@ -130,7 +130,7 @@ Forwarded: not-needed
 +#endif // USE(COORDINATED_GRAPHICS) && USE(SKIA)
 --- /dev/null
 +++ b/Source/WebCore/platform/graphics/skia/LumonVideoBackdrop.cpp
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,430 @@
 +/*
 + * Copyright (C) 2026 Thomas Stahl <me@tmmy.cc>
 + *
@@ -452,8 +452,10 @@ Forwarded: not-needed
 +
 +    bool ok = false;
 +    if (yImage && uvImage) {
-+        const int w = static_cast<int>(msg.width);
-+        const int h = static_cast<int>(msg.height);
++        // Decode at half resolution for >960px frames (e.g. 1920x1080 -> 960x540): 4x fewer pixels
++        // through vframe.sksl and 4x shorter GrSyncCpu wait while staying sharp behind darkened glass.
++        const int w = static_cast<int>(msg.width > 960 ? msg.width / 2 : msg.width);
++        const int h = static_cast<int>(msg.height > 540 ? msg.height / 2 : msg.height);
 +        auto& surface = m_decodeSurfaces[slot];
 +        if (!surface || surface->width() != w || surface->height() != h) {
 +            auto outInfo = SkImageInfo::Make(w, h, kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
@@ -465,7 +467,12 @@ Forwarded: not-needed
 +            SkRuntimeShaderBuilder builder(effect);
 +            builder.child("ty") = yImage->makeShader(nearest);
 +            builder.child("tuv") = uvImage->makeShader(nearest);
-+            builder.uniform("geom") = SkV4 { static_cast<float>(msg.width), static_cast<float>(msg.height), static_cast<float>(texels), static_cast<float>(chromaRows) };
++            builder.uniform("geom") = SkV4 {
++                static_cast<float>(msg.width),
++                static_cast<float>(msg.height),
++                static_cast<float>(msg.width) / static_cast<float>(w),
++                static_cast<float>(msg.height) / static_cast<float>(h)
++            };
 +            builder.uniform("flags") = SkV4 { swapUv ? 1.f : 0.f, msg.range ? 1.f : 0.f, static_cast<float>(msg.matrix), static_cast<float>(msg.yEndian & 7) };
 +            builder.uniform("tone") = (msg.signal == 1) ? 1.f : 0.f;
 +

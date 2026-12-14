@@ -1,0 +1,26 @@
+Description: wpe-drm: cap DRM toplevel buffer to 1080p and hardware-scale via OSD0 on 4K modes
+Author: Thomas Stahl <me@tmmy.cc>
+Forwarded: not-needed
+---
+--- a/Source/WebKit/WPEPlatform/wpe/drm/WPEToplevelDRM.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/drm/WPEToplevelDRM.cpp
+@@ -51,9 +51,16 @@ static void wpeToplevelDRMConstructed(GObject* object)
+     auto* display = WPE_DISPLAY_DRM(wpe_toplevel_get_display(toplevel));
+     auto* screen = wpeDisplayDRMGetScreen(display);
+     auto* mode = wpeScreenDRMGetMode(WPE_SCREEN_DRM(screen));
+-    double scale = wpe_screen_get_scale(screen);
+-    wpe_toplevel_resized(toplevel, mode->hdisplay / scale, mode->vdisplay / scale);
+-    wpe_toplevel_scale_changed(toplevel, scale);
++    if (mode->hdisplay > 1920 || mode->vdisplay > 1080) {
++        // Render the UI at 1080p (1:1) and let the DRM primary plane hardware scaler
++        // upscale SRC 1920x1080 -> CRTC 3840x2160 at zero GPU cost.
++        wpe_toplevel_resized(toplevel, 1920, 1080);
++        wpe_toplevel_scale_changed(toplevel, 1.0);
++    } else {
++        double scale = wpe_screen_get_scale(screen);
++        wpe_toplevel_resized(toplevel, mode->hdisplay / scale, mode->vdisplay / scale);
++        wpe_toplevel_scale_changed(toplevel, scale);
++    }
+     wpe_toplevel_state_changed(toplevel, static_cast<WPEToplevelState>(WPE_TOPLEVEL_STATE_FULLSCREEN | WPE_TOPLEVEL_STATE_ACTIVE));
+ }
+ 
