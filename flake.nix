@@ -134,7 +134,7 @@
                   mediaModulesAml = media-modules-aml;
                   gpuAml = gpu-aml;
                   vframeDmabuf = vframe-dmabuf;
-                  vendorModulesFirmware = "${coreelecVendor}/modules-firmware.tar.gz";
+                  vendorFirmware = "${coreelecVendor}/firmware";
                 })
               ) amlogicDevices;
               lumon-usb-image = deviceImages.lumon-usb-image-s7d_s905x5m_xiaomi_3rd_gen;
@@ -277,7 +277,7 @@
             , gpuAml ? inputs.self.packages.aarch64-linux.gpu-aml
             , vframeDmabuf ? inputs.self.packages.aarch64-linux.vframe-dmabuf
             , dtb ? null
-            , vendorModulesFirmware ? null
+            , vendorFirmware ? null
             }:
             let
               devices = import ./nix/amlogic-devices.nix;
@@ -302,7 +302,7 @@
               toplevel = sys.config.system.build.toplevel;
               inherit kernel mediaModulesAml gpuAml vframeDmabuf extraKernelModules extraBootFiles;
               dtb = if dtb != null then dtb else "${kernel}/device_trees/${devInfo.dtb}";
-              vendorModulesFirmware = if vendorModulesFirmware != null then vendorModulesFirmware else "${coreelecVendor}/modules-firmware.tar.gz";
+              vendorFirmware = if vendorFirmware != null then vendorFirmware else "${coreelecVendor}/firmware";
             };
         };
       };

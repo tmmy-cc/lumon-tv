@@ -13,7 +13,7 @@
 , mediaModulesAml
 , gpuAml
 , vframeDmabuf
-, vendorModulesFirmware
+, vendorFirmware
 , extraKernelModules ? [ ]
 , extraBootFiles ? { }
 }:
@@ -189,11 +189,10 @@ PY
     cp -a "$store_path" "$work/root$store_path"
   done < ${closure}/store-paths
 
-  # Extract vendor firmware blobs only; all kernel modules come from Nix builds.
-  tar -xzf "${vendorModulesFirmware}" -C "$work/root" lib/firmware
-
+  # Copy vendor firmware blobs; all kernel modules come from Nix builds.
   kver=$(cat "${kernel}/kernel-release")
   mkdir -p "$work/root/lib/modules/$kver/extra" "$work/root/lib/firmware"
+  cp -a "${vendorFirmware}/." "$work/root/lib/firmware/"
   cp -a "${kernel}/lib/modules/$kver/." "$work/root/lib/modules/$kver/"
   chmod -R u+w "$work/root/lib/modules/$kver" "$work/root/lib/firmware"
   for modpkg in "${mediaModulesAml}" "${gpuAml}" "${vframeDmabuf}" ${lib.concatMapStringsSep " " (p: "\"${p}\"") extraKernelModules}; do
