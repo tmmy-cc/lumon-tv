@@ -1,45 +1,59 @@
-# CoreELEC S7D vendor boot artifacts (kernel, DTB, modules/firmware) and local vframe_dmabuf.ko,
-# required locally via nix-store --add-fixed sha256 so no vendor binaries are distributed in git.
-{ requireFile
+# Extracts Amlogic S7D vendor boot artifacts (kernel, DTB, kernel modules/firmware, and Mali-G310
+# userspace) directly from the official public CoreELEC Amlogic-no release tarball on GitHub.
+{ lib
+, stdenv
+, fetchurl
+, squashfsTools
+, gnutar
+, gzip
+, dtbName ? "s7d_s905x5m_xiaomi_3rd_gen.dtb"
 }:
 
-{
-  kernel = requireFile {
-    name = "kernel.img";
-    sha256 = "1acw7wr6pblfapydlx66gg1jxc4wj4hamlnhy5inmw6391l85cc8";
-    message = ''
-      CoreELEC's vendor kernel.img is not distributed. Copy it from an S7D box and add it to the Nix store:
-        scp root@coreelec.local:/flash/kernel.img .
-        nix-store --add-fixed sha256 kernel.img
-    '';
+let
+  release = "22.0-Piers_rc2";
+  prefix = "CoreELEC-Amlogic-no.aarch64-${release}";
+in
+stdenv.mkDerivation {
+  pname = "coreelec-s7d-vendor";
+  version = release;
+
+  src = fetchurl {
+    url = "https://github.com/CoreELEC/CoreELEC/releases/download/${release}/${prefix}.tar";
+    hash = "sha256-yr+Ir6KbEG+ETRRRDxopI5A0yBcbtfN8rT9K+qYgBFo=";
   };
 
-  dtb = requireFile {
-    name = "dtb.img";
-    sha256 = "0m5lqin241b40y3584h8b5kak8j6md67czfrddcbzn69523jx4ri";
-    message = ''
-      CoreELEC's S7D device tree dtb.img is not distributed. Copy it from an S7D box and add it to the Nix store:
-        scp root@coreelec.local:/flash/device_trees/s7d_s905x5m_xiaomi_3rd_gen.dtb dtb.img
-        nix-store --add-fixed sha256 dtb.img
-    '';
-  };
+  dontUnpack = true;
+  nativeBuildInputs = [ squashfsTools gnutar gzip ];
 
-  modulesFirmware = requireFile {
-    name = "modules-firmware.tar.gz";
-    sha256 = "06qg0s8x9734wacfqva1i7ii74axd0j4j8zqjzw7165iqi3jq45j";
-    message = ''
-      CoreELEC's /lib/modules and /lib/firmware archive is not distributed. Archive it from an S7D box and add it to the Nix store:
-        ssh root@coreelec.local 'tar -C / -czhf - lib/modules lib/firmware 2>/dev/null' > modules-firmware.tar.gz
-        nix-store --add-fixed sha256 modules-firmware.tar.gz
-    '';
-  };
+  installPhase = ''
+    runHook preInstall
+    work=$(mktemp -d)
+    mkdir -p "$out"
 
-  vframeDmabuf = requireFile {
-    name = "vframe_dmabuf.ko";
-    sha256 = "1kv5rl1v7qli98d2gnfa6izg06jkwkb2686vpx5iiv1vnlkpyc8i";
-    message = ''
-      Build vframe_dmabuf.ko and add it to the Nix store:
-        nix-store --add-fixed sha256 vframe_dmabuf.ko
-    '';
+    tar -xf "$src" -C "$work" \
+      "${prefix}/target/KERNEL" \
+      "${prefix}/target/SYSTEM" \
+      "${prefix}/3rdparty/bootloader/device_trees/${dtbName}"
+
+    cp "$work/${prefix}/target/KERNEL" "$out/kernel.img"
+    cp "$work/${prefix}/3rdparty/bootloader/device_trees/${dtbName}" "$out/dtb.img"
+
+    unsquashfs -d "$work/sqsh" -no-progress "$work/${prefix}/target/SYSTEM" \
+      usr/lib/kernel-overlays/base/lib/modules \
+      usr/lib/kernel-overlays/base/lib/firmware \
+      usr/lib/libMali.valhall.g310.so
+
+    cp "$work/sqsh/usr/lib/libMali.valhall.g310.so" "$out/libMali.valhall.g310.so"
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+      -C "$work/sqsh/usr/lib/kernel-overlays/base" -czf "$out/modules-firmware.tar.gz" \
+      lib/modules lib/firmware
+
+    runHook postInstall
+  '';
+
+  meta = {
+    description = "Amlogic S7D vendor kernel, DTB, modules, firmware and Mali-G310 library from CoreELEC";
+    license = lib.licenses.unfree;
+    platforms = [ "aarch64-linux" ];
   };
 }

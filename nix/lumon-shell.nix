@@ -19,7 +19,10 @@ rustPlatform.buildRustPackage {
   pname = "lumon-shell";
   version = "0.1.0";
   src = rustSource;
-  cargoLock.lockFile = ../Cargo.lock;
+  cargoLock = {
+    lockFile = ../Cargo.lock;
+    outputHashes."matroska-demuxer-0.8.1" = "sha256-xifmEUjB5+9EL7S3OE90ZUios4lBhz+BzxX5onvadm8=";
+  };
   cargoBuildFlags = [ "--package" "lumon-shell" ];
   doCheck = false;
   nativeBuildInputs = [ makeWrapper ];

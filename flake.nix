@@ -13,10 +13,14 @@
 
       perSystem = { pkgs, system, ... }:
         let
-          # What the Rust build needs: the workspace, the fixture of the demuxer tests and the GLSL of the glass, which lumon-shell includes.
+          # What the Rust build needs: the workspace and the SkSL shaders included by lumon-shell.
           rustSource = lib.fileset.toSource {
             root = ./.;
-            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./third_party ./ui/src/shaders ];
+            fileset = lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./ui/src/shaders ];
+          };
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            outputHashes."matroska-demuxer-0.8.1" = "sha256-xifmEUjB5+9EL7S3OE90ZUios4lBhz+BzxX5onvadm8=";
           };
 
           # The box is an aarch64 Linux machine; every other host cross-compiles for it.
@@ -47,7 +51,7 @@
             pname = "lumon-rust";
             version = "0.1.0";
             src = rustSource;
-            cargoLock.lockFile = ./Cargo.lock;
+            inherit cargoLock;
             cargoBuildFlags = [ "--package" "lumon-server" "--package" "aml" "--package" "lumon-shell-ultralight" "--package" "lumon-shell" "--package" "vframe-cap" "--package" "vframe-gl" ];
             doCheck = false; # the tests run natively, see checks.rust-tests
             nativeBuildInputs = [ pkgs.patchelf ];
@@ -73,8 +77,8 @@
           pkgsNix = import inputs.nixpkgs {
             inherit system;
             config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
+              "coreelec-s7d-vendor"
               "mali-g310"
-              "libMali.valhall.g310.so"
               "libamcodec"
             ];
           };
@@ -84,7 +88,8 @@
               # `tools/nix/linux-builder.sh cached-build` sets LUMON_CCACHE_DIR (the cache of the incremental build in the Docker volume);
               # evaluation stays pure without it, so the release build of the flake does not depend on the builder.
               ccacheDir = let dir = builtins.getEnv "LUMON_CCACHE_DIR"; in if dir == "" then null else dir;
-              mali-g310 = pkgsNix.callPackage ./nix/mali-g310.nix { };
+              coreelecVendor = pkgsNix.callPackage ./nix/coreelec-s7d-vendor.nix { };
+              mali-g310 = pkgsNix.callPackage ./nix/mali-g310.nix { inherit coreelecVendor; };
               libamcodec = pkgsNix.callPackage ./nix/libamcodec.nix { };
               # libepoxy opens libEGL.so.1 by the path it was built with: the vendor library of the box
               libepoxy = pkgsNix.libepoxy.overrideAttrs (_: {
@@ -105,7 +110,6 @@
                 inherit libamcodec rustSource;
                 lumon-ui = ui;
               };
-              vendorS7d = pkgsNix.callPackage ./nix/coreelec-s7d-vendor.nix { };
               lumon-nixos = inputs.nixpkgs.lib.nixosSystem {
                 system = "aarch64-linux";
                 specialArgs = {
@@ -119,10 +123,9 @@
               };
               lumon-usb-image = pkgsNix.callPackage ./nix/nixos/usb-image.nix {
                 toplevel = lumon-nixos.config.system.build.toplevel;
-                vendorKernel = vendorS7d.kernel;
-                vendorDtb = vendorS7d.dtb;
-                vendorModulesFirmware = vendorS7d.modulesFirmware;
-                vframeDmabufKo = vendorS7d.vframeDmabuf;
+                vendorKernel = "${coreelecVendor}/kernel.img";
+                vendorDtb = "${coreelecVendor}/dtb.img";
+                vendorModulesFirmware = "${coreelecVendor}/modules-firmware.tar.gz";
               };
               # coreutils for /usr/bin/env, which the supervisor of the box runs in its root file system
               closure = pkgsNix.closureInfo { rootPaths = [ lumon-shell-nix pkgsNix.coreutils ]; };
@@ -186,7 +189,7 @@
               pname = "lumon-rust-tests";
               version = "0.1.0";
               src = rustSource;
-              cargoLock.lockFile = ./Cargo.lock;
+              inherit cargoLock;
               doCheck = true;
             };
           };
@@ -233,7 +236,14 @@
           # Build a complete, ready-to-flash aarch64-linux USB image ($out/lumon-s7d-usb.img)
           # purely through Nix, with generic extension points (extraModules, extraLogos, extraBootFiles).
           mkLumonUsbImage =
-            { pkgs ? import inputs.nixpkgs { system = "aarch64-linux"; }
+            { pkgs ? import inputs.nixpkgs {
+                system = "aarch64-linux";
+                config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
+                  "coreelec-s7d-vendor"
+                  "mali-g310"
+                  "libamcodec"
+                ];
+              }
             , lumonServer ? inputs.self.packages.aarch64-linux.lumon-server-nix
             , lumonShell ? inputs.self.packages.aarch64-linux.lumon-shell-nix
             , lumonUi ? inputs.self.packages.aarch64-linux.ui
@@ -246,7 +256,7 @@
             , vframeDmabufKo ? null
             }:
             let
-              vendorS7d = pkgs.callPackage ./nix/coreelec-s7d-vendor.nix { };
+              coreelecVendor = pkgs.callPackage ./nix/coreelec-s7d-vendor.nix { };
               sys = inputs.nixpkgs.lib.nixosSystem {
                 system = "aarch64-linux";
                 specialArgs = {
@@ -262,11 +272,10 @@
             in
             pkgs.callPackage ./nix/nixos/usb-image.nix {
               toplevel = sys.config.system.build.toplevel;
-              vendorKernel = if vendorKernel != null then vendorKernel else vendorS7d.kernel;
-              vendorDtb = if vendorDtb != null then vendorDtb else vendorS7d.dtb;
-              vendorModulesFirmware = if vendorModulesFirmware != null then vendorModulesFirmware else vendorS7d.modulesFirmware;
-              vframeDmabufKo = if vframeDmabufKo != null then vframeDmabufKo else vendorS7d.vframeDmabuf;
-              inherit extraBootFiles;
+              vendorKernel = if vendorKernel != null then vendorKernel else "${coreelecVendor}/kernel.img";
+              vendorDtb = if vendorDtb != null then vendorDtb else "${coreelecVendor}/dtb.img";
+              vendorModulesFirmware = if vendorModulesFirmware != null then vendorModulesFirmware else "${coreelecVendor}/modules-firmware.tar.gz";
+              inherit vframeDmabufKo extraBootFiles;
             };
         };
       };

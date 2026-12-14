@@ -13,23 +13,18 @@ All logs (`journald` `Storage=volatile`, `lumon-shell` in `/run/lumon/`), `/tmp`
 
 ## Building
 
-1. Add the required CoreELEC vendor files (not distributed in git) to your local Nix store once:
-   ```bash
-   nix-store --add-fixed sha256 libMali.valhall.g310.so
-   nix-store --add-fixed sha256 kernel.img
-   nix-store --add-fixed sha256 dtb.img
-   nix-store --add-fixed sha256 modules-firmware.tar.gz
-   nix-store --add-fixed sha256 vframe_dmabuf.ko
-   ```
-2. Build the complete USB image purely through Nix:
-   ```bash
-   nix build .#packages.aarch64-linux.lumon-usb-image
-   ```
-   The ready-to-flash raw disk image is at `result/lumon-s7d-usb.img`.
+All vendor boot artifacts (kernel, DTB, kernel modules/firmware, and Mali-G310 userspace) are fetched automatically by Nix from CoreELEC's official `22.0-Piers_rc2` GitHub release tarball (`nix/coreelec-s7d-vendor.nix`) — no manual file copying is required:
 
-3. Flash to a USB thumb drive:
-   ```bash
-   sudo dd if=result/lumon-s7d-usb.img of=/dev/sdX bs=4M status=progress conv=fsync
-   ```
+```bash
+nix build .#packages.aarch64-linux.lumon-usb-image
+```
 
-Downstream flakes can customize the image via `lumon-tv.lib.mkLumonUsbImage` (`extraModules`, `extraLogos`, `extraBootFiles`).
+The ready-to-flash raw disk image is at `result/lumon-s7d-usb.img`.
+
+Flash to a USB thumb drive:
+
+```bash
+sudo dd if=result/lumon-s7d-usb.img of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+Downstream flakes can customize the image via `lumon-tv.lib.mkLumonUsbImage` (`extraModules`, `extraLogos`, `extraBootFiles`, `vframeDmabufKo`).

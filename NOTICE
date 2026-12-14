@@ -6,10 +6,10 @@ GNU General Public License v2.0 only (`GPL-2.0-only`, see `LICENSE`).
 This repository includes or builds upon the following third-party works, whose
 original authors and licenses are preserved and acknowledged below:
 
-## matroska-demuxer (`third_party/matroska-demuxer`)
-- Upstream: https://github.com/hasenbanck/matroska-demuxer (v0.8.1, with local seek patch documented in `third_party/matroska-demuxer/PATCHES.md`)
+## matroska-demuxer (Cargo dependency)
+- Upstream: https://github.com/hasenbanck/matroska-demuxer (v0.8.1, referenced via `[patch.crates-io]` fork `tmmy-cc/matroska-demuxer` with a 1-line `CueRelativePosition` fix)
 - Author: hasenbanck and contributors
-- License: Triple-licensed under Zlib OR MIT OR Apache-2.0 (see `LICENSE-ZLIB`, `LICENSE-MIT`, `LICENSE-APACHE` in `third_party/matroska-demuxer/`)
+- License: Triple-licensed under Zlib OR MIT OR Apache-2.0
 
 ## Inter font (`ui/public/fonts/Inter-*.ttf`)
 - Upstream: https://rsms.me/inter/
@@ -25,7 +25,6 @@ original authors and licenses are preserved and acknowledged below:
 - The visual design takes inspiration from the GPL-2.0-only Lumon Kodi skin.
 
 ## Proprietary / vendor components (NOT distributed in this repository)
-- `libMali` (Mali-G310 Valhall userspace driver): required locally via Nix `requireFile` (`nix/mali-g310.nix`); not distributed.
-- `libamcodec` (Amlogic hardware codec libraries): fetched from upstream CoreELEC sources at build time (`nix/libamcodec.nix`, `license = unfree`); not distributed.
-- CoreELEC S7D vendor kernel, DTB, and kernel modules/firmware: required locally via Nix `requireFile` (`nix/coreelec-s7d-vendor.nix`); not distributed.
+- CoreELEC S7D release (`nix/coreelec-s7d-vendor.nix`, `nix/mali-g310.nix`, `license = unfree`): fetched directly from CoreELEC's official GitHub release tarball at build time; not distributed in this repository.
+- `libamcodec` (`nix/libamcodec.nix`, `license = unfree`): fetched from upstream CoreELEC sources at build time; not distributed in this repository.
 - Trademarked format logos (`ui/public/logos/`): not distributed; the UI renders built-in fallback marks.

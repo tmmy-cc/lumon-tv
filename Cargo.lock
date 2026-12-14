@@ -626,6 +626,7 @@ checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 [[package]]
 name = "matroska-demuxer"
 version = "0.8.1"
+source = "git+https://github.com/tmmy-cc/matroska-demuxer?rev=fb078c501f53bb6e895c798f4b3407133436dc9c#fb078c501f53bb6e895c798f4b3407133436dc9c"
 
 [[package]]
 name = "memchr"
