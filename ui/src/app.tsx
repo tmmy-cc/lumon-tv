@@ -21,7 +21,7 @@ import { playerMarks, type Mark } from "./formats.ts";
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
 type Dialog = null | "settings" | "power" | "item";
-type SettingsPage = "menu" | "video" | "audio" | "playback" | "region" | "timezone" | "ratings" | "jellyfin" | "about";
+type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "region" | "timezone" | "ratings" | "jellyfin" | "about";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | MenuKind;
@@ -214,6 +214,7 @@ function homeKey(s: State, k: string): State {
 /** A row of the settings screen. A row the display or the receiver cannot do is shown but locked. */
 export type SettingRow =
   | { kind: "link"; id: SettingsPage; label: string; desc: string; value?: string }
+  | { kind: "info"; label: string; desc: string; value: string }
   | { kind: "choice"; key: keyof SettingsData; label: string; desc: string; value: string; options: { value: string; label: string }[] }
   | { kind: "pick"; key: keyof SettingsData; label: string; desc: string; value: string; checked: boolean }
   | { kind: "toggle"; key: keyof SettingsData; label: string; desc: string; value: boolean; enabled: boolean }
@@ -235,6 +236,7 @@ function settingRowsEn(s: State): SettingRow[] {
     kind: "number", key, label, desc: "Move left or right until the sound and the picture agree: a minus shows the picture earlier.", value: v[key] as number, min: -1000, max: 1000, step: 50, unit: "ms",
   });
   if (s.settingsPage === "about") return [];
+  if (s.settingsPage === "display") return displayCapabilityRows(d);
   if (s.settingsPage === "region") {
     const zone = v.timezone || t("Same as the box ({zone})", { zone: s.locale?.systemTimezone ?? "UTC" });
     return [
@@ -304,6 +306,7 @@ function settingRowsEn(s: State): SettingRow[] {
   return [
     { kind: "link", id: "video", label: "Video", desc: "Dolby Vision, HDR10+, liquid glass and how profile 7 files play." },
     { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
+    { kind: "link", id: "display", label: "Display capabilities", desc: "HDMI link, resolutions, colour depth, HDR, Dolby Vision and audio formats." },
     { kind: "link", id: "playback", label: "Playback", desc: t("A title counts as watched with {n}% or less left.", { n: v.watchedThresholdPct }) },
     { kind: "link", id: "region", label: "Region", desc: "Language, time zone, time and date formats." },
     { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
@@ -312,7 +315,75 @@ function settingRowsEn(s: State): SettingRow[] {
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", playback: "Playback", region: "Region", timezone: "Time zone", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
+function groupRates(modes: string[], prefix: string): string {
+  const rates = modes
+    .filter((m) => m.startsWith(prefix) && m.endsWith("hz"))
+    .map((m) => Number(m.slice(prefix.length, -2)))
+    .filter((n) => Number.isFinite(n) && n > 0)
+    .sort((a, b) => a - b);
+  return rates.length ? `${rates.join(", ")} Hz` : "—";
+}
+
+function formatColorDepths(depths: string[]): string {
+  const bySpace: Record<string, number[]> = {};
+  for (const entry of depths) {
+    const [space, bitsStr] = entry.split(",");
+    const bits = Number((bitsStr ?? "").replace("bit", ""));
+    if (!space || !Number.isFinite(bits)) continue;
+    const label = space === "rgb" ? "RGB" : `YCbCr ${space.slice(0, 1)}:${space.slice(1, 2)}:${space.slice(2, 3)}`;
+    (bySpace[label] ??= []).push(bits);
+  }
+  const order = ["RGB", "YCbCr 4:4:4", "YCbCr 4:2:2", "YCbCr 4:2:0"];
+  const parts = order
+    .filter((k) => bySpace[k]?.length)
+    .map((k) => `${k} ${bySpace[k].sort((a, b) => a - b).join("/")}-bit`);
+  return parts.length ? parts.join(" · ") : "—";
+}
+
+function formatDvMode(mode: string): string {
+  if (mode === "DV_RGB_444_8BIT") return "TV-Led RGB 8-bit";
+  if (mode === "DV_YCbCr_422_12BIT") return "Standard YCbCr 4:2:2 12-bit";
+  if (mode === "LL_YCbCr_422_12BIT") return "Low-Latency 4:2:2 12-bit";
+  if (mode === "LL_RGB_444_10BIT") return "Low-Latency RGB 10-bit";
+  if (mode === "LL_RGB_444_12BIT") return "Low-Latency RGB 12-bit";
+  return mode;
+}
+
+function displayCapabilityRows(d: DisplayData): SettingRow[] {
+  const h = d.hdmi;
+  const a = d.audio;
+  const deviceName = h?.productName ? (h.manufacturer ? `${h.productName} (${h.manufacturer})` : h.productName) : "—";
+  const deviceDesc = [h?.sinkType === "repeater" ? "AVR / Repeater" : h?.sinkType ? "Display / Sink" : "", h?.physicalSize ? `${h.physicalSize} mm` : ""].filter(Boolean).join(" · ") || "EDID sink information.";
+  const linkVal = h?.maxFrlRate ? `HDMI 2.1 (FRL ${h.maxFrlRate})` : h?.maxTmdsMhz ? `HDMI ${h.maxTmdsMhz >= 594 ? "2.0" : "1.4"} (${h.maxTmdsMhz} MHz)` : "—";
+  const linkDesc = h?.allm ? "Auto Low Latency Mode (ALLM) supported." : "TMDS / FRL bandwidth reported by EDID.";
+  const hdrList = [d.dolbyVision && "Dolby Vision", d.hdr10 && "HDR10", d.hdr10Plus && "HDR10+", d.hlg && "HLG"].filter(Boolean);
+  const dvVal = d.dolbyVision ? [h?.dvVersion, h?.dv4k60 ? "4K60" : null].filter(Boolean).join(" · ") || "Supported" : "Not supported";
+  const dvDesc = d.dolbyVision && h?.dvModes.length ? h.dvModes.map(formatDvMode).join(", ") : "Dolby Vision VSVDB capabilities.";
+  const uhdRates = groupRates(h?.modes ?? [], "2160p");
+  const dciRates = groupRates(h?.modes ?? [], "smpte");
+  const hdRates = groupRates(h?.modes ?? [], "1080p");
+  const audioList = [
+    a.pcmChannels ? `PCM ${a.pcmChannels} ch` : null,
+    a.truehd && "TrueHD / Atmos",
+    a.eac3 && "DD+ / Atmos",
+    a.ac3 && "AC-3",
+    a.dtsHd && "DTS-HD",
+    a.dts && "DTS",
+  ].filter(Boolean);
+  return [
+    { kind: "info", label: "Connected device", desc: deviceDesc, value: deviceName },
+    { kind: "info", label: "Current output", desc: "Active display mode and HDR signalling.", value: [h?.currentMode, h?.currentHdr].filter(Boolean).join(" · ") || "—" },
+    { kind: "info", label: "HDMI link", desc: linkDesc, value: linkVal },
+    { kind: "info", label: "HDR formats", desc: "Static and dynamic HDR transfer functions supported.", value: hdrList.length ? hdrList.join(", ") : "SDR only" },
+    { kind: "info", label: "Dolby Vision", desc: dvDesc, value: dvVal },
+    { kind: "info", label: "4K UHD modes", desc: dciRates !== "—" ? `4K DCI (SMPTE): ${dciRates}` : "Supported 3840×2160 refresh rates.", value: uhdRates },
+    { kind: "info", label: "1080p modes", desc: "Supported 1920×1080 progressive refresh rates.", value: hdRates },
+    { kind: "info", label: "Colour depth", desc: formatColorDepths(h?.colorDepths ?? []), value: h?.colorDepths.some((c) => c.includes("12bit")) ? "Up to 12-bit" : h?.colorDepths.some((c) => c.includes("10bit")) ? "Up to 10-bit" : "8-bit" },
+    { kind: "info", label: "HDMI audio", desc: h?.speakers.length ? `Speakers: ${h.speakers.join(", ")}` : "Audio formats accepted over HDMI.", value: audioList.length ? audioList.join(", ") : "—" },
+  ];
+}
+
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", region: "Region", timezone: "Time zone", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -802,6 +873,7 @@ function SettingsDialog({ s }: { s: State }) {
                   {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
                   {r.kind === "number" && <div className="svalue">‹ {r.min < 0 && r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
                   {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
+                  {r.kind === "info" && <div className="svalue">{r.value}</div>}
                   {r.kind === "link" && r.value && <div className="svalue linkvalue">{r.value}</div>}
                   {r.kind === "link" && <div className="schev">›</div>}
                   {r.kind === "choice" && <div className="svalue">‹ {r.options.find((o) => o.value === r.value)?.label ?? r.value} ›</div>}

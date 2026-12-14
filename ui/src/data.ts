@@ -288,7 +288,24 @@ export type SettingsData = {
 /** What the page needs besides the settings: the zone in effect, the box's own zone and the zones to choose from. */
 export type LocaleInfo = { timezone: string; systemTimezone: string; timezones: string[] };
 export type AudioCaps = { pcmChannels: number; ac3: boolean; eac3: boolean; dts: boolean; dtsHd: boolean; truehd: boolean };
-export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean; audio: AudioCaps };
+export type HdmiCaps = {
+  productName: string | null;
+  manufacturer: string | null;
+  sinkType: string | null;
+  physicalSize: string | null;
+  currentMode: string | null;
+  currentHdr: string | null;
+  maxTmdsMhz: number | null;
+  maxFrlRate: number;
+  allm: boolean;
+  dvVersion: string | null;
+  dv4k60: boolean;
+  dvModes: string[];
+  modes: string[];
+  colorDepths: string[];
+  speakers: string[];
+};
+export type DisplayData = { dolbyVision: boolean; hdr10: boolean; hdr10Plus: boolean; hlg: boolean; audio: AudioCaps; hdmi?: HdmiCaps };
 export type AccountData = { signedIn: boolean; url: string | null; user: string | null };
 
 export const defaultSettings: SettingsData = {
