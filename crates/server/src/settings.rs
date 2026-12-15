@@ -60,10 +60,10 @@ impl Default for Settings {
             passthrough_dts: true,
             passthrough_dts_hd: true,
             passthrough_truehd: true,
-            delay_ac3_ms: 250,
-            delay_eac3_ms: 250,
-            delay_dts_ms: -50,
-            delay_truehd_ms: 100,
+            delay_ac3_ms: 0,
+            delay_eac3_ms: 0,
+            delay_dts_ms: 0,
+            delay_truehd_ms: 0,
             subtitle_size: "medium".to_string(),
             watched_threshold_pct: 10,
             timezone: String::new(),
@@ -298,9 +298,9 @@ mod tests {
         std::fs::write(&path, r#"{"delayAc3Ms": 0, "delayEac3Ms": 100, "delayDtsMs": -300}"#).unwrap();
         let delays = |s: &Stored| (s.settings.delay_ac3_ms, s.settings.delay_eac3_ms, s.settings.delay_dts_ms, s.settings.delay_truehd_ms);
         let stored = Stored::load(&path);
-        assert_eq!(delays(&stored), (250, 350, -50, 100), "a delay that is not in the file has the default");
+        assert_eq!(delays(&stored), (250, 350, -50, 0), "a delay that is not in the file has the default");
         stored.save(&path).unwrap();
-        assert_eq!(delays(&Stored::load(&path)), (250, 350, -50, 100));
+        assert_eq!(delays(&Stored::load(&path)), (250, 350, -50, 0));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -334,7 +334,7 @@ mod tests {
         assert!(!base.merged(&json!({ "passthroughTruehd": false })).passthrough_truehd);
         assert_eq!(base.merged(&json!({ "delayDtsMs": -150 })).delay_dts_ms, -150);
         assert_eq!(base.merged(&json!({ "subtitleSize": "large" })).subtitle_size, "large");
-        assert_eq!(base.merged(&json!({ "delayDtsMs": "x" })).delay_dts_ms, -50, "a text is not a delay");
+        assert_eq!(base.merged(&json!({ "delayDtsMs": "x" })).delay_dts_ms, 0, "a text is not a delay");
         assert!(base.merged(&json!({ "dolbyVision": false, "hdr10Plus": false })).convert_dv_to_81 == false, "other keys stay");
         assert!(!base.merged(&json!({ "unknown": true })).convert_dv_to_81);
         assert!(!base.merged(&json!("nonsense")).convert_dv_to_81);

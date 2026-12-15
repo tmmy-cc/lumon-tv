@@ -311,7 +311,7 @@ export type AccountData = { signedIn: boolean; url: string | null; user: string 
 export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
-  delayAc3Ms: 250, delayEac3Ms: 250, delayDtsMs: -50, delayTruehdMs: 100,
+  delayAc3Ms: 0, delayEac3Ms: 0, delayDtsMs: 0, delayTruehdMs: 0,
   downmixStereo: false, nightMode: false, liquidGlass: true, glassDim: 0, subtitleSize: "medium", watchedThresholdPct: 10, timezone: "", language: "en", timeFormat: "12h", dateFormat: "mdy",
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
