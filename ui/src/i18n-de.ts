@@ -7,7 +7,7 @@ export const de: Record<string, string> = {
   "Loading…": "Lädt…", "Nothing here yet.": "Hier ist noch nichts.", "No favourites yet.": "Noch keine Favoriten.",
   // details and player
   "Play": "Abspielen", "Resume": "Fortsetzen", "Play from the beginning": "Von vorn abspielen", "Playing": "Läuft", "Paused": "Pausiert", "Ended": "Beendet", "Error": "Fehler",
-  "Ends at": "Endet um", "Skip recap": "Rückblick überspringen", "Skip intro": "Intro überspringen", "Next episode": "Nächste Folge", "episodes": "Folgen",
+  "Ends at": "Endet um", "Skip recap": "Rückblick überspringen", "Skip intro": "Intro überspringen", "Next episode": "Nächste Folge", "All seasons": "Alle Staffeln", "episodes": "Folgen",
   // item menu
   "Mark as watched": "Als gesehen markieren", "Mark as not seen": "Als nicht gesehen markieren", "Cancel": "Abbrechen", "Close this menu.": "Dieses Menü schließen.",
   "Forgets where you stopped.": "Vergisst, wo du aufgehört hast.", "Shows the title as unwatched again.": "Zeigt den Titel wieder als ungesehen.",
