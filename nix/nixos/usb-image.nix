@@ -44,7 +44,7 @@ let
     setenv frac_rate_policy "0"
     setenv consoleopt "console=tty0 no_console_suspend loglevel=3 vt.global_cursor_default=0"
     setenv rootopt "root=LABEL=LUMONBOOT rootwait ro init=/nix/var/nix/profiles/system/init"
-    setenv displayopt "vout=''${vout},dis frac_rate_policy=''${frac_rate_policy} hdmitx=''${hdmitx} hdr_policy=1"
+    setenv displayopt "vout=''${vout},dis frac_rate_policy=''${frac_rate_policy} hdmitx=''${hdmitx} hdr_policy=1 dolby_vision_on=0 dolby_status=0"
     if test "''${initrd_high}" != ""; then setenv logoaddr "logo_addr=''${initrd_high}"; fi
     if test "''${mac}" = "" && test "''${ethaddr}" != ""; then setenv localmac "mac=''${ethaddr}"; fi
     if test "''${loadaddr_kernel}" != ""; then setenv loadaddr_kernel "0x02000000"; setenv loadaddr "''${loadaddr_kernel}"; fi
