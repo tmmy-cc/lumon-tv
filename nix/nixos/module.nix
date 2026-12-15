@@ -49,6 +49,15 @@ in
       description = "Local TCP port on which lumon-server listens.";
     };
 
+    remotePort = lib.mkOption {
+      type = lib.types.nullOr lib.types.port;
+      default = null;
+      description = ''
+        TCP port on all interfaces that serves the phone remote (/remote/) and nothing else of the API.
+        Null keeps the remote off.
+      '';
+    };
+
     defaultMode = lib.mkOption {
       type = lib.types.str;
       default = "1080p60hz";
@@ -213,6 +222,8 @@ in
         LUMON_INITIAL_PAGE = "index.html?video=1&cssglass=1&nosplash=1";
         LUMON_SHELL_LOG = "/run/lumon/shell.log";
         XDG_CACHE_HOME = "/tmp/cache";
+      } // lib.optionalAttrs (cfg.remotePort != null) {
+        LUMON_REMOTE_BIND = "0.0.0.0:${toString cfg.remotePort}";
       };
       serviceConfig = {
         ExecStartPre = "-${pkgs.systemd}/bin/systemctl stop lumon-splash.service";

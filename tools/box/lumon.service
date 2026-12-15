@@ -6,6 +6,8 @@ Wants=network-online.target
 
 [Service]
 Environment=LUMON_BIND=127.0.0.1:8099
+# the phone remote, http://coreelec.local:8100/remote/: only its page and keys, none of the rest of the API
+Environment=LUMON_REMOTE_BIND=0.0.0.0:8100
 Environment=LUMON_WEB=/storage/wpe/storage/web
 Environment=LUMON_FIXTURES=/storage/wpe/storage/library.json
 Environment=LUMON_CACHE=/storage/wpe/storage/library-cache.json
