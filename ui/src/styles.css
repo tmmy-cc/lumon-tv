@@ -248,6 +248,8 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .subtitle-line.size-large { font-size: 62px; line-height: 76px; }
 .subtitle-picture { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
 .subtitle-picture img { position: absolute; object-fit: fill; }
+.player-prompt { right: 110px; bottom: 110px; z-index: 6; transition: bottom 260ms var(--ease), background-color 200ms, color 200ms, transform 200ms var(--ease); }
+.player-prompt.raised { bottom: 350px; }
 
 .empty-tab { position: absolute; left: 110px; top: 420px; font: 600 44px/56px Inter; color: var(--text-dim); }
 

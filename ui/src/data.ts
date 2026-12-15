@@ -34,6 +34,8 @@ export type Item = {
   /** Episodes: the series, season and episode, and the premiere date (`2026-11-24`). */
   /** The chapters of the file: start in milliseconds and name. */
   chapters?: { startMs: number; name: string }[];
+  /** Timed segments reported by Jellyfin's MediaSegments API (`intro`, `outro`, etc.). */
+  segments?: { kind: string; startMs: number; endMs: number }[];
   seriesId?: string;
   season?: number;
   episode?: number;
@@ -119,7 +121,7 @@ export async function loadRows(): Promise<void> {
 }
 
 /** A title with its tracks and, for a series, its episodes (`/api/item/:id`); null without a server. */
-export type Detail = { item: Item; episodes: Item[] };
+export type Detail = { item: Item; episodes: Item[]; nextEpisode?: Item | null };
 export async function loadDetail(id: string): Promise<Detail | null> {
   try {
     const response = await fetch(`${import.meta.env.BASE_URL}api/item/${encodeURIComponent(id)}`);

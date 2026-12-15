@@ -12,6 +12,7 @@ import { GlassCanvas, glassCapable, glassSupported, LiquidGlass, preloadGlassArt
 import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, languages, setLocale, t, type DateFormat, type Language, type TimeFormat } from "./locale";
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
+import { activePlayerPrompt, type PlayerPrompt } from "./player-prompts";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
@@ -63,7 +64,7 @@ export type State = {
   season: number | null;
   ep: number;
   osd: boolean;
-  pzone: "transport" | "scrub";
+  pzone: "transport" | "scrub" | "prompt";
   pidx: number;
   menu: Menu;
   menuIdx: number;
@@ -71,6 +72,10 @@ export type State = {
   playerCmd: PlayerCmd | null;
   /** The item that plays (an episode, not its series): its chapters and tracks. */
   playItem: Item | null;
+  /** The following episode of the series, when playing a TV show episode. */
+  nextEpisode: Item | null;
+  /** Prompts ("intro" / "next") the user dismissed during the current episode. */
+  dismissedPrompt: { intro?: boolean; next?: boolean };
   playing: boolean;
   pos: number;
   /** The server's playback status while a session runs; null without a server. */
@@ -104,7 +109,7 @@ export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
   zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
   detailId: "", detailZone: "button", detailBtn: 0, season: null, ep: 0,
-  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, playing: true, pos: 0.0006, live: null, seek: null,
+  osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, about: null, locale: null, save: null,
 });
@@ -114,13 +119,13 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 export type Action = { type: "key"; key: string } | { type: "text"; text: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean } | { type: "rows"; rows: Row[] };
 
 export function reducer(s: State, a: Action): State {
-  if (a.type === "set") return { ...s, ...a.patch };
+  if (a.type === "set") return syncPromptFocus(s, { ...s, ...a.patch });
   if (a.type === "watched") return markWatched(s, a.id, a.watched);
   if (a.type === "rows") return refreshRows(s, a.rows);
   // the phone remote sets the whole text of the open entry; Enter then finishes it, as after a physical keyboard
   if (a.type === "text") return s.kb ? { ...s, kb: { ...s.kb, text: a.text, physical: true } } : s;
   // with a live session the position comes from the server
-  if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
+  if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? syncPromptFocus(s, { ...s, pos: Math.min(1, s.pos + a.dt / 3600) }) : s;
   const k = a.key;
   if (s.kb) return keyboardStep(s, k);
   if (s.dialog === "power") return powerKey(s, k);
@@ -545,7 +550,50 @@ function detailKey(s: State, k: string): State {
   return s;
 }
 
-const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", detailBtn: 0, playId, osd: true, pzone: "transport", pidx: 3, menu: null, playerCmd: null, playItem: null, playing: true, pos: 0.0006, seek: null });
+const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", detailBtn: 0, playId, osd: true, pzone: "transport", pidx: 3, menu: null, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, seek: null });
+
+/** Finds the active in-player prompt ("Skip intro" or "Next episode") for the current playback position, unless dismissed. */
+export function currentPrompt(s: State): PlayerPrompt | null {
+  if (s.route !== "player") return null;
+  const durationMs = s.live?.durationMs ?? 0;
+  const positionMs = s.live?.positionMs ?? Math.round(s.pos * durationMs);
+  let nextEpisode = s.nextEpisode;
+  if (!nextEpisode && s.detail?.episodes?.length) {
+    const idx = s.detail.episodes.findIndex((e) => e.id === (s.playId || s.playItem?.id));
+    if (idx >= 0 && idx + 1 < s.detail.episodes.length) nextEpisode = s.detail.episodes[idx + 1];
+  }
+  const prompt = activePlayerPrompt({
+    item: s.playItem,
+    nextEpisode,
+    positionMs,
+    durationMs,
+    watchedThresholdPct: (s.settings ?? defaultSettings).watchedThresholdPct,
+  });
+  if (!prompt || s.dismissedPrompt[prompt.kind]) return null;
+  return prompt;
+}
+
+/** Moves focus onto a newly appeared prompt ("Skip intro" / "Next episode"), and returns to transport when it disappears. */
+function syncPromptFocus(prev: State, next: State): State {
+  if (next.route !== "player" || next.menu) return next;
+  const before = currentPrompt(prev);
+  const after = currentPrompt(next);
+  if (after && after.kind !== before?.kind) return { ...next, pzone: "prompt" };
+  if (!after && next.pzone === "prompt") return { ...next, pzone: "transport" };
+  return next;
+}
+
+/** Runs the focused player prompt: skips past an intro or starts the next episode. */
+function activatePrompt(s: State, prompt: PlayerPrompt): State {
+  if (prompt.kind === "intro") {
+    return { ...s, playerCmd: { type: "seek", ms: prompt.endMs }, dismissedPrompt: { ...s.dismissedPrompt, intro: true }, pzone: "transport" };
+  }
+  const detailId = prompt.episode.seriesId ?? s.detailId;
+  return {
+    ...startPlayer({ ...s, detailId }, prompt.episode.id),
+    watchReq: s.playItem ? { id: s.playItem.id, watched: true } : null,
+  };
+}
 
 /** Jumps by a number of seconds: the bar moves at once and the server is asked to follow. */
 const jump = (s: State, seconds: number): State => {
@@ -582,14 +630,25 @@ function playerKey(s: State, k: string): State {
     }
     return next;
   }
+  const prompt = currentPrompt(s);
   if (!s.osd) {
+    if (prompt) {
+      if (k === "Enter") return activatePrompt(s, prompt);
+      if (k === "Escape" || k === "Backspace") return { ...s, dismissedPrompt: { ...s.dismissedPrompt, [prompt.kind]: true }, pzone: "transport" };
+    }
     if (k === "Escape" || k === "Backspace") return { ...s, route: "detail" };
     // left and right skip with the overlay hidden, as on a remote; everything else only brings the overlay back
     if (k === "ArrowLeft") return { ...jump(s, -10), osd: true };
     if (k === "ArrowRight") return { ...jump(s, 30), osd: true };
-    return { ...s, osd: true };
+    return { ...s, osd: true, pzone: "transport" };
   }
   if (k === "Escape" || k === "Backspace") return { ...s, osd: false };
+  if (s.pzone === "prompt") {
+    if (!prompt) return { ...s, pzone: "transport" };
+    if (k === "Enter") return activatePrompt(s, prompt);
+    if (k === "ArrowDown") return { ...s, pzone: "transport" };
+    return s;
+  }
   if (s.pzone === "scrub") {
     if (k === "ArrowLeft") return jump(s, -10);
     if (k === "ArrowRight") return jump(s, 30);
@@ -598,7 +657,8 @@ function playerKey(s: State, k: string): State {
   }
   if (k === "ArrowLeft") return { ...s, pidx: clamp(s.pidx - 1, 0, transport.length - 1) };
   if (k === "ArrowRight") return { ...s, pidx: clamp(s.pidx + 1, 0, transport.length - 1) };
-  if (k === "ArrowUp" || k === "ArrowDown") return { ...s, pzone: "scrub" };
+  if (k === "ArrowUp") return { ...s, pzone: prompt ? "prompt" : "scrub" };
+  if (k === "ArrowDown") return { ...s, pzone: "scrub" };
   if (k === "Enter") {
     const b = transport[s.pidx];
     if (b === "play") return { ...s, playing: !s.playing };
@@ -1115,6 +1175,7 @@ function Player({ s }: { s: State }) {
   const shownRows = Math.max(1, Math.min(visibleRows, menuList.length));
   const menuViewHeight = shownRows * menuPitch - menuGap;
   const menuScrollable = menuList.length > visibleRows;
+  const prompt = currentPrompt(s);
   return (
     <div className="page player">
       {!params.get("video") && (
@@ -1146,6 +1207,17 @@ function Player({ s }: { s: State }) {
           />
         </div>
       )}
+      {prompt && !s.menu && (() => {
+        const kind = glassKind(glassSupported() ? "" : null, true);
+        const focused = !s.osd || s.pzone === "prompt";
+        return (
+          <div className={cx("pill", "player-prompt", s.osd && "raised", kindClass(kind), focused && "f")}>
+            {kind === "shell" && !focused && <LiquidGlass src="" video radius={40} />}
+            <span className="tri" />
+            {t(prompt.label)}
+          </div>
+        );
+      })()}
       <div className={cx("osd", !s.osd && "hidden")}>
         <div className="scrim-top" style={{ height: 320 }} />
         <div className="scrim-bottom" style={{ top: 640, height: 440 }} />
@@ -1316,7 +1388,8 @@ export function App() {
     return () => {
       cancelled = true;
       clearInterval(poll);
-      void api.stop();
+      // when advancing to the next episode while staying on the player route, api.play() replaces the session atomically
+      if (stateRef.current.route !== "player") void api.stop();
       dispatch({ type: "set", patch: { live: null } });
     };
   }, [s.route, s.detailId, s.playId]);
@@ -1441,7 +1514,7 @@ export function App() {
     let cancelled = false;
     void settingsApi.get().then((settings) => { if (!cancelled && settings) dispatch({ type: "set", patch: { settings } }); });
     const id = s.playId || s.detailId;
-    void loadDetail(id).then((detail) => { if (!cancelled && detail) dispatch({ type: "set", patch: { playItem: detail.item } }); });
+    void loadDetail(id).then((detail) => { if (!cancelled && detail) dispatch({ type: "set", patch: { playItem: detail.item, nextEpisode: detail.nextEpisode ?? null } }); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.route, s.playId]);
