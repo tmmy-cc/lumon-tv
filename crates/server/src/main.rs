@@ -2,6 +2,8 @@
 //!
 //! Configuration through environment variables:
 //!   LUMON_BIND      listen address (default 127.0.0.1:8099); another than loopback needs LUMON_ALLOW_REMOTE=1
+//!   LUMON_REMOTE_BIND   second listen address (for example 0.0.0.0:8100) that serves only the phone remote (/remote/,
+//!                   /api/key, /api/text, /api/remote); the rest of the API stays on LUMON_BIND
 //!   LUMON_WEB       directory with the built UI (default ui/dist)
 //!   LUMON_CACHE     file the synced library is stored in (default library.json)
 //!   LUMON_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
@@ -28,6 +30,7 @@ mod locale;
 mod player;
 mod progress;
 mod power;
+mod remote;
 mod rows;
 mod settings;
 mod shell;
@@ -95,6 +98,8 @@ pub struct App {
     pub note: Arc<Mutex<String>>,
     /// Keys from game controllers, streamed to the page by /api/input.
     pub input: tokio::sync::broadcast::Sender<String>,
+    /// What the page reports for the phone remote (POST /api/ui): the text entry that has focus, as a JSON object.
+    pub ui_state: tokio::sync::watch::Sender<String>,
     /// The OMDb key for the IMDb, Rotten Tomatoes and Metacritic scores, and the scores fetched with it.
     pub omdb_key: Arc<RwLock<Option<settings::Secret>>>,
     pub ratings: Arc<RwLock<ratings::Cache>>,
@@ -140,6 +145,9 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/jellyfin/logout", post(account::logout))
         .route("/api/input", get(input_stream))
         .route("/api/key", post(press_key))
+        .route("/api/text", post(remote::text))
+        .route("/api/ui", post(remote::report))
+        .route("/api/remote", get(remote::stream))
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
         .layer(axum::middleware::from_fn(same_origin_posts))
@@ -255,7 +263,7 @@ async fn input_stream(
     use tokio_stream::StreamExt;
     let keys = tokio_stream::wrappers::BroadcastStream::new(app.input.subscribe())
         .filter_map(|key| key.ok())
-        .map(|key| Ok(axum::response::sse::Event::default().data(key)));
+        .map(|key| Ok(remote::event_of(key)));
     axum::response::sse::Sse::new(keys).keep_alive(axum::response::sse::KeepAlive::default())
 }
 
@@ -429,10 +437,18 @@ async fn main() {
         settings_path: env("LUMON_SETTINGS").map(PathBuf::from),
         note: Arc::new(Mutex::new(String::new())),
         input: tokio::sync::broadcast::channel(64).0,
+        ui_state: tokio::sync::watch::channel(remote::IDLE.to_string()).0,
     };
     catalog::start_ratings_loop(app.clone());
     progress::start_loop(app.clone());
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMON_PAD_LAYOUT").unwrap_or_default()), env("LUMON_KEYBOARDS").as_deref() != Some("0"));
+
+    // the phone remote: a second listener with only the routes the remote page needs
+    if let Some(remote_bind) = env("LUMON_REMOTE_BIND") {
+        let remote_listener = tokio::net::TcpListener::bind(&remote_bind).await.expect("bind remote");
+        eprintln!("lumon-server: phone remote on http://{remote_bind}/remote/");
+        tokio::spawn(std::future::IntoFuture::into_future(axum::serve(remote_listener, remote::router(app.clone(), &web))));
+    }
 
     let shutdown_app = app.clone();
     axum::serve(listener, router(app, &web))
@@ -498,6 +514,7 @@ pub(crate) mod tests {
             settings_path: None,
             note: Arc::new(Mutex::new(String::new())),
             input: tokio::sync::broadcast::channel(64).0,
+        ui_state: tokio::sync::watch::channel(remote::IDLE.to_string()).0,
             omdb_key: Arc::new(RwLock::new(None)),
             ratings: Arc::new(RwLock::new(ratings::Cache::default())),
             ratings_path: None,
