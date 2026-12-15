@@ -3,6 +3,7 @@
 , lumonServer
 , lumonShell
 , lumonUi
+, amlogicOptee ? null
 , ...
 }:
 
@@ -18,5 +19,6 @@
     serverPackage = lumonServer;
     shellPackage = lumonShell;
     uiPackage = lumonUi;
+    opteePackage = amlogicOptee;
   };
 }

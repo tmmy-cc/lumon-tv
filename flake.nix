@@ -79,6 +79,7 @@
           pkgsNix = import inputs.nixpkgs {
             inherit system;
             config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) ([
+              "amlogic-opentee"
               "coreelec-vendor"
               "libamcodec"
             ] ++ map (g: "mali-${g}") maliGpus);
@@ -88,6 +89,7 @@
             let
               ccacheDir = let dir = builtins.getEnv "LUMON_CCACHE_DIR"; in if dir == "" then null else dir;
               coreelecVendor = pkgsNix.callPackage ./nix/coreelec-vendor.nix { };
+              amlogicOptee = pkgsNix.callPackage ./nix/opentee.nix { };
               kernel = pkgsNix.callPackage ./nix/kernel.nix { };
               media-modules-aml = pkgsNix.callPackage ./nix/media-modules-aml.nix { inherit kernel; };
               gpu-aml = pkgsNix.callPackage ./nix/gpu-aml.nix { inherit kernel; };
@@ -122,6 +124,7 @@
                   lumonServer = lumon-server-nix;
                   lumonShell = shellPackages.${gpu};
                   lumonUi = ui;
+                  inherit amlogicOptee;
                 };
                 modules = [
                   ./nix/nixos/configuration.nix
@@ -146,7 +149,7 @@
             in
             {
               packages = ({
-                inherit coreelecVendor kernel media-modules-aml gpu-aml vframe-dmabuf libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
+                inherit coreelecVendor amlogicOptee kernel media-modules-aml gpu-aml vframe-dmabuf libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
                 inherit (amlogicDrivers) w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml openvfd-driver;
                 mali-g310 = maliPackages.valhall-g310;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box.
@@ -259,6 +262,7 @@
             , pkgs ? import inputs.nixpkgs {
                 system = "aarch64-linux";
                 config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
+                  "amlogic-opentee"
                   "coreelec-vendor"
                   "libamcodec"
                   "mali-dvalin"
@@ -286,11 +290,12 @@
               devices = import ./nix/amlogic-devices.nix;
               devInfo = devices.${device};
               coreelecVendor = pkgs.callPackage ./nix/coreelec-vendor.nix { };
+              amlogicOptee = pkgs.callPackage ./nix/opentee.nix { };
               shell = if lumonShell != null then lumonShell else inputs.self.packages.aarch64-linux."lumon-shell-${devInfo.gpu}";
               sys = inputs.nixpkgs.lib.nixosSystem {
                 system = "aarch64-linux";
                 specialArgs = {
-                  inherit lumonServer lumonUi;
+                  inherit lumonServer lumonUi amlogicOptee;
                   lumonShell = shell;
                 };
                 modules = [

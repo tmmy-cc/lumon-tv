@@ -37,6 +37,12 @@ in
       description = "Built React UI directory served by lumon-server.";
     };
 
+    opteePackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = "Optional OP-TEE supplicant, firmware preloader and Amlogic video decoder TAs.";
+    };
+
     extraLogos = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -184,6 +190,51 @@ in
         KillSignal = "SIGTERM";
         TimeoutStopSec = 2;
       };
+    };
+
+    systemd.services.lumon-optee-supplicant = lib.mkIf (cfg.opteePackage != null) {
+      description = "OP-TEE supplicant for Amlogic hardware video decoder firmware";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "lumon-optee-preload.service" "lumon-server.service" ];
+      unitConfig.ConditionPathExists = "/dev/teepriv0";
+      serviceConfig = {
+        ExecStartPre = pkgs.writeShellScript "lumon-optee-setup" ''
+          soc=$(${pkgs.busybox}/bin/awk '/SoC[ \t]*:/ {printf "%s", $3}' /proc/cpuinfo)
+          mkdir -p /run/optee_armtz /usr/lib
+          ln -sfn /run/optee_armtz /lib/optee_armtz
+          ln -sfn /run/optee_armtz /usr/lib/optee_armtz
+          if [ -n "$soc" ] && [ -d "${cfg.opteePackage}/share/optee/ta/$soc" ]; then
+            ln -sfn "${cfg.opteePackage}/share/optee/ta/$soc"/*.ta /run/optee_armtz/
+          fi
+          if [ -n "$soc" ] && [ -f "/lib/firmware/video/$soc/video_ucode.bin" ]; then
+            ln -sfn "$soc/video_ucode.bin" /lib/firmware/video/video_ucode.bin
+          fi
+        '';
+        ExecStart = "${cfg.opteePackage}/bin/tee-supplicant";
+        Restart = "on-failure";
+        RestartSec = 2;
+      };
+    };
+
+    systemd.services.lumon-optee-preload = lib.mkIf (cfg.opteePackage != null) {
+      description = "Preload signed Amlogic video decoder firmware into OP-TEE";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "lumon-optee-supplicant.service" ];
+      before = [ "lumon-server.service" ];
+      unitConfig.ConditionPathExists = "/dev/tee0";
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        for _ in 1 2 3 4 5; do
+          if ${cfg.opteePackage}/bin/tee_preload_fw /lib/firmware/video/video_ucode.bin; then
+            exit 0
+          fi
+          sleep 1
+        done
+        exit 1
+      '';
     };
 
     systemd.services.lumon-video-glass = {
