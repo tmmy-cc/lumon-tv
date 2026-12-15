@@ -18,6 +18,117 @@ let
       cp -r ${cfg.extraLogos}/. $out/logos/
     '';
 
+  alsaConfDir = pkgs.runCommand "lumon-alsa-conf" { } ''
+    mkdir -p $out
+    cp -rs ${pkgs.alsa-lib}/share/alsa/* $out/
+    chmod u+w $out/cards
+    cat > $out/cards/AML-AUGESOUND.conf <<'EOF'
+    AML-AUGESOUND.pcm.default {
+      @args [ CARD ]
+      @args.CARD { type string }
+      type softvol
+      slave.pcm {
+        type plug
+        slave {
+          pcm {
+            type hw
+            card $CARD
+            device 1
+          }
+        }
+      }
+      control {
+        name "PCM Playback Volume"
+        card $CARD
+      }
+    }
+
+    <confdir:pcm/surround71.conf>
+
+    AML-AUGESOUND.pcm.surround71.0 {
+      @args [ CARD ]
+      @args.CARD { type string }
+      type softvol
+      slave.pcm {
+        type plug
+        slave {
+          pcm {
+            type hw
+            card $CARD
+            device 3
+          }
+        }
+      }
+      control {
+        name "LPCM Playback Volume"
+        card $CARD
+      }
+    }
+
+    <confdir:pcm/hdmi.conf>
+
+    AML-AUGESOUND.pcm.hdmi.0 {
+      @args [ CARD AES0 AES1 AES2 AES3 ]
+      @args.CARD { type string }
+      @args.AES0 { type integer }
+      @args.AES1 { type integer }
+      @args.AES2 { type integer }
+      @args.AES3 { type integer }
+      type hooks
+      slave.pcm {
+        type hw
+        card $CARD
+        device 0
+        format S16_LE
+      }
+      hooks.0 {
+        type ctl_elems
+        hook_args [
+          {
+            interface MIXER
+            name "IEC958 Playback Default"
+            lock true
+            preserve true
+            optional true
+            value [ $AES0 $AES1 $AES2 $AES3 ]
+          }
+        ]
+      }
+    }
+
+    <confdir:pcm/iec958.conf>
+
+    AML-AUGESOUND.pcm.iec958.0 {
+      @args [ CARD AES0 AES1 AES2 AES3 ]
+      @args.CARD { type string }
+      @args.AES0 { type integer }
+      @args.AES1 { type integer }
+      @args.AES2 { type integer }
+      @args.AES3 { type integer }
+      type hooks
+      slave.pcm {
+        type hw
+        card $CARD
+        device 2
+        format S16_LE
+      }
+      hooks.0 {
+        type ctl_elems
+        hook_args [
+          {
+            interface MIXER
+            name "IEC958 Playback Default"
+            lock true
+            preserve true
+            optional true
+            value [ $AES0 $AES1 $AES2 $AES3 ]
+          }
+        ]
+      }
+    }
+    EOF
+  '';
+
   lumonOta = pkgs.writeShellScriptBin "lumon-ota" ''
     set -eu
 
@@ -346,6 +457,7 @@ in
         LUMON_INITIAL_PAGE = "index.html?video=1&cssglass=1&nosplash=1";
         LUMON_SHELL_LOG = "/run/lumon/shell.log";
         XDG_CACHE_HOME = "/tmp/cache";
+        ALSA_CONFIG_DIR = "${alsaConfDir}";
       } // lib.optionalAttrs (cfg.remotePort != null) {
         LUMON_REMOTE_BIND = "0.0.0.0:${toString cfg.remotePort}";
       };
