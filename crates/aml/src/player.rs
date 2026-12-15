@@ -477,19 +477,47 @@ impl Drop for Player {
     }
 }
 
-/// The pixel size of a display mode by its name (`2160p24hz`, `1080p60hz`, `smpte24hz`).
+/// Reads advertised display modes from `amhdmitx0/disp_cap` (5.15) or the connected HDMI DRM connector (6.12+).
+fn read_advertised_modes() -> String {
+    if let Ok(s) = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/disp_cap") {
+        if !s.trim().is_empty() {
+            return s;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.contains("HDMI") {
+                if let Ok(s) = std::fs::read_to_string(entry.path().join("modes")) {
+                    if !s.trim().is_empty() {
+                        return s;
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 /// The display mode that fits a video: its own resolution (4K or 1080p) at a refresh rate that is
-/// a multiple of the frame rate, taken from the modes the display advertises (`disp_cap`).
+/// a multiple of the frame rate, taken from the modes the display advertises (`disp_cap` or DRM `modes`).
 fn pick_mode(width: u32, height: u32, fps_num: u32, fps_den: u32, advertised: &str) -> Option<String> {
     let modes: Vec<&str> = advertised.split_whitespace().map(|m| m.trim_end_matches('*')).collect();
     let lines = if width > 2560 || height > 1440 { "2160p" } else { "1080p" };
     let fps = fps_num as f64 / fps_den as f64;
-    // 23.976 plays at 24 Hz (the transmitter applies the 1000/1001 fraction itself)
-    let rate = [(24.0, 24), (25.0, 25), (30.0, 30), (50.0, 50), (60.0, 60)]
+    let matched = [(24.0, 24), (25.0, 25), (30.0, 30), (50.0, 50), (60.0, 60)]
         .iter()
         .find(|(nominal, _)| (fps - nominal).abs() < 0.1 || (fps * 1.001 - nominal).abs() < 0.1)
-        .map(|(_, hz)| *hz)
-        .or_else(|| (fps > 0.0).then(|| if fps <= 30.0 { 24 } else { 60 }))?;
+        .map(|&(nominal, hz)| (hz, (fps - nominal).abs() >= 0.01 && (fps * 1.001 - nominal).abs() < 0.1))
+        .or_else(|| (fps > 0.0).then(|| (if fps <= 30.0 { 24 } else { 60 }, false)))?;
+    let (rate, fractional) = matched;
+    if fractional {
+        let frac_name = format!("{lines}{}hz", rate - 1);
+        if modes.contains(&frac_name.as_str()) {
+            return Some(frac_name);
+        }
+    }
     let name = format!("{lines}{rate}hz");
     modes.contains(&name.as_str()).then_some(name)
 }
@@ -646,7 +674,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
     write_sysfs("/sys/class/video/screen_mode", "1");
     // The display mode belongs to the process that owns the DRM device (the browser), so sysfs writes
     // are ignored here; the mode that fits the file is reported for whoever starts the browser.
-    let advertised = std::fs::read_to_string("/sys/class/amhdmitx/amhdmitx0/disp_cap").unwrap_or_default();
+    let advertised = read_advertised_modes();
     shared.status.lock().unwrap().wanted_mode = pick_mode(info.width, info.height, info.fps_num, info.fps_den, &advertised);
     let mut mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default().trim().to_string();
     // the lock is released before the state changes below, which take it again

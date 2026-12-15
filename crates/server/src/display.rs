@@ -139,7 +139,13 @@ pub fn parse_full(
     let sink_type = sink_type.trim();
     let current_mode = current_mode.trim();
     let current_hdr = current_hdr.trim();
-    let modes = disp_cap.lines().map(|l| l.trim().trim_end_matches('*').to_string()).filter(|l| !l.is_empty()).collect();
+    let mut modes = Vec::new();
+    for line in disp_cap.lines() {
+        let m = line.trim().trim_end_matches('*');
+        if !m.is_empty() && !modes.iter().any(|existing: &String| existing == m) {
+            modes.push(m.to_string());
+        }
+    }
     let color_depths = dc_cap.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
 
     Capabilities {
@@ -169,15 +175,38 @@ pub fn parse_full(
     }
 }
 
+fn read_drm_modes() -> String {
+    if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().contains("HDMI") {
+                if let Ok(s) = std::fs::read_to_string(entry.path().join("modes")) {
+                    if !s.trim().is_empty() {
+                        return s;
+                    }
+                }
+            }
+        }
+    }
+    String::new()
+}
+
 /// What the connected display and receiver support right now (nothing where the files do not exist).
 pub fn read() -> Capabilities {
     let read_hdmi = |name: &str| std::fs::read_to_string(format!("/sys/class/amhdmitx/amhdmitx0/{name}")).unwrap_or_default();
+    let read_hdmi_or = |primary: &str, fallback: &str| {
+        let s = read_hdmi(primary);
+        if s.is_empty() { read_hdmi(fallback) } else { s }
+    };
+    let disp_cap = {
+        let s = read_hdmi("disp_cap");
+        if s.trim().is_empty() { read_drm_modes() } else { s }
+    };
     let current_mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
     parse_full(
-        &read_hdmi("hdr_cap"),
-        &read_hdmi("dv_cap"),
+        &read_hdmi_or("hdr_cap", "hdr_cap_rx"),
+        &read_hdmi_or("dv_cap", "dv_cap_rx"),
         &read_hdmi("aud_cap"),
-        &read_hdmi("disp_cap"),
+        &disp_cap,
         &read_hdmi("dc_cap"),
         &read_hdmi("edid"),
         &read_hdmi("sink_type"),
