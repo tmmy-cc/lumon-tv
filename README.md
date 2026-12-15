@@ -13,14 +13,16 @@ in sync and serves the UI and its data. Roadmap and open work: [PLAN.md](PLAN.md
 |------|---------|
 | `crates/jellyfin` | Jellyfin client (`ureq`): sign-in, mapping of API items to the UI's data shape (tracks, Dolby Vision profile, Atmos, ids, episodes), images, and `Library::sync`: items saved since the last run (`MinDateLastSaved`) plus reconciliation of removals against the full id list |
 | `crates/ratings` | IMDb, Rotten Tomatoes and Metacritic scores from OMDb with a file cache |
-| `crates/server` | `lumon-server` (axum): serves the built UI, `/api/rows`, `/api/item/:id`, `/art/:id/:file` (artwork fetched from Jellyfin and cached), `/api/ratings`, `/api/power`, `/api/settings`, `/api/jellyfin`, `/api/player`; see [docs/library.md](docs/library.md) |
+| `crates/server` | `lumon-server` (axum): serves the built UI, `/api/rows`, `/api/item/:id`, `/art/:id/:file` (artwork fetched from Jellyfin and cached), `/api/ratings`, `/api/power`, `/api/settings`, `/api/jellyfin`, `/api/player`, and the phone remote's `/remote/`, `/api/key`, `/api/text`, `/api/remote`; see [docs/library.md](docs/library.md) and [docs/remote.md](docs/remote.md) |
 | `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, Matroska demuxing, display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
 | `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; settings and power dialogs; Apple TV style text entry; keyboard and controller navigation; glass controls, audio and subtitle menus, a glass progress bar; scores and Dolby Vision and Atmos marks on the details page |
+| `ui/public/remote/` | The phone remote: a buildless PWA with a swipe area, Back, Select and Options buttons and a text field that follows the TV's text entry; see [docs/remote.md](docs/remote.md) |
 | `crates/lumon-shell` | `lumon-shell`, the browser that shows the UI on the box: WPE WebKit's WPE Platform API, the page buffers on the display plane without a copy; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/wpe/` | Root filesystems with WPE WebKit for the box, test sessions, frame-rate reports and the rendering checks (`check-render.sh`); see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
 | `tools/fetch-artwork.sh` | Downloads posters, cards, backdrops and logos of the fixture items from Jellyfin (they are not in git) |
 | `tools/aml-play-on-box.sh`, `tools/gen-aml-bindings.sh` | play a clip on the box; regenerate the libamcodec bindings |
 | `tools/mock-services.py` | A mock Jellyfin and OMDb for trying the server and the UI on a development machine |
+| `tools/remote-check.py` | Drives the phone remote and the UI in WebKit against a running server |
 | `tools/shot.sh` | Screenshots the built UI at exactly 1920x1080 with headless Chrome |
 
 ## Design rules
@@ -52,7 +54,7 @@ docker run --rm -v "$PWD":/work -v lumon-cargo:/usr/local/cargo/registry -v lumo
     sh -c 'cargo build --release -p lumon-server && mkdir -p build && cp /target/release/lumon-server build/'
 ```
 
-`lumon-server` reads `LUMON_BIND`, `LUMON_WEB`, `LUMON_CACHE`, `LUMON_TELEMETRY`,
+`lumon-server` reads `LUMON_BIND`, `LUMON_REMOTE_BIND`, `LUMON_WEB`, `LUMON_CACHE`, `LUMON_TELEMETRY`,
 `JELLYFIN_URL`, `JELLYFIN_TOKEN`, `JELLYFIN_USER` and, without Jellyfin,
 `LUMON_FIXTURES` (see the header of `crates/server/src/main.rs`).
 
