@@ -336,6 +336,24 @@ in
       networkConfig.DHCP = "yes";
     };
 
+    # Serve mDNS (.local) via IPv4 only so clients never resolve stale/unreachable global IPv6 addresses.
+    services.resolved.settings.Resolve.MulticastDNS = false;
+
+    services.avahi = {
+      enable = true;
+      settings = {
+        server = {
+          use-ipv4 = true;
+          use-ipv6 = false;
+        };
+        publish = {
+          disable-publishing = false;
+          publish-addresses = true;
+          publish-aaaa-on-ipv4 = false;
+        };
+      };
+    };
+
     services.openssh = {
       enable = true;
       hostKeys = [
