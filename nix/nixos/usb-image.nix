@@ -42,7 +42,7 @@ let
     echo "Lumon TV NixOS: booting from ''${device} ''${devnr}:''${partnr}"
     setenv vout "1080p60hz"
     setenv frac_rate_policy "0"
-    setenv consoleopt "console=tty0 no_console_suspend loglevel=0 vt.global_cursor_default=0"
+    setenv consoleopt "console=tty0 no_console_suspend loglevel=3 vt.global_cursor_default=0"
     setenv rootopt "root=LABEL=LUMONBOOT rootwait ro init=/nix/var/nix/profiles/system/init"
     setenv displayopt "vout=''${vout},dis frac_rate_policy=''${frac_rate_policy} hdmitx=''${hdmitx} hdr_policy=1"
     if test "''${initrd_high}" != ""; then setenv logoaddr "logo_addr=''${initrd_high}"; fi
@@ -68,9 +68,9 @@ let
     # Wait up to 15 seconds for the USB stick partition LABEL=LUMONBOOT to enumerate.
     boot_dev=""
     for _ in $(seq 1 150); do
-      boot_dev=$(blkid -L LUMONBOOT 2>/dev/null || true)
+      boot_dev=$(findfs LABEL=LUMONBOOT 2>/dev/null || true)
       [ -n "$boot_dev" ] && [ -b "$boot_dev" ] && break
-      sleep 0.1
+      usleep 100000 2>/dev/null || sleep 1
     done
 
     if [ -z "$boot_dev" ]; then
@@ -119,7 +119,7 @@ let
     mkdir -p root/bin root/dev root/proc root/sys root/boot root/ro root/rw root/mnt
     cp ${pkgs.pkgsStatic.busybox}/bin/busybox root/bin/busybox
     chmod 755 root/bin/busybox
-    for applet in sh mount mkdir sleep seq blkid switch_root echo losetup grep uname insmod; do
+    for applet in sh mount mkdir sleep usleep seq findfs blkid switch_root echo losetup grep uname insmod; do
       ln -s busybox root/bin/$applet
     done
     cp ${stage1Init} root/init
