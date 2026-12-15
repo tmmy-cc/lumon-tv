@@ -113,6 +113,9 @@ pub struct Item {
     /// The chapters of the file: start in milliseconds and name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chapters: Vec<Chapter>,
+    /// Timed segments reported by Jellyfin's MediaSegments API (e.g. `intro`, `outro`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<MediaSegment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
     /// The user has watched the item (a series: all of its episodes).
@@ -172,6 +175,7 @@ impl From<ApiItem> for Item {
                 .enumerate()
                 .map(|(i, c)| Chapter { start_ms: c.start_position_ticks.unwrap_or(0).max(0) / 10_000, name: c.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Chapter {}", i + 1)) })
                 .collect(),
+            segments: Vec::new(),
             progress,
             played: user.played.unwrap_or(false),
             resume_ms: user.playback_position_ticks.filter(|t| *t > 0).map(|t| t as u64 / 10_000),
@@ -189,6 +193,15 @@ impl From<ApiItem> for Item {
 pub struct Chapter {
     pub start_ms: i64,
     pub name: String,
+}
+
+/// A timed segment of an item (`intro`, `outro`, `recap`, etc.) from Jellyfin's MediaSegments API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSegment {
+    pub kind: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
 }
 
 /// What a file holds, for the details page.

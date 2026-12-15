@@ -209,11 +209,17 @@ async fn api_rows(State(app): State<App>, axum::extract::Query(query): axum::ext
     drop(library);
     // The resume points change whenever something is watched, so they are read live; the rest comes from the synced library.
     let current_client = app.client.read().unwrap().clone();
+    let app_for_ratings = app.clone();
     let resume: Vec<Item> = match current_client {
-        Some(client) => tokio::task::spawn_blocking(move || client.resume(12))
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::BAD_GATEWAY)?,
+        Some(client) => tokio::task::spawn_blocking(move || {
+            let items = client.resume(12)?;
+            let ids: Vec<String> = items.iter().filter_map(|i| i.imdb_id.clone()).collect();
+            catalog::ensure_ratings(&app_for_ratings, &ids, 12);
+            Ok::<_, jellyfin::Error>(items)
+        })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::BAD_GATEWAY)?,
         None => rows::fixture_resume(&app.library.read().unwrap()),
     };
     Ok(Json(rows::home_rows(&app.library.read().unwrap(), resume, &app.ratings.read().unwrap())))

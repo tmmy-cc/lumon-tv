@@ -57,6 +57,22 @@ struct Source {
     value: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SeasonAnswer {
+    response: String,
+    error: Option<String>,
+    episodes: Option<Vec<SeasonEpisode>>,
+}
+
+#[derive(Deserialize)]
+struct SeasonEpisode {
+    #[serde(rename = "imdbID")]
+    imdb_id: Option<String>,
+    #[serde(rename = "imdbRating")]
+    imdb_rating: Option<String>,
+}
+
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -108,6 +124,38 @@ impl Omdb {
             return if reason_lower.contains("not found") || reason_lower.contains("incorrect imdb id") { Ok(None) } else { Err(self.scrub(&format!("OMDb: {reason}")).into()) };
         }
         Ok(Some(parse(answer)))
+    }
+
+    /// The IMDb scores of every episode in one season of a series, fetched in a single request (`?i=<series>&Season=<n>`).
+    /// Returns an empty list when OMDb does not know the series or season.
+    pub fn fetch_season(&self, series_imdb_id: &str, season: u32) -> Result<Vec<(String, Ratings)>> {
+        let season_text = season.to_string();
+        let response = self
+            .agent
+            .get(&format!("{}/", self.base))
+            .query("i", series_imdb_id)
+            .query("Season", &season_text)
+            .query("apikey", &self.key)
+            .call()
+            .map_err(|e| self.scrub(&e.to_string()))?;
+        let answer: SeasonAnswer = response.into_json().map_err(|e| self.scrub(&e.to_string()))?;
+        if answer.response != "True" {
+            let reason = answer.error.unwrap_or_default();
+            let reason_lower = reason.to_lowercase();
+            return if reason_lower.contains("not found") || reason_lower.contains("incorrect imdb id") {
+                Ok(Vec::new())
+            } else {
+                Err(self.scrub(&format!("OMDb: {reason}")).into())
+            };
+        }
+        let fetched = now();
+        let mut out = Vec::new();
+        for ep in answer.episodes.unwrap_or_default() {
+            let Some(id) = ep.imdb_id.filter(|id| !id.is_empty() && id != "N/A") else { continue };
+            let imdb = ep.imdb_rating.as_deref().and_then(|r| r.trim().parse::<f32>().ok());
+            out.push((id, Ratings { imdb, fetched, ..Ratings::default() }));
+        }
+        Ok(out)
     }
 
     fn scrub(&self, text: &str) -> String {
@@ -285,5 +333,20 @@ mod tests {
         let (fetched, error) = cache.refresh(&omdb, &ids, 3);
         assert_eq!(fetched, 1);
         assert!(error.unwrap().to_string().contains("limit"));
+    }
+
+    #[test]
+    fn a_season_request_reads_every_episodes_imdb_score() {
+        let season_body = r#"{"Title":"Only Murders","Season":"1","Episodes":[
+            {"Title":"True Crime","Episode":"1","imdbRating":"8.1","imdbID":"tt12887818"},
+            {"Title":"Who Is Tim Kono?","Episode":"2","imdbRating":"N/A","imdbID":"tt12887820"}
+        ],"Response":"True"}"#;
+        let (url, lines) = mock(vec![season_body]);
+        let eps = Omdb::with_base(&url, "secret").fetch_season("tt11691774", 1).unwrap();
+        assert_eq!(eps.len(), 2);
+        assert_eq!((eps[0].0.as_str(), eps[0].1.imdb), ("tt12887818", Some(8.1)));
+        assert_eq!((eps[1].0.as_str(), eps[1].1.imdb), ("tt12887820", None));
+        let line = lines.join().unwrap().remove(0);
+        assert!(line.starts_with("GET /?i=tt11691774&Season=1&apikey=secret"), "{line}");
     }
 }

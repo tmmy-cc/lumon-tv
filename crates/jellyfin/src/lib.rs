@@ -8,7 +8,7 @@ mod model;
 mod sync;
 mod ws;
 
-pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaStream, SubtitleTrack, UserData, VideoTrack};
+pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaSegment, MediaStream, SubtitleTrack, UserData, VideoTrack};
 pub use sync::{Delta, Library};
 pub use ws::{UserDataUpdate, WsClient, WsEvent};
 
@@ -28,6 +28,22 @@ const PAGE: usize = 200;
 struct Page {
     items: Vec<ApiItem>,
     total_record_count: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SegmentPage {
+    #[serde(default)]
+    items: Vec<ApiMediaSegment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ApiMediaSegment {
+    #[serde(rename = "Type")]
+    kind: Option<String>,
+    start_ticks: Option<i64>,
+    end_ticks: Option<i64>,
 }
 
 /// A signed-in user: what the server needs to keep.
@@ -342,6 +358,29 @@ impl Client {
     pub fn item(&self, id: &str) -> Result<Item> {
         let item: ApiItem = self.get(&format!("/Users/{}/Items/{id}", self.user_id), &[]).call()?.into_json()?;
         Ok(item.into())
+    }
+
+    /// Timed segments (such as `intro` and `outro`) from Jellyfin's MediaSegments API (`/MediaSegments/{id}`).
+    /// Returns an empty list when the server does not expose the endpoint or has no segments for the item.
+    pub fn media_segments(&self, id: &str) -> Vec<MediaSegment> {
+        let Ok(response) = self.get(&format!("/MediaSegments/{id}"), &[]).call() else {
+            return Vec::new();
+        };
+        let Ok(page) = response.into_json::<SegmentPage>() else {
+            return Vec::new();
+        };
+        page.items
+            .into_iter()
+            .filter_map(|s| {
+                let kind = s.kind?.trim().to_lowercase();
+                if kind.is_empty() {
+                    return None;
+                }
+                let start_ms = s.start_ticks.unwrap_or(0).max(0) / 10_000;
+                let end_ms = s.end_ticks.unwrap_or(0).max(0) / 10_000;
+                (end_ms > start_ms).then_some(MediaSegment { kind, start_ms, end_ms })
+            })
+            .collect()
     }
 
     /// An image of an item (`Primary`, `Backdrop`, `Thumb` or `Logo`) as the server has it, at most `max_width` wide.

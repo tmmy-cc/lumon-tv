@@ -58,14 +58,17 @@ fn blocking_failed<T>(_: T) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
-/// A title with its episodes.
+/// A title with its episodes (for a series) or the following episode (for an episode).
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Details {
     pub item: View,
     pub episodes: Vec<View>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_episode: Option<View>,
 }
 
-/// The details of one title; for a series also its episodes.
+/// The details of one title; for a series also its episodes, for an episode its media segments and next episode.
 pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Details>, StatusCode> {
     let id = id.to_lowercase();
     // the id goes into a path on the Jellyfin server
@@ -74,8 +77,9 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
     }
     let known = app.library.read().unwrap().get(&id).cloned();
     let client = app.client.read().unwrap().clone();
-    let (item, episodes) = tokio::task::spawn_blocking(move || -> Result<(Item, Vec<Item>), StatusCode> {
-        let item = match (known, &client) {
+    let app_for_ratings = app.clone();
+    let (item, episodes, next_episode) = tokio::task::spawn_blocking(move || -> Result<(Item, Vec<Item>, Option<Item>), StatusCode> {
+        let mut item = match (known, &client) {
             // a movie or an episode is read again: what was watched changes outside of this program too
             (Some(item), Some(client)) if item.kind != "series" => client.item(&id).unwrap_or(item),
             (Some(item), _) => item,
@@ -89,12 +93,34 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
             })?,
             _ => Vec::new(),
         };
-        Ok((item, episodes))
+        let mut next_episode = None;
+        if let Some(client) = &client {
+            if item.kind == "episode" {
+                item.segments = client.media_segments(&item.id);
+                if let Some(series_id) = &item.series_id {
+                    if let Ok(series_eps) = client.episodes(series_id) {
+                        if let Some(pos) = series_eps.iter().position(|e| e.id == item.id) {
+                            next_episode = series_eps.into_iter().nth(pos + 1);
+                        }
+                    }
+                }
+            }
+        }
+        if item.kind == "series" {
+            ensure_series_ratings(&app_for_ratings, &item, &episodes);
+        } else if let Some(imdb_id) = &item.imdb_id {
+            ensure_ratings(&app_for_ratings, std::slice::from_ref(imdb_id), 1);
+        }
+        Ok((item, episodes, next_episode))
     })
     .await
     .map_err(blocking_failed)??;
     let cache = app.ratings.read().unwrap();
-    Ok(Json(Details { item: View::of(item, &cache), episodes: episodes.into_iter().map(|e| View::of(e, &cache)).collect() }))
+    Ok(Json(Details {
+        item: View::of(item, &cache),
+        episodes: episodes.into_iter().map(|e| View::of(e, &cache)).collect(),
+        next_episode: next_episode.map(|e| View::of(e, &cache)),
+    }))
 }
 
 /// The images of Jellyfin that stand behind each file name of the UI, and the widest size kept.
@@ -246,27 +272,30 @@ pub async fn ratings_forget(State(app): State<App>) -> Result<Json<Value>, Statu
 /// Titles asked for in one round; the free key allows a thousand a day.
 const PER_ROUND: usize = 300;
 
-/// One round: asks OMDb for the titles of the library without a fresh answer. Returns how many were fetched.
-pub fn refresh_ratings(app: &App) -> usize {
+/// Fetches any stale or missing IMDb ids from OMDb (up to `limit`) and updates the cache on disk.
+pub fn ensure_ratings(app: &App, imdb_ids: &[String], limit: usize) -> usize {
     let Some(key) = app.omdb_key.read().unwrap().clone() else { return 0 };
-    let ids: Vec<String> = app.library.read().unwrap().iter().filter_map(|i| i.imdb_id.clone()).collect();
-    let mut working = Cache::default();
-    // work on a copy: the lookups take a while and the screens read the cache meanwhile
-    {
+    let stale: Vec<String> = {
         let cache = app.ratings.read().unwrap();
-        for id in &ids {
-            if let Some(found) = cache.get(id) {
-                working.put(id, &found);
-            }
-        }
+        let mut seen = std::collections::HashSet::new();
+        imdb_ids
+            .iter()
+            .filter(|id| !id.is_empty() && seen.insert((*id).clone()) && cache.is_stale(id))
+            .take(limit)
+            .cloned()
+            .collect()
+    };
+    if stale.is_empty() {
+        return 0;
     }
-    let (fetched, error) = working.refresh(&omdb(app, &key.0), &ids, PER_ROUND);
+    let mut working = Cache::default();
+    let (fetched, error) = working.refresh(&omdb(app, &key.0), &stale, limit);
     if let Some(error) = error {
         eprintln!("ratings: {error}");
     }
     if fetched > 0 {
         let mut cache = app.ratings.write().unwrap();
-        for id in &ids {
+        for id in &stale {
             if let Some(found) = working.get(id) {
                 cache.put(id, &found);
             }
@@ -274,6 +303,80 @@ pub fn refresh_ratings(app: &App) -> usize {
         if let Some(path) = &app.ratings_path {
             let _ = cache.save(path);
         }
+    }
+    fetched
+}
+
+/// Fetches OMDb scores for a series and any of its episodes that are missing or stale in the cache.
+/// Uses OMDb's season endpoint (`?i=<series>&Season=<n>`) so an entire season is fetched in one request.
+pub fn ensure_series_ratings(app: &App, series: &Item, episodes: &[Item]) -> usize {
+    let Some(key) = app.omdb_key.read().unwrap().clone() else { return 0 };
+    let mut fetched = 0;
+    if let Some(series_imdb) = &series.imdb_id {
+        fetched += ensure_ratings(app, std::slice::from_ref(series_imdb), 1);
+    }
+    let stale_episodes: Vec<&Item> = {
+        let cache = app.ratings.read().unwrap();
+        episodes.iter().filter(|e| e.imdb_id.as_deref().is_some_and(|id| !id.is_empty() && cache.is_stale(id))).collect()
+    };
+    if stale_episodes.is_empty() {
+        return fetched;
+    }
+    let client = omdb(app, &key.0);
+    let mut updates: Vec<(String, ratings::Ratings)> = Vec::new();
+    let mut covered = std::collections::HashSet::new();
+    if let Some(series_imdb) = &series.imdb_id {
+        let seasons: std::collections::BTreeSet<u32> = stale_episodes.iter().filter_map(|e| e.season).filter(|s| *s > 0).collect();
+        for season in seasons {
+            match client.fetch_season(series_imdb, season) {
+                Ok(eps) => {
+                    for (id, r) in eps {
+                        covered.insert(id.clone());
+                        updates.push((id, r));
+                    }
+                }
+                Err(error) => {
+                    eprintln!("ratings: season {season} of {series_imdb}: {error}");
+                    break;
+                }
+            }
+        }
+    }
+    if !updates.is_empty() {
+        let mut cache = app.ratings.write().unwrap();
+        for (id, r) in &updates {
+            cache.put(id, r);
+        }
+        if let Some(path) = &app.ratings_path {
+            let _ = cache.save(path);
+        }
+        fetched += updates.len();
+    }
+    // fall back to direct episode lookups for any episode not returned by the season endpoint
+    let remaining: Vec<String> = stale_episodes
+        .iter()
+        .filter_map(|e| e.imdb_id.clone())
+        .filter(|id| !covered.contains(id))
+        .collect();
+    if !remaining.is_empty() {
+        fetched += ensure_ratings(app, &remaining, 20);
+    }
+    fetched
+}
+
+/// One round: asks OMDb for the titles of the library (and active resume items) without a fresh answer. Returns how many were fetched.
+pub fn refresh_ratings(app: &App) -> usize {
+    if app.omdb_key.read().unwrap().is_none() {
+        return 0;
+    }
+    let mut ids: Vec<String> = app.library.read().unwrap().iter().filter_map(|i| i.imdb_id.clone()).collect();
+    if let Some(client) = app.client.read().unwrap().clone() {
+        if let Ok(resume) = client.resume(12) {
+            ids.extend(resume.into_iter().filter_map(|i| i.imdb_id));
+        }
+    }
+    let fetched = ensure_ratings(app, &ids, PER_ROUND);
+    if fetched > 0 {
         eprintln!("ratings: {fetched} titles fetched");
     }
     fetched
@@ -486,5 +589,77 @@ mod tests {
         assert_eq!(refresh_ratings(&state), 2);
         assert_eq!(state.ratings.read().unwrap().get("tt1160419").unwrap().metacritic, Some(82));
         assert_eq!(seen.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn opening_a_series_fetches_omdb_scores_for_the_show_and_its_episodes() {
+        let episodes = br#"{"Items":[
+            {"Id":"E1","Type":"Episode","Name":"One","ParentIndexNumber":1,"IndexNumber":1,"ProviderIds":{"Imdb":"tt12887818"}},
+            {"Id":"E2","Type":"Episode","Name":"Two","ParentIndexNumber":1,"IndexNumber":2,"ProviderIds":{"Imdb":"tt12887820"}}
+        ],"TotalRecordCount":2}"#;
+        let series_omdb = br#"{"imdbRating":"8.1","Metascore":"N/A","Ratings":[{"Source":"Internet Movie Database","Value":"8.1/10"}],"Response":"True"}"#;
+        let season_omdb = br#"{"Title":"Show","Season":"1","Episodes":[
+            {"Title":"One","Episode":"1","imdbRating":"8.4","imdbID":"tt12887818"},
+            {"Title":"Two","Episode":"2","imdbRating":"8.7","imdbID":"tt12887820"}
+        ],"Response":"True"}"#;
+        let (jf_url, _) = serve(1, vec![("/Shows/s1/Episodes", "200 OK", "application/json", episodes.to_vec())]);
+        let (omdb_url, omdb_seen) = serve(
+            2,
+            vec![
+                ("Season=1", "200 OK", "application/json", season_omdb.to_vec()),
+                ("i=tt11691774", "200 OK", "application/json", series_omdb.to_vec()),
+            ],
+        );
+        let mut series = movie("s1", Some("tt11691774"), "t1");
+        series.kind = "series".into();
+        let mut state = fixture_app(None);
+        state.library = Arc::new(RwLock::new(Library::from_items(vec![series])));
+        state.client = Arc::new(RwLock::new(Some(Client::new(&jf_url, "tok", "user"))));
+        *state.omdb_key.write().unwrap() = Some(Secret("K".into()));
+        state.omdb_base = Some(omdb_url);
+        let app = router(state, &std::env::temp_dir());
+
+        let json = get_json(app, "/api/item/s1").await;
+        assert_eq!(json["item"]["ratings"]["imdb"], json!(8.1));
+        assert_eq!(json["episodes"][0]["ratings"]["imdb"], json!(8.4));
+        assert_eq!(json["episodes"][1]["ratings"]["imdb"], json!(8.7));
+        assert_eq!(omdb_seen.join().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn opening_an_episode_returns_media_segments_next_episode_and_omdb_score() {
+        let ep1 = br#"{"Id":"E1","Type":"Episode","Name":"One","SeriesId":"S1","ParentIndexNumber":1,"IndexNumber":1,"ProviderIds":{"Imdb":"tt12887818"}}"#;
+        let segments = br#"{"Items":[
+            {"Type":"Intro","StartTicks":300000000,"EndTicks":900000000},
+            {"Type":"Outro","StartTicks":18000000000,"EndTicks":19500000000}
+        ],"TotalRecordCount":2}"#;
+        let episodes = br#"{"Items":[
+            {"Id":"E1","Type":"Episode","Name":"One","SeriesId":"S1","ParentIndexNumber":1,"IndexNumber":1},
+            {"Id":"E2","Type":"Episode","Name":"Two","SeriesId":"S1","ParentIndexNumber":1,"IndexNumber":2}
+        ],"TotalRecordCount":2}"#;
+        let ep_omdb = br#"{"imdbRating":"8.5","Metascore":"N/A","Ratings":[],"Response":"True"}"#;
+        let (jf_url, _) = serve(
+            3,
+            vec![
+                ("/Users/user/Items/e1", "200 OK", "application/json", ep1.to_vec()),
+                ("/MediaSegments/e1", "200 OK", "application/json", segments.to_vec()),
+                ("/Shows/s1/Episodes", "200 OK", "application/json", episodes.to_vec()),
+            ],
+        );
+        let (omdb_url, _) = serve(1, vec![("i=tt12887818", "200 OK", "application/json", ep_omdb.to_vec())]);
+        let mut state = fixture_app(None);
+        state.client = Arc::new(RwLock::new(Some(Client::new(&jf_url, "tok", "user"))));
+        *state.omdb_key.write().unwrap() = Some(Secret("K".into()));
+        state.omdb_base = Some(omdb_url);
+        let app = router(state, &std::env::temp_dir());
+
+        let json = get_json(app, "/api/item/e1").await;
+        assert_eq!(json["item"]["ratings"]["imdb"], json!(8.5));
+        assert_eq!(json["item"]["segments"], json!([
+            { "kind": "intro", "startMs": 30000, "endMs": 90000 },
+            { "kind": "outro", "startMs": 1800000, "endMs": 1950000 }
+        ]));
+        assert_eq!(json["nextEpisode"]["id"], json!("e2"));
+        assert_eq!(json["nextEpisode"]["title"], json!("Two"));
     }
 }
