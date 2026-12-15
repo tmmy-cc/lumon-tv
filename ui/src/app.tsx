@@ -74,8 +74,8 @@ export type State = {
   playItem: Item | null;
   /** The following episode of the series, when playing a TV show episode. */
   nextEpisode: Item | null;
-  /** Prompts ("intro" / "next") the user dismissed during the current episode. */
-  dismissedPrompt: { intro?: boolean; next?: boolean };
+  /** Prompts ("recap" / "intro" / "next") the user dismissed during the current episode. */
+  dismissedPrompt: { recap?: boolean; intro?: boolean; next?: boolean };
   playing: boolean;
   pos: number;
   /** The server's playback status while a session runs; null without a server. */
@@ -583,10 +583,10 @@ function syncPromptFocus(prev: State, next: State): State {
   return next;
 }
 
-/** Runs the focused player prompt: skips past an intro or starts the next episode. */
+/** Runs the focused player prompt: skips past a recap or intro, or starts the next episode. */
 function activatePrompt(s: State, prompt: PlayerPrompt): State {
-  if (prompt.kind === "intro") {
-    return { ...s, playerCmd: { type: "seek", ms: prompt.endMs }, dismissedPrompt: { ...s.dismissedPrompt, intro: true }, pzone: "transport" };
+  if (prompt.kind === "recap" || prompt.kind === "intro") {
+    return { ...s, playerCmd: { type: "seek", ms: prompt.endMs }, dismissedPrompt: { ...s.dismissedPrompt, [prompt.kind]: true }, pzone: "transport" };
   }
   const detailId = prompt.episode.seriesId ?? s.detailId;
   return {

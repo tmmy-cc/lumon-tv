@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Item } from "./data.ts";
-import { activePlayerPrompt, detectIntro, detectOutroStart } from "./player-prompts.ts";
+import { activePlayerPrompt, detectIntro, detectOutroStart, detectRecap } from "./player-prompts.ts";
 
 const ep = (extra: Partial<Item> = {}): Item => ({
   id: "ep1",
@@ -85,4 +85,39 @@ test("outro or credits chapter supersedes the watched threshold in both directio
     activePlayerPrompt({ item: earlyCredits, nextEpisode: nextEp, positionMs: 1_700_000, durationMs: dur, watchedThresholdPct: 10 }),
     { kind: "next", label: "Next episode", episode: nextEp },
   );
+});
+
+test("recap (Previously on...) is detected from Jellyfin media segments or chapter names", () => {
+  const withSeg = ep({ segments: [{ kind: "recap", startMs: 0, endMs: 55_000 }] });
+  assert.deepEqual(detectRecap(withSeg, 2_700_000), { startMs: 0, endMs: 55_000 });
+  assert.deepEqual(
+    activePlayerPrompt({ item: withSeg, nextEpisode: nextEp, positionMs: 12_000, durationMs: 2_700_000, watchedThresholdPct: 10 }),
+    { kind: "recap", label: "Skip recap", endMs: 55_000 },
+  );
+
+  const withChapters = ep({
+    chapters: [
+      { startMs: 0, name: "Previously on Severance..." },
+      { startMs: 48_000, name: "Intro" },
+      { startMs: 112_000, name: "Act One" },
+    ],
+  });
+  assert.deepEqual(detectRecap(withChapters, 2_700_000), { startMs: 0, endMs: 48_000 });
+  assert.deepEqual(detectIntro(withChapters, 2_700_000), { startMs: 48_000, endMs: 112_000 });
+  assert.deepEqual(
+    activePlayerPrompt({ item: withChapters, nextEpisode: nextEp, positionMs: 20_000, durationMs: 2_700_000, watchedThresholdPct: 10 }),
+    { kind: "recap", label: "Skip recap", endMs: 48_000 },
+  );
+  assert.deepEqual(
+    activePlayerPrompt({ item: withChapters, nextEpisode: nextEp, positionMs: 60_000, durationMs: 2_700_000, watchedThresholdPct: 10 }),
+    { kind: "intro", label: "Skip intro", endMs: 112_000 },
+  );
+
+  const german = ep({
+    chapters: [
+      { startMs: 0, name: "Was bisher geschah" },
+      { startMs: 40_000, name: "Kapitel 1" },
+    ],
+  });
+  assert.deepEqual(detectRecap(german, 2_700_000), { startMs: 0, endMs: 40_000 });
 });
