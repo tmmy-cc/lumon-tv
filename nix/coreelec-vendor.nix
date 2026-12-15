@@ -46,7 +46,7 @@ stdenv.mkDerivation {
     cp -p "$work/mali/lib/arm64/gondul/r54p1/wayland/drm/libMali_r1p0_dmaheap.so" "$out/lib/libMali.gondul.so"
     cp -p "$work/mali/lib/arm64/dvalin/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.dvalin.so"
     cp -p "$work/mali/lib/arm64/valhall/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.valhall.g57.so"
-    cp -p "$work/mali/lib/arm64/valhall/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.valhall.g310.so"
+    cp -p "$work/mali/lib/arm64/vale/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.valhall.g310.so"
 
     tar -xzf ${wlanFirmwareSrc} -C "$work/wlan" --strip-components=1
     cp -a "$work/wlan/firmware/." "$out/firmware/"
