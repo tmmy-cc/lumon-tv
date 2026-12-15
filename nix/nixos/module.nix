@@ -238,8 +238,12 @@ in
       };
     };
 
-    # Keep boot quiet so the Lumon boot animation is the first visual after the kernel.
+    # Keep boot quiet so the Lumon boot animation is the first visual after the kernel,
+    # and prevent getty/autovt from grabbing /dev/tty1.
     systemd.services."getty@tty1".enable = false;
+    systemd.services."autovt@tty1".enable = false;
+    systemd.services."getty@".enable = false;
+    systemd.services."autovt@".enable = false;
     system.stateVersion = "25.05";
   };
 }
