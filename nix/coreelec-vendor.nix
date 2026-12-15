@@ -22,6 +22,12 @@ let
     url = "https://github.com/LibreELEC/wlan-firmware/archive/c0ad2587a8037ca430fd887602bd739d769fdbc5.tar.gz";
     sha256 = "sha256-zQGaIJ8d0MdsqpzzgiMehu8H5ESP88gbPR12tr3mymc=";
   };
+
+  maliCsfFw = builtins.fetchurl {
+    name = "mali_csffw.bin";
+    url = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/arm/mali/arch10.8/mali_csffw.bin?id=20261124";
+    sha256 = "sha256-onhH6hH477MTY0DDuoqrQTriUUXutKf2T/Xt2CmiQFs=";
+  };
 in
 stdenv.mkDerivation {
   pname = "coreelec-vendor";
@@ -47,6 +53,10 @@ stdenv.mkDerivation {
 
     tar -xzf ${brcmfmacFirmwareSrc} -C "$work/brcm" --strip-components=1
     cp -a "$work/brcm/firmware/." "$out/firmware/"
+
+    cp -p ${maliCsfFw} "$out/firmware/mali_csffw.bin"
+    mkdir -p "$out/firmware/arm/mali/arch10.8"
+    ln -s ../../../mali_csffw.bin "$out/firmware/arm/mali/arch10.8/mali_csffw.bin"
 
     runHook postInstall
   '';

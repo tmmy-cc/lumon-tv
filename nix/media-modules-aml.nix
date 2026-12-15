@@ -82,8 +82,10 @@ llvmPackages.stdenv.mkDerivation {
 
     if [ -f firmware/NO_TEE/video_ucode.bin ]; then
       cp -r firmware/NO_TEE/video_ucode.bin "$out/lib/firmware/video/NO_TEE/"
+      ln -s NO_TEE/video_ucode.bin "$out/lib/firmware/video/video_ucode.bin"
     elif [ -f firmware/video_ucode.bin ]; then
       cp -r firmware/video_ucode.bin "$out/lib/firmware/video/NO_TEE/"
+      ln -s NO_TEE/video_ucode.bin "$out/lib/firmware/video/video_ucode.bin"
     fi
     for d in firmware/*; do
       [ -d "$d" ] && [ "$(basename "$d")" != "NO_TEE" ] && cp -r "$d" "$out/lib/firmware/video/"
