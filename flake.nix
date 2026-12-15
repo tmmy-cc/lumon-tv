@@ -45,8 +45,8 @@
           };
 
           # lumon-server and aml-play for the box. The binaries ask for the system loader of the
-          # box (/lib/ld-linux-aarch64.so.1) instead of a Nix store path, and libamcodec is
-          # loaded at run time from the box, so nothing else has to be installed there.
+          # box (/lib/ld-linux-aarch64.so.1) instead of a Nix store path, so nothing else has to
+          # be installed there.
           server = target.rustPlatform.buildRustPackage {
             pname = "lumon-rust";
             version = "0.1.0";
@@ -81,7 +81,6 @@
             config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) ([
               "amlogic-opentee"
               "coreelec-vendor"
-              "libamcodec"
             ] ++ map (g: "mali-${g}") maliGpus);
           };
           nixRoute =
@@ -96,7 +95,6 @@
               vframe-dmabuf = pkgsNix.callPackage ./nix/vframe-dmabuf.nix { inherit kernel; };
               amlogicDrivers = pkgsNix.callPackage ./nix/amlogic-drivers.nix { inherit kernel; };
               maliPackages = lib.genAttrs maliGpus (gpu: pkgsNix.callPackage ./nix/mali.nix { inherit coreelecVendor gpu; });
-              libamcodec = pkgsNix.callPackage ./nix/libamcodec.nix { };
               # libepoxy resolves libEGL.so.1 / libGLESv2.so.2 via lumon-shell's LD_LIBRARY_PATH so one
               # wpewebkit-glass build is shared across all 5 Mali GPU families.
               libepoxy = pkgsNix.libepoxy.overrideAttrs (_: {
@@ -115,7 +113,7 @@
               });
               lumon-shell-nix = shellPackages.valhall-g310;
               lumon-server-nix = pkgsNix.callPackage ./nix/lumon-server.nix {
-                inherit libamcodec rustSource;
+                inherit rustSource;
                 lumon-ui = ui;
               };
               nixosByGpu = lib.genAttrs maliGpus (gpu: inputs.nixpkgs.lib.nixosSystem {
@@ -149,7 +147,7 @@
             in
             {
               packages = ({
-                inherit coreelecVendor amlogicOptee kernel media-modules-aml gpu-aml vframe-dmabuf libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
+                inherit coreelecVendor amlogicOptee kernel media-modules-aml gpu-aml vframe-dmabuf wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
                 inherit (amlogicDrivers) w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml openvfd-driver;
                 mali-g310 = maliPackages.valhall-g310;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box.
@@ -264,7 +262,6 @@
                 config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
                   "amlogic-opentee"
                   "coreelec-vendor"
-                  "libamcodec"
                   "mali-dvalin"
                   "mali-gondul-g12b"
                   "mali-gondul"

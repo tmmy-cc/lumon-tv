@@ -26,5 +26,4 @@ original authors and licenses are preserved and acknowledged below:
 
 ## Proprietary / vendor components (NOT distributed in this repository)
 - CoreELEC Amlogic-no release (`nix/coreelec-vendor.nix`, `nix/mali.nix`, `license = unfree`): fetched directly from CoreELEC's official GitHub release tarball at build time; not distributed in this repository.
-- `libamcodec` (`nix/libamcodec.nix`, `license = unfree`): fetched from upstream CoreELEC sources at build time; not distributed in this repository.
 - Trademarked format logos (`ui/public/logos/`): not distributed; the UI renders built-in fallback marks.

@@ -1,10 +1,9 @@
-# Native NixOS package for lumon-server, wrapped with libamcodec and ALSA in LD_LIBRARY_PATH
+# Native NixOS package for lumon-server, wrapped with ALSA in LD_LIBRARY_PATH
 # and wired to the built React UI bundle.
 { lib
 , rustPlatform
 , makeWrapper
 , alsa-lib
-, libamcodec
 , lumon-ui
 , rustSource
 }:
@@ -24,7 +23,7 @@ rustPlatform.buildRustPackage {
 
   postFixup = ''
     wrapProgram $out/bin/lumon-server \
-      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ libamcodec alsa-lib ]} \
+      --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ alsa-lib ]} \
       --set-default LUMON_WEB ${lumon-ui}
   '';
 
