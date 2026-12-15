@@ -151,6 +151,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let mode_request = app.mode_request.clone();
     let shell = app.shell.clone();
     let dv_state = app.dv_state.clone();
+    let default_mode = app.default_mode.clone();
     let (options, hdr10_plus) = {
         let settings = app.settings.read().unwrap();
         let audio = audio_options(&settings);
@@ -188,7 +189,21 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
             let state = dv_state.clone();
             let current_dv = dv_state.lock().unwrap().clone();
             let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
-                *state.lock().unwrap() = dv.to_string();
+                let prev_dv = {
+                    let mut guard = state.lock().unwrap();
+                    std::mem::replace(&mut *guard, dv.to_string())
+                };
+                // Changing Dolby Vision state at the same DRM timing (e.g. HDR10 2160p23hz -> DV 2160p23hz
+                // on Next Episode) skips the CRTC modeset because mode_changed == 0, leaving meson_hdmitx in
+                // the previous colour depth (10-bit RGB + DV-Std -> black screen). Bounce through default_mode
+                // first so meson_hdmitx performs a real modeset and renegotiates the HDMI link.
+                if prev_dv != dv {
+                    let cur_mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
+                    let cur_mode = cur_mode.trim();
+                    if !cur_mode.is_empty() && cur_mode != default_mode {
+                        let _ = shell.switch_live(&default_mode, "", hdr10_plus);
+                    }
+                }
                 if shell.switch_live(mode, dv, hdr10_plus) {
                     return true;
                 }
