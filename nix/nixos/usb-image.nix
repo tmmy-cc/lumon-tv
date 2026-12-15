@@ -25,8 +25,9 @@ let
     defenv
     setenv bootfromnand 0
     setenv upgrade_step 2
-    setenv cfgloadsd 'if fatload mmc 0:1 ''${loadaddr} cfgload; then setenv device mmc; setenv devnr 0; setenv partnr 1; source ''${loadaddr}; fi'
-    setenv cfgloadusb 'if fatload usb 0:1 ''${loadaddr} cfgload; then setenv device usb; setenv devnr 0; setenv partnr 1; source ''${loadaddr}; fi'
+    setenv cfgload_env 'if fatload ''${device} 0:1 ''${loadaddr} cfgload_env; then env import -t ''${loadaddr} ''${filesize}; run ceboot; fi'
+    setenv cfgloadsd 'if fatload mmc 0:1 ''${loadaddr} cfgload; then setenv device mmc; setenv devnr 0; setenv partnr 1; source ''${loadaddr}; autoscr ''${loadaddr}; run cfgload_env; fi'
+    setenv cfgloadusb 'if fatload usb 0:1 ''${loadaddr} cfgload; then setenv device usb; setenv devnr 0; setenv partnr 1; source ''${loadaddr}; autoscr ''${loadaddr}; run cfgload_env; fi'
     setenv bootfromsd 'if mmcinfo; then run cfgloadsd; fi'
     setenv bootfromusb 'usb start; if usb storage; then run cfgloadusb; fi'
     setenv bootcmd 'if test ''${bootfromnand} = 1; then setenv bootfromnand 0; saveenv; else run bootfromsd; run bootfromusb; fi; run storeboot'
@@ -44,11 +45,17 @@ let
     setenv consoleopt "console=tty0 no_console_suspend loglevel=0 vt.global_cursor_default=0"
     setenv rootopt "root=LABEL=LUMONBOOT rootwait ro init=/nix/var/nix/profiles/system/init"
     setenv displayopt "vout=''${vout},dis frac_rate_policy=''${frac_rate_policy} hdmitx=''${hdmitx} hdr_policy=1"
-    if test "''${loadaddr_kernel}" != ""; then setenv loadaddr "''${loadaddr_kernel}"; fi
-    setenv bootargs "''${bootargs} ''${rootopt} ''${consoleopt} ''${displayopt} quiet"
+    if test "''${initrd_high}" != ""; then setenv logoaddr "logo_addr=''${initrd_high}"; fi
+    if test "''${mac}" = "" && test "''${ethaddr}" != ""; then setenv localmac "mac=''${ethaddr}"; fi
+    if test "''${loadaddr_kernel}" != ""; then setenv loadaddr_kernel "0x02000000"; setenv loadaddr "''${loadaddr_kernel}"; fi
+    setenv bootargs "''${bootargs} ''${rootopt} ''${consoleopt} ''${localmac} ''${logoaddr} ''${displayopt} quiet"
     fatload ''${device} ''${devnr}:''${partnr} ''${loadaddr} kernel.img
     fatload ''${device} ''${devnr}:''${partnr} ''${dtb_mem_addr} dtb.img
     bootm ''${loadaddr}
+    bootm start
+    bootm loados
+    bootm prep
+    bootm go
   '';
 
   stage1Init = pkgs.writeScript "init" ''
@@ -143,11 +150,12 @@ pkgs.runCommand "lumon-s7d-usb-image"
   work=$(mktemp -d)
   mkdir -p "$work/boot" "$work/root/nix/var/nix/profiles" "$work/root/sbin" "$work/root/etc" "$work/root/boot" "$work/root/var/lib/lumon" "$out"
 
-  # 1. U-Boot scripts
+  # 1. U-Boot scripts (+ cfgload_env for restricted U-Boots without source/autoscr)
   mkimage -A arm64 -O linux -T script -C none -n "Lumon aml_autoscript" \
     -d ${amlAutoscriptSrc} "$work/boot/aml_autoscript"
   mkimage -A arm64 -O linux -T script -C none -n "Lumon cfgload" \
     -d ${cfgloadSrc} "$work/boot/cfgload"
+  printf 'ceboot=%s' "$(grep -v '^$' ${cfgloadSrc} | sed '$!s/$/; \\/')" > "$work/boot/cfgload_env"
 
   # 2. Pack Android boot.img from Nix-built Image.lzo and our BusyBox stage-1 initrd
   #    Matches CoreELEC Amlogic-no mkbootimg (--base 0x0 --kernel_offset 0x2000000).
