@@ -198,9 +198,11 @@ PY
   for modpkg in "${mediaModulesAml}" "${gpuAml}" "${vframeDmabuf}" ${lib.concatMapStringsSep " " (p: "\"${p}\"") extraKernelModules}; do
     if [ -d "$modpkg/lib/modules/$kver" ]; then
       cp -a "$modpkg/lib/modules/$kver/." "$work/root/lib/modules/$kver/"
+      chmod -R u+w "$work/root/lib/modules/$kver"
     fi
     if [ -d "$modpkg/lib/firmware" ]; then
       cp -a "$modpkg/lib/firmware/." "$work/root/lib/firmware/"
+      chmod -R u+w "$work/root/lib/firmware"
     fi
   done
   depmod -b "$work/root" "$kver"
