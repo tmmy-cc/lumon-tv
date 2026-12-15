@@ -17,6 +17,78 @@ let
       mkdir -p $out/logos
       cp -r ${cfg.extraLogos}/. $out/logos/
     '';
+
+  lumonOta = pkgs.writeShellScriptBin "lumon-ota" ''
+    set -eu
+
+    booted_slot="a"
+    [ -f /.lumon-slot ] && read -r booted_slot < /.lumon-slot || true
+    case "$booted_slot" in
+      b) target_slot="a" ;;
+      *) target_slot="b" ;;
+    esac
+
+    remount_ro() {
+      sync
+      mount -o remount,ro /boot 2>/dev/null || true
+    }
+
+    cmd="''${1:-status}"
+    case "$cmd" in
+      status)
+        next_slot="a"
+        [ -f /boot/active-slot ] && read -r next_slot < /boot/active-slot || true
+        printf 'booted_slot: %s\nnext_slot:   %s\ninactive:    %s\n' "$booted_slot" "$next_slot" "$target_slot"
+        ls -lh /boot/rootfs-*.sqsh /boot/active-slot 2>/dev/null || true
+        df -h /boot
+        ;;
+      apply)
+        src="''${2:-}"
+        if [ -z "$src" ] || [ ! -f "$src" ]; then
+          echo "usage: lumon-ota apply <rootfs.sqsh> [kernel.img] [dtb.img]" >&2
+          exit 2
+        fi
+        magic=$(dd if="$src" bs=4 count=1 2>/dev/null || true)
+        if [ "$magic" != "hsqs" ]; then
+          echo "lumon-ota: $src is not a SquashFS image" >&2
+          exit 1
+        fi
+        trap remount_ro EXIT
+        mount -o remount,rw /boot
+        cp "$src" "/boot/rootfs-$target_slot.sqsh"
+        if [ -n "''${3:-}" ] && [ -f "$3" ]; then
+          cp "$3" /boot/kernel.img
+        fi
+        if [ -n "''${4:-}" ] && [ -f "$4" ]; then
+          cp "$4" /boot/dtb.img
+        fi
+        printf '%s\n' "$target_slot" > /boot/active-slot
+        sync
+        echo "lumon-ota: staged slot $target_slot and set active-slot=$target_slot (reboot to switch)"
+        ;;
+      rollback)
+        next_slot="a"
+        [ -f /boot/active-slot ] && read -r next_slot < /boot/active-slot || true
+        case "$next_slot" in
+          b) prev_slot="a" ;;
+          *) prev_slot="b" ;;
+        esac
+        if [ ! -f "/boot/rootfs-$prev_slot.sqsh" ]; then
+          echo "lumon-ota: /boot/rootfs-$prev_slot.sqsh does not exist" >&2
+          exit 1
+        fi
+        trap remount_ro EXIT
+        mount -o remount,rw /boot
+        printf '%s\n' "$prev_slot" > /boot/active-slot
+        sync
+        echo "lumon-ota: active-slot set to $prev_slot (reboot to switch)"
+        ;;
+      *)
+        echo "usage: lumon-ota <status|apply <rootfs.sqsh> [kernel.img] [dtb.img]|rollback>" >&2
+        exit 2
+        ;;
+    esac
+  '';
 in
 {
   options.services.lumon = {
@@ -137,6 +209,7 @@ in
       busybox
       kmod
       iproute2
+      lumonOta
     ];
 
     networking = {

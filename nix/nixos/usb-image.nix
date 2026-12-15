@@ -1,9 +1,9 @@
 # Pure Nix derivation that builds the complete, ready-to-flash Amlogic USB disk image
 # ($out/lumon-s7d-usb.img):
-#   - Partition 1 (LUMONBOOT, FAT32, ro): U-Boot aml_autoscript & cfgload, Android boot.img
-#     kernel.img (Nix-built CoreELEC 5.15.196 kernel + static BusyBox stage-1 initrd), dtb.img,
-#     zstd-compressed read-only SquashFS rootfs (rootfs.sqsh), and any extraBootFiles supplied
-#     by downstream callers.
+#   - Partition 1 (LUMONBOOT, FAT32, ro): U-Boot aml_autoscript, cfgload & cfgload_env,
+#     Android boot.img kernel.img (Nix-built kernel + static BusyBox stage-1 initrd), dtb.img,
+#     A/B zstd-compressed read-only SquashFS rootfs slots (rootfs-a.sqsh / rootfs-b.sqsh +
+#     active-slot), and any extraBootFiles supplied by downstream callers.
 #   - Partition 2 (LUMONDATA, 256 MiB ext4): persistent /var/lib/lumon (settings, art, SSH keys).
 { lib
 , pkgs
@@ -81,13 +81,37 @@ let
     mkdir -p /boot /ro /rw /mnt
     mount -t vfat -o ro "$boot_dev" /boot || exec /bin/sh
 
-    if [ ! -f /boot/rootfs.sqsh ]; then
-      echo "lumon stage-1: /boot/rootfs.sqsh not found, dropping to shell"
-      exec /bin/sh
+    slot="a"
+    if [ -f /boot/active-slot ]; then
+      read -r slot < /boot/active-slot || slot="a"
+    fi
+    case "$slot" in
+      b) order="b a" ;;
+      *) order="a b" ;;
+    esac
+
+    mounted_slot=""
+    for s in $order; do
+      img="/boot/rootfs-$s.sqsh"
+      [ -f "$img" ] || continue
+      losetup -d /dev/loop0 2>/dev/null || true
+      if losetup /dev/loop0 "$img" && mount -t squashfs -o ro /dev/loop0 /ro; then
+        mounted_slot="$s"
+        break
+      fi
+    done
+
+    if [ -z "$mounted_slot" ] && [ -f /boot/rootfs.sqsh ]; then
+      losetup -d /dev/loop0 2>/dev/null || true
+      if losetup /dev/loop0 /boot/rootfs.sqsh && mount -t squashfs -o ro /dev/loop0 /ro; then
+        mounted_slot="legacy"
+      fi
     fi
 
-    losetup /dev/loop0 /boot/rootfs.sqsh || exec /bin/sh
-    mount -t squashfs -o ro /dev/loop0 /ro || exec /bin/sh
+    if [ -z "$mounted_slot" ]; then
+      echo "lumon stage-1: no bootable rootfs slot found, dropping to shell"
+      exec /bin/sh
+    fi
 
     # CoreELEC's 5.15 kernel builds overlayfs as a zero-dependency loadable module.
     if ! grep -q overlay /proc/filesystems; then
@@ -106,6 +130,7 @@ let
     # NixOS system.etc.overlay needs a non-overlayfs backing filesystem for /.rw-etc/upper and work.
     mkdir -p /mnt/.rw-etc
     mount -t tmpfs -o mode=0755 tmpfs /mnt/.rw-etc || exec /bin/sh
+    echo "$mounted_slot" > /mnt/.lumon-slot
     mount --move /boot /mnt/boot 2>/dev/null || true
 
     exec switch_root /mnt /nix/var/nix/profiles/system/init
@@ -215,10 +240,11 @@ PY
   done
   depmod -b "$work/root" "$kver"
 
-  mksquashfs "$work/root" "$work/boot/rootfs.sqsh" \
+  mksquashfs "$work/root" "$work/boot/rootfs-a.sqsh" \
     -comp zstd -Xcompression-level 15 -noappend -all-root -no-progress
+  printf 'a\n' > "$work/boot/active-slot"
 
-  # 4. Partition 1: auto-sized FAT32 LUMONBOOT (+64 MiB headroom)
+  # 4. Partition 1: auto-sized FAT32 LUMONBOOT sized for A/B rootfs slots (+128 MiB headroom)
   cp "${dtb}" "$work/boot/dtb.img"
   ${copyExtraBootFiles}
 
@@ -227,7 +253,8 @@ PY
     sz=$(stat -c %s "$f")
     boot_bytes=$((boot_bytes + sz))
   done
-  boot_mb=$(( (boot_bytes + 1048575) / 1048576 + 64 ))
+  rootfs_bytes=$(stat -c %s "$work/boot/rootfs-a.sqsh")
+  boot_mb=$(( (boot_bytes + rootfs_bytes + 1048575) / 1048576 + 128 ))
   truncate -s "''${boot_mb}M" "$work/boot.fat"
   mkfs.vfat -F 32 -n LUMONBOOT "$work/boot.fat" >/dev/null
   for f in "$work/boot/"*; do
