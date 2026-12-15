@@ -8,7 +8,7 @@
 }:
 
 let
-  rev = "d28bf07facc8727de52ba1f70c1362f9e19adc25";
+  rev = "80965d59e961e84ad9c0b30da743ca4d5a307185";
 in
 stdenv.mkDerivation {
   pname = "libamcodec";
@@ -16,7 +16,7 @@ stdenv.mkDerivation {
 
   src = fetchurl {
     url = "https://sources.coreelec.org/libamcodec-aarch64-${rev}.tar.xz";
-    sha256 = "53134b39125ac5c3d4338cde57c6ec444154628fe17dc1a808a98ef171b2914e";
+    sha256 = "sha256-qEXtGf6M08Fh2/V2Yeo14LHnc5Q91p8dzhWTvGYzAig=";
   };
 
   nativeBuildInputs = [ autoPatchelfHook ];
