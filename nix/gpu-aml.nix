@@ -10,15 +10,15 @@
 }:
 
 let
-  rev = "8deb0c1665bfc20fb97e43650510edf3d86b0c00";
+  rev = "4446e1ab275fbde0e10cea4f415d8f15370e4117";
 in
 llvmPackages.stdenv.mkDerivation {
   pname = "gpu-aml";
-  version = "r44p0-${builtins.substring 0 7 rev}";
+  version = "r54p1-${builtins.substring 0 7 rev}";
 
   src = builtins.fetchurl {
     url = "https://github.com/CoreELEC/gpu-aml/archive/${rev}.tar.gz";
-    sha256 = "sha256-KI96wmwN04Pq8YnZ+VXBDO5U0qU1rmZFzgyVGQ3y10A=";
+    sha256 = "sha256-Z5ExaDDXhdofYL3mB8kHMbgxXQDzGB7RlgLJlr06Il8=";
   };
 
   hardeningDisable = [ "all" ];
@@ -41,9 +41,9 @@ llvmPackages.stdenv.mkDerivation {
     mkdir -p "$out/lib/modules/$kver/extra/midgard"
 
     for spec in \
-      "bifrost/r44p0:n:n:" \
-      "valhall/r44p0:y:n:jm" \
-      "valhall/r44p0:y:y:csf"
+      "bifrost/r54p1:n:n:" \
+      "valhall/r54p1-12eac0:y:n:jm" \
+      "valhall/r54p1:y:y:csf"
     do
       IFS=':' read -r driver_version devfreq csf front_end <<< "$spec"
       arch_name=''${driver_version%%/*}

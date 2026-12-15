@@ -10,6 +10,7 @@
  * livelocks Amlogic's cma_alloc() (which does not advance start on -EBUSY). The dma-buf is read-only for the GPU.
  */
 #include <linux/module.h>
+#include <linux/version.h>
 #include <linux/miscdevice.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
@@ -433,3 +434,6 @@ module_exit(vfd_exit);
 MODULE_DESCRIPTION("The planes of the frame on the video layer as dma-bufs");
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Thomas Stahl <me@tmmy.cc>");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 16, 0)
+MODULE_IMPORT_NS(DMA_BUF);
+#endif

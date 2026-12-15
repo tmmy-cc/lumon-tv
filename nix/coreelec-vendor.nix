@@ -9,8 +9,8 @@
 
 let
   openglMesonSrc = builtins.fetchurl {
-    url = "https://github.com/CoreELEC/opengl-meson/archive/2e7fc9325857953a3ced495b752d42e055bc9ddc.tar.gz";
-    sha256 = "sha256-1cVsLmq7YJb+HRbN6pWsLGiacSOL5AixsFgAxoZ8v+A=";
+    url = "https://github.com/CoreELEC/opengl-meson/archive/36e20d54ecc1995441b345e64436c19ded00c52c.tar.gz";
+    sha256 = "sha256-YwRIHZmdJKVkGvs5ZIAEMbuTBP5Nb6Y7pQH+wuawm0U=";
   };
 
   brcmfmacFirmwareSrc = builtins.fetchurl {
@@ -25,7 +25,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "coreelec-vendor";
-  version = "r44p0-2e7fc93";
+  version = "r54p1-36e20d5";
 
   dontUnpack = true;
   nativeBuildInputs = [ gnutar gzip ];
@@ -36,11 +36,11 @@ stdenv.mkDerivation {
     mkdir -p "$out/lib" "$out/firmware" "$work/mali" "$work/brcm" "$work/wlan"
 
     tar -xzf ${openglMesonSrc} -C "$work/mali" --strip-components=1
-    cp -p "$work/mali/lib/arm64/gondul/r44p0/wayland/libMali_dmaheap.so" "$out/lib/libMali.gondul.g12b.so"
-    cp -p "$work/mali/lib/arm64/gondul/r44p0/wayland/libMali_r1p0_dmaheap.so" "$out/lib/libMali.gondul.so"
-    cp -p "$work/mali/lib/arm64/dvalin/r44p0/wayland/libMali_dmaheap.so" "$out/lib/libMali.dvalin.so"
-    cp -p "$work/mali/lib/arm64/valhall/r44p0/wayland/libMali_g57_dmaheap.so" "$out/lib/libMali.valhall.g57.so"
-    cp -p "$work/mali/lib/arm64/valhall/r44p0/wayland/libMali_g310_dmaheap.so" "$out/lib/libMali.valhall.g310.so"
+    cp -p "$work/mali/lib/arm64/gondul/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.gondul.g12b.so"
+    cp -p "$work/mali/lib/arm64/gondul/r54p1/wayland/drm/libMali_r1p0_dmaheap.so" "$out/lib/libMali.gondul.so"
+    cp -p "$work/mali/lib/arm64/dvalin/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.dvalin.so"
+    cp -p "$work/mali/lib/arm64/valhall/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.valhall.g57.so"
+    cp -p "$work/mali/lib/arm64/valhall/r54p1/wayland/drm/libMali_dmaheap.so" "$out/lib/libMali.valhall.g310.so"
 
     tar -xzf ${wlanFirmwareSrc} -C "$work/wlan" --strip-components=1
     cp -a "$work/wlan/firmware/." "$out/firmware/"

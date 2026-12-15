@@ -113,9 +113,9 @@ let
 
   ap6xxx-aml = mkDriver {
     pname = "ap6xxx-aml";
-    version = "f013071";
-    url = "https://github.com/CoreELEC/ap6xxx-aml/archive/f0130717e2cdfc0d339a10e5b430ef15ee6b0c29.tar.gz";
-    sha256 = "sha256-UMsv4OkcxANR/oEmQhevQGfvEPfRvXf9krhbdSr8U7s=";
+    version = "da65379";
+    url = "https://github.com/CoreELEC/ap6xxx-aml/archive/da653798b48dd14a65c5fb4f345ec972c9538e2a.tar.gz";
+    sha256 = "sha256-4LA5as1oYZIzzU311k9QwkF0Eizwd43n5tImo+8oG/s=";
     buildPhase = ''
       runHook preBuild
       dir="$PWD/bcmdhd.101.10.591.x"
@@ -138,9 +138,9 @@ let
 
   rtl8852bs-aml = mkDriver {
     pname = "rtl8852bs-aml";
-    version = "70ef4dc";
-    url = "https://github.com/CoreELEC/RTL8852BS-aml/archive/70ef4dc94bb4c3eadcbad2a0e5e6c13b7fea30c9.tar.gz";
-    sha256 = "sha256-Jyl1j7s+gc45SDFykN/dE+OabU4vNCWvpt7uJfahFiI=";
+    version = "40dc732";
+    url = "https://github.com/CoreELEC/RTL8852BS-aml/archive/40dc73293ded42d373677262d6a904ff6f1efa2d.tar.gz";
+    sha256 = "sha256-nUxdXJu0Vtx7/6SA7rU5XaaTJXQym1qY9XWvQ8afYOE=";
     buildPhase = ''
       runHook preBuild
       sed -i 's|$(CROSS_COMPILE)strip|llvm-strip|g' Makefile
@@ -160,9 +160,9 @@ let
 
   rtl8852be-aml = mkDriver {
     pname = "rtl8852be-aml";
-    version = "a56631b";
-    url = "https://github.com/CoreELEC/RTL8852BE-aml/archive/a56631b22088c3f2fa2756f74517391c68cf102a.tar.gz";
-    sha256 = "sha256-W0NMvuGiHLlVKaiXqdswp8zZ6YpVI9t9xeYj4MxHC04=";
+    version = "dc8376a";
+    url = "https://github.com/CoreELEC/RTL8852BE-aml/archive/dc8376a7d0340b9a1d67d5c905c3ff066713ca06.tar.gz";
+    sha256 = "sha256-LBrpvH7IvoJYi+YpLWNJbRY/etIvNVUunCHUM9HHu/E=";
     buildPhase = ''
       runHook preBuild
       export USER_EXTRA_CFLAGS="-D__ANDROID_COMMON_KERNEL__"
@@ -177,35 +177,6 @@ let
       mkdir -p "$out/lib/modules/$kver/extra/RTL8852BE-aml"
       find rtl8852BE -name '*.ko' -exec cp {} "$out/lib/modules/$kver/extra/RTL8852BE-aml/" \;
       llvm-strip --strip-debug "$out/lib/modules/$kver/extra/RTL8852BE-aml/"*.ko
-      runHook postInstall
-    '';
-  };
-
-  rtl8723ds-aml = mkDriver {
-    pname = "rtl8723ds-aml";
-    version = "75b11e9";
-    url = "https://github.com/lwfinger/rtl8723ds/archive/75b11e99be6cc02cea6a00310633b191de962098.tar.gz";
-    sha256 = "sha256-kzJPEuQV4T97TJNZ3PgjH7Skp7RZoBUEgov+HuIgUCo=";
-    patches = [
-      (builtins.fetchurl {
-        url = "https://raw.githubusercontent.com/CoreELEC/CoreELEC/62b6b20120b06153d5b49fac1f4e95cbd7c0fd50/projects/Amlogic-ce/packages/linux-drivers/amlogic/RTL8723DS-aml/patches/0001-Fix-for-Amlogic-kernel-5.15.119.patch";
-        sha256 = "sha256-qlRAXjCyLec6eXFqhOYy4juyIsKwIYk/Q3lSnmT64uI=";
-      })
-    ];
-    postUnpack = ''
-      sed -i 's/#define DEFAULT_RANDOM_MACADDR.*/#define DEFAULT_RANDOM_MACADDR 0/g' */core/rtw_ieee80211.c
-    '';
-    buildPhase = ''
-      runHook preBuild
-      ${kmake} -C "$PWD" M="$PWD" KSRC=${kernel.dev}/build modules
-      runHook postBuild
-    '';
-    installPhase = ''
-      runHook preInstall
-      kver=$(cat ${kernel.dev}/kernel-release)
-      mkdir -p "$out/lib/modules/$kver/extra/RTL8723DS-aml"
-      find . -name '*.ko' -exec cp {} "$out/lib/modules/$kver/extra/RTL8723DS-aml/" \;
-      llvm-strip --strip-debug "$out/lib/modules/$kver/extra/RTL8723DS-aml/"*.ko
       runHook postInstall
     '';
   };
@@ -231,7 +202,7 @@ let
   };
 in
 {
-  inherit w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml rtl8723ds-aml openvfd-driver;
+  inherit w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml openvfd-driver;
   all = [
     w1-aml
     w2-aml
@@ -239,7 +210,6 @@ in
     ap6xxx-aml
     rtl8852bs-aml
     rtl8852be-aml
-    rtl8723ds-aml
     openvfd-driver
   ];
 }

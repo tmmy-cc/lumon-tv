@@ -20,28 +20,28 @@
 }:
 
 let
-  linuxRev = "072f8e99e0ac66d88d7278784e922e08e8253210";
-  commonDriversRev = "41bce58b691ec273db3096099ee0b84ea7578181";
-  coreelecRev = "62b6b20120b06153d5b49fac1f4e95cbd7c0fd50";
+  linuxRev = "9f983221184cffbdfe82e05a2136861aebf76bda";
+  commonDriversRev = "6a7114ed56a9e2a83c9721781a429bdc51d7676d";
+  coreelecRev = "e149abb212b7d3d49b0e1363ea6cef6504dd1b06";
 
   linuxSrc = builtins.fetchurl {
     url = "https://github.com/CoreELEC/linux-amlogic/archive/${linuxRev}.tar.gz";
-    sha256 = "sha256-7R5LO3JLccYHt2BoXEL6Elc3rcnzv8WfY5UCH8/gmsw=";
+    sha256 = "sha256-/jxKNL7f5X2XFD38J0B8hp7++lyBHXtfPej0ozLamE4=";
   };
 
   commonDriversSrc = builtins.fetchurl {
     url = "https://github.com/CoreELEC/common_drivers/archive/${commonDriversRev}.tar.gz";
-    sha256 = "sha256-VyZe4/OxF0NXNimD1ubdak9imhzPzo3O+sxIqxyS+80=";
+    sha256 = "sha256-GzhUDof+KSVz33ZcwBDOZfzkQtc3X984enHqnM/uOUQ=";
   };
 
   kernelConfig = builtins.fetchurl {
     url = "https://raw.githubusercontent.com/CoreELEC/CoreELEC/${coreelecRev}/projects/Amlogic-ce/devices/Amlogic-no/linux/linux.aarch64.conf";
-    sha256 = "sha256-3DOFg2fKrPb8mMGGpR19uy17tq+AY3kpJjwb/ef6juI=";
+    sha256 = "sha256-zzUGqi9R5XoUKY19jDrkjvV8yMYht6SZ59VuLqgcQjQ=";
   };
 in
 llvmPackages.stdenv.mkDerivation {
   pname = "lumon-amlogic-kernel";
-  version = "5.15.196";
+  version = "6.12.69";
 
   outputs = [ "out" "dev" ];
 

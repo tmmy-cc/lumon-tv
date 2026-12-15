@@ -13,17 +13,17 @@
 }:
 
 let
-  rev = "c15aebb1ac93028d0aceadf8f35dda2204d33424";
+  rev = "2b54ea5cc58d50390438e2e5fbae44699eccf3b5";
 in
 llvmPackages.stdenv.mkDerivation {
   pname = "media-modules-aml";
-  version = "2026-03-${builtins.substring 0 7 rev}";
+  version = "2026-12-${builtins.substring 0 7 rev}";
 
   outputs = [ "out" "dev" ];
 
   src = builtins.fetchurl {
     url = "https://github.com/CoreELEC/media_modules-aml/archive/${rev}.tar.gz";
-    sha256 = "sha256-j/rq4NIGoU1Vd/7TmFdqY2p5JIul8SuFploWEUaXzPo=";
+    sha256 = "sha256-EeJHaFBuHF+v3n7zPWhAyDpaTp8C5uP3xHw67mdLYfI=";
   };
 
   hardeningDisable = [ "all" ];

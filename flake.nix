@@ -147,7 +147,7 @@
             {
               packages = ({
                 inherit coreelecVendor kernel media-modules-aml gpu-aml vframe-dmabuf libamcodec wpewebkit-glass wpewebkit-plain lumon-shell-nix lumon-server-nix lumon-usb-image;
-                inherit (amlogicDrivers) w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml rtl8723ds-aml openvfd-driver;
+                inherit (amlogicDrivers) w1-aml w2-aml aml-bt ap6xxx-aml rtl8852bs-aml rtl8852be-aml openvfd-driver;
                 mali-g310 = maliPackages.valhall-g310;
                 # The closure of the shell as a tarball with the store paths under nix/store, to unpack into a directory of the box.
                 lumon-wpe-closure = pkgsNix.runCommand "lumon-wpe-closure" { nativeBuildInputs = [ pkgsNix.gzip pkgsNix.gnutar ]; } ''
@@ -311,7 +311,6 @@
                 inputs.self.packages.aarch64-linux.ap6xxx-aml
                 inputs.self.packages.aarch64-linux.rtl8852bs-aml
                 inputs.self.packages.aarch64-linux.rtl8852be-aml
-                inputs.self.packages.aarch64-linux.rtl8723ds-aml
                 inputs.self.packages.aarch64-linux.openvfd-driver
               ] ++ extraKernelModules;
               dtb = if dtb != null then dtb else "${kernel}/device_trees/${devInfo.dtb}";
