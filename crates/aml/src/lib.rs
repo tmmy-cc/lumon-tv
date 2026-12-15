@@ -1,13 +1,11 @@
-//! Amlogic hardware video decoder through the vendor library `libamcodec`.
+//! Amlogic hardware video decoder through the Linux `/dev/amstream_*` and `/dev/amvideo`
+//! kernel drivers (`media_modules-aml` / `common_drivers`).
 //!
-//! The decoded frames go to the hardware video layer, below the UI plane. The open sequence
-//! follows CoreELEC's Kodi (`CAMLCodec::OpenDecoder`) for HEVC without Dolby Vision.
-//!
-//! `bindings.rs` is generated from the headers of CoreELEC's libamcodec package by
-//! `tools/gen-aml-bindings.sh`; the library is loaded with dlopen.
+//! The decoded frames go to the hardware video layer, below the UI plane.
 
 #[allow(non_camel_case_types, non_snake_case, non_upper_case_globals, dead_code, clippy::all)]
 mod bindings;
+mod amstream;
 mod asf;
 mod audio;
 mod avi;
@@ -118,8 +116,8 @@ pub fn set_3d_mode(mode: Stereo3d) {
     write_sysfs("/sys/class/amhdmitx/amhdmitx0/config", mode.sysfs_cmd());
 }
 
-/// Formats HDR10 static mastering-display and content-light metadata into the `codec_para_t.config`
-/// key-value string expected by CoreELEC's `libamcodec` / `amvdec_h265`.
+/// Formats HDR10 static mastering-display and content-light metadata into the `AMSTREAM_SET_PTR_CONFIGS`
+/// key-value string expected by `amvdec_h265`.
 pub fn hdr10_config(hdr: &Hdr10) -> String {
     let mut parts = Vec::new();
     if let Some(p) = hdr.primaries {
@@ -147,14 +145,7 @@ const PRE_DECODE_BUF_LEVEL_PATH: &str = "/sys/module/amvdec_h265/parameters/pre_
 
 /// An open hardware video decoder (HEVC, H.264, H.264 MVC, MPEG-1/2, MPEG-4, VP9, AV1, VC-1, MJPEG).
 pub struct VideoDecoder {
-    lib: amcodec,
-    /// Optional `codec_checkin_hdr10p_data` symbol for HDR10+ dynamic metadata injection.
-    hdr10p_fn: Option<unsafe extern "C" fn(*mut codec_para_t) -> std::os::raw::c_int>,
-    /// Keep the raw `libloading::Library` alive for `hdr10p_fn`.
-    _hdr10p_lib: Option<libloading::Library>,
-    para: Box<codec_para_t>,
-    /// Owned `codec_para_t.config` string (e.g. AV1 max picture size), kept alive while `para` is open.
-    _config: Option<std::ffi::CString>,
+    stream: amstream::AmStream,
     /// The decoder is paused while the first access units are written; `resume` ends this.
     prefilling: bool,
     /// Dual-layer Dolby Vision uses `STREAM_TYPE_STREAM` with `pre_decode_buf_level` gating.
@@ -163,9 +154,35 @@ pub struct VideoDecoder {
     buffer_ready: bool,
 }
 
-// SAFETY: the raw pointers in codec_para_t are handles owned by libamcodec; the decoder is used
-// from one thread at a time, as Kodi does across its player threads.
-unsafe impl Send for VideoDecoder {}
+fn amstream_device(codec: Codec, dv: DvMode, frame_mode: bool) -> &'static str {
+    let dv_on = dv != DvMode::Off;
+    match codec {
+        Codec::Hevc => match (dv_on, frame_mode) {
+            (true, true) => "/dev/amstream_dves_hevc_frame",
+            (true, false) => "/dev/amstream_dves_hevc",
+            (false, true) => "/dev/amstream_hevc_frame",
+            (false, false) => "/dev/amstream_hevc",
+        },
+        Codec::Av1 => {
+            if dv_on {
+                "/dev/amstream_dves_av1"
+            } else if frame_mode {
+                "/dev/amstream_hevc_frame"
+            } else {
+                "/dev/amstream_hevc"
+            }
+        }
+        Codec::Vp9 => if frame_mode { "/dev/amstream_hevc_frame" } else { "/dev/amstream_hevc" },
+        Codec::H264 => match (dv_on, frame_mode) {
+            (true, true) => "/dev/amstream_dves_avc_frame",
+            (true, false) => "/dev/amstream_dves_avc",
+            (false, true) => "/dev/amstream_vframe",
+            (false, false) => "/dev/amstream_vbuf",
+        },
+        Codec::Mpeg12 | Codec::Mpeg4 | Codec::Mjpeg => if frame_mode { "/dev/amstream_vframe" } else { "/dev/amstream_vbuf" },
+        Codec::Vc1 | Codec::Wmv3 | Codec::H264Mvc => "/dev/amstream_vbuf",
+    }
+}
 
 impl VideoDecoder {
     /// Opens the decoder for a stream of `width` x `height` at `fps_num / fps_den`.
@@ -173,33 +190,8 @@ impl VideoDecoder {
         Self::open_with_hdr(codec, width, height, fps_num, fps_den, dv, None)
     }
 
-    /// Opens the decoder with optional HDR10 static mastering-display metadata in `codec_para_t.config`.
+    /// Opens the decoder with optional HDR10 static mastering-display metadata in `AMSTREAM_SET_PTR_CONFIGS`.
     pub fn open_with_hdr(codec: Codec, width: u32, height: u32, fps_num: u32, fps_den: u32, dv: DvMode, hdr10: Option<&Hdr10>) -> Result<VideoDecoder> {
-        let lib = unsafe { amcodec::new("libamcodec.so") }.map_err(|e| format!("libamcodec.so: {e}"))?;
-        let (_hdr10p_lib, hdr10p_fn) = match unsafe { libloading::Library::new("libamcodec.so") } {
-            Ok(raw) => {
-                let func = unsafe {
-                    raw.get::<unsafe extern "C" fn(*mut codec_para_t) -> std::os::raw::c_int>(b"codec_checkin_hdr10p_data\0")
-                        .ok()
-                        .map(|s| *s)
-                };
-                (Some(raw), func)
-            }
-            Err(_) => (None, None),
-        };
-
-        // SAFETY: codec_para_t is plain data; all-zero is the state the C code expects before it is filled in.
-        let mut para: Box<codec_para_t> = Box::new(unsafe { std::mem::zeroed() });
-        para.handle = -1;
-        para.cntl_handle = -1;
-        para.sub_handle = -1;
-        para.audio_utils_handle = -1;
-        para.set_has_video(1);
-        // writes return at once when the input buffer is full, so a writer can give up when a seek or a stop arrives
-        para.set_noblock(1);
-        para.set_dv_enable((dv != DvMode::Off) as _);
-        para.video_pid = -1;
-        // the vendor format and the decoder entry as CoreELEC's Kodi chooses them (CAMLCodec::OpenDecoder)
         let (video_type, format) = match codec {
             Codec::Hevc => (vformat_t_VFORMAT_HEVC, VIDEO_DEC_FORMAT_HEVC),
             Codec::H264 if width > 1920 || height > 1088 => (vformat_t_VFORMAT_H264_4K2K, VIDEO_DEC_FORMAT_H264_4K2K),
@@ -214,23 +206,15 @@ impl VideoDecoder {
             Codec::Wmv3 => (vformat_t_VFORMAT_VC1, VIDEO_DEC_FORMAT_WMV3),
             Codec::Mjpeg => (vformat_t_VFORMAT_MJPEG, VIDEO_DEC_FORMAT_MJPEG),
         };
-        para.video_type = video_type as i32;
-        para.stream_type = stream_type_t_STREAM_TYPE_ES_VIDEO;
-        para.am_sysinfo.format = format;
-        para.am_sysinfo.width = width;
-        para.am_sysinfo.height = height;
-        para.am_sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num.max(1) as u64) as u32;
-        para.am_sysinfo.param = if matches!(codec, Codec::Mpeg12 | Codec::Vc1 | Codec::Wmv3) { 0 } else { EXTERNAL_PTS } as *mut std::os::raw::c_void;
-        para.dec_mode = if dv == DvMode::Layered {
-            dec_mode_t_STREAM_TYPE_STREAM
-        } else if matches!(codec, Codec::Vc1 | Codec::Wmv3 | Codec::H264Mvc) {
-            dec_mode_t_STREAM_TYPE_SINGLE
-        } else {
-            dec_mode_t_STREAM_TYPE_FRAME
-        };
-        para.video_path = FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO;
+        let stream_mode = dv == DvMode::Layered;
+        let frame_mode = !stream_mode && !matches!(codec, Codec::Vc1 | Codec::Wmv3 | Codec::H264Mvc);
+        let mut sysinfo: dec_sysinfo_t = unsafe { std::mem::zeroed() };
+        sysinfo.format = format;
+        sysinfo.width = width;
+        sysinfo.height = height;
+        sysinfo.rate = (UNIT_FREQ * fps_den as u64 / fps_num.max(1) as u64) as u32;
+        sysinfo.param = if matches!(codec, Codec::Mpeg12 | Codec::Vc1 | Codec::Wmv3) { 0 } else { EXTERNAL_PTS } as *mut std::os::raw::c_void;
 
-        // Build codec_para_t.config (AV1 max picture size + HDR10 static metadata when present).
         let mut cfg_parts = Vec::new();
         if codec == Codec::Av1 && width > 0 && height > 0 {
             cfg_parts.push(format!("av1_max_pic_w:{width};av1_max_pic_h:{height}"));
@@ -243,41 +227,35 @@ impl VideoDecoder {
                 }
             }
         }
-        let config_str = if !cfg_parts.is_empty() {
-            let s = std::ffi::CString::new(cfg_parts.join(";")).ok();
-            if let Some(ref c) = s {
-                para.config = c.as_ptr() as *mut _;
-                para.config_len = c.as_bytes().len() as i32;
-            }
-            s
-        } else {
+        let config = if cfg_parts.is_empty() {
             None
+        } else {
+            std::ffi::CString::new(cfg_parts.join(";")).ok()
         };
 
         // frame-based decoding skips NAL units differently from stream-based decoding
         match codec {
-            Codec::Hevc => write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if dv == DvMode::Layered { "1" } else { "2" }),
+            Codec::Hevc => write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if stream_mode { "1" } else { "2" }),
             // DEC_CONTROL_FLAG_DISABLE_FAST_POC, as Kodi sets it
             Codec::H264 | Codec::H264Mvc => write_sysfs("/sys/module/amvdec_h264/parameters/dec_control", "4"),
             Codec::Av1 => write_sysfs("/sys/module/amvdec_av1_fb/parameters/front_back_mode", if width < 7680 || height < 4320 { "0" } else { "1" }),
             _ => {}
         }
 
-        let stream_mode = dv == DvMode::Layered;
-        let mut decoder = VideoDecoder { lib, hdr10p_fn, _hdr10p_lib, para, _config: config_str, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
-        let ret = unsafe { decoder.lib.codec_init(&mut *decoder.para) };
-        if ret != 0 {
-            // `decoder` is dropped here without an open codec; Drop only closes an open one
-            decoder.para.handle = -1;
-            return Err(format!("codec_init failed: 0x{:x}", -ret));
-        }
-        unsafe {
-            decoder.lib.codec_pause(&mut *decoder.para);
-            decoder.lib.codec_set_cntl_mode(&mut *decoder.para, 0);
-            decoder.lib.codec_set_video_delay_limited_ms(&mut *decoder.para, 1000);
-            decoder.lib.codec_set_cntl_avthresh(&mut *decoder.para, AV_SYNC_THRESH);
-            decoder.lib.codec_set_cntl_syncthresh(&mut *decoder.para, 0);
-        }
+        let stream = amstream::AmStream::open(amstream::StreamConfig {
+            device: amstream_device(codec, dv, frame_mode),
+            video_type: video_type as u32,
+            frame_mode,
+            video_path: FRAME_BASE_VIDEO_PATH_FRAME_BASE_PATH_AMLVIDEO_AMVIDEO,
+            sysinfo,
+            config,
+        })?;
+        let mut decoder = VideoDecoder { stream, prefilling: !stream_mode, stream_mode, buffer_ready: !stream_mode };
+        decoder.stream.pause();
+        decoder.stream.set_sync_enable(0);
+        decoder.stream.set_video_delay_limit_ms(1000);
+        decoder.stream.set_avthresh(AV_SYNC_THRESH);
+        decoder.stream.set_syncthresh(0);
         // the video is played disconnected from audio
         write_sysfs("/sys/class/tsync/enable", "0");
         write_sysfs("/sys/class/video/freerun_mode", "1");
@@ -314,19 +292,22 @@ impl VideoDecoder {
     /// Starts (or resumes) output.
     pub fn resume(&mut self) {
         self.prefilling = false;
-        unsafe { self.lib.codec_resume(&mut *self.para) };
+        self.stream.resume();
     }
 
-    /// Empties the decoder for a new start position, as Kodi's reset does: pause, `codec_reset`, then the
-    /// delay limit again. The codec and the video path stay open, so no black frame appears in between.
-    /// Frames taken from the video queue before the reset are gone and must not be queued back.
+    /// Empties the decoder for a new start position: pause, close + reopen `/dev/amstream_*`, then
+    /// reapply the delay limit. The video path keeps the last frame while the stream resets.
     pub fn reset(&mut self) {
         self.prefilling = !self.stream_mode;
         self.buffer_ready = !self.stream_mode;
-        unsafe {
-            self.lib.codec_pause(&mut *self.para);
-            self.lib.codec_reset(&mut *self.para);
-            self.lib.codec_set_video_delay_limited_ms(&mut *self.para, 1000);
+        if let Err(e) = self.stream.reset() {
+            eprintln!("decoder: amstream reset failed: {e}");
+        } else {
+            self.stream.pause();
+            self.stream.set_sync_enable(0);
+            self.stream.set_video_delay_limit_ms(1000);
+            self.stream.set_avthresh(AV_SYNC_THRESH);
+            self.stream.set_syncthresh(0);
         }
         if self.stream_mode {
             self.arm_stream_prefill();
@@ -335,21 +316,12 @@ impl VideoDecoder {
     }
 
     pub fn pause(&mut self) {
-        unsafe { self.lib.codec_pause(&mut *self.para) };
+        self.stream.pause();
     }
 
-    /// Submits an HDR10+ (SMPTE ST 2094-40) T.35 SEI payload to `libamcodec` when supported.
+    /// Submits an HDR10+ (SMPTE ST 2094-40) T.35 SEI payload to `amstream`.
     pub fn checkin_hdr10p(&mut self, data: &[u8]) {
-        if let Some(f) = self.hdr10p_fn {
-            if !data.is_empty() && data.len() <= u32::MAX as usize {
-                self.para.hdr10p_data = hdr10p_data {
-                    pointer: data.as_ptr() as *mut _,
-                    len: data.len() as u32,
-                };
-                unsafe { f(&mut *self.para) };
-                self.para.hdr10p_data = hdr10p_data { pointer: std::ptr::null_mut(), len: 0 };
-            }
-        }
+        self.stream.checkin_hdr10p(data);
     }
 
     /// Writes one access unit with its presentation time in microseconds. Blocks while the decoder's buffer is full.
@@ -406,12 +378,12 @@ impl VideoDecoder {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
-        unsafe { self.lib.codec_checkin_pts_us64(&mut *self.para, pts_us) };
+        self.stream.checkin_pts_us64(pts_us);
         let mut offset = 0usize;
         let mut stalls = 0;
         while offset < data.len() {
             let chunk = &data[offset..];
-            let written = unsafe { self.lib.codec_write(&mut *self.para, chunk.as_ptr() as *mut _, chunk.len() as i32) };
+            let written = self.stream.write(chunk);
             if written > 0 {
                 offset += written as usize;
                 stalls = 0;
@@ -446,18 +418,16 @@ impl VideoDecoder {
     }
 
     pub fn decoder_status(&mut self) -> Option<vdec_status> {
-        let mut status: vdec_status = unsafe { std::mem::zeroed() };
-        (unsafe { self.lib.codec_get_vdec_state(&mut *self.para, &mut status) } == 0).then_some(status)
+        self.stream.decoder_status()
     }
 
     pub fn buffer_status(&mut self) -> Option<buf_status> {
-        let mut status: buf_status = unsafe { std::mem::zeroed() };
-        (unsafe { self.lib.codec_get_vbuf_state(&mut *self.para, &mut status) } == 0).then_some(status)
+        self.stream.buffer_status()
     }
 
     /// Presentation time of the frame on screen, in microseconds.
     pub fn video_pts_us(&mut self) -> u64 {
-        unsafe { self.lib.codec_get_vpts_u64(&mut *self.para) }
+        self.stream.video_pts_us()
     }
 }
 
@@ -466,10 +436,10 @@ impl Drop for VideoDecoder {
         if self.stream_mode {
             write_sysfs(PRE_DECODE_BUF_LEVEL_PATH, PRE_DECODE_BUF_LEVEL_READY);
         }
-        if self.para.handle >= 0 {
+        if self.stream.is_open() {
             let start = std::time::Instant::now();
-            unsafe { self.lib.codec_close(&mut *self.para) };
-            eprintln!("decoder: codec_close took {} ms", start.elapsed().as_millis());
+            self.stream.close();
+            eprintln!("decoder: amstream close took {} ms", start.elapsed().as_millis());
         }
         // the video was played disconnected from audio; give the clock sync back for other players
         write_sysfs("/sys/class/tsync/enable", "1");

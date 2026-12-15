@@ -1,7 +1,7 @@
 //! Amlogic hardware bitstream framing for VP9, AV1, VC-1 (WVC1/WMV3) and MPEG-4 part 2.
 //!
 //! Matches CoreELEC's `AMLCodec.cpp` (`vp9_update_frame_header`, `av1_write_obu_with_header`,
-//! `wvc1`/`wmv3` headers) so `libamcodec` receives the exact packet wrappers the vendor
+//! `wvc1`/`wmv3` headers) so the hardware decoder receives the exact packet wrappers the
 //! firmware expects.
 
 const AMLV_MAGIC: [u8; 8] = [0, 0, 0, 1, b'A', b'M', b'L', b'V'];
