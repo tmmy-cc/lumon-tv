@@ -111,12 +111,14 @@ export const initialState = (): State => ({
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-export type Action = { type: "key"; key: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean } | { type: "rows"; rows: Row[] };
+export type Action = { type: "key"; key: string } | { type: "text"; text: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean } | { type: "rows"; rows: Row[] };
 
 export function reducer(s: State, a: Action): State {
   if (a.type === "set") return { ...s, ...a.patch };
   if (a.type === "watched") return markWatched(s, a.id, a.watched);
   if (a.type === "rows") return refreshRows(s, a.rows);
+  // the phone remote sets the whole text of the open entry; Enter then finishes it, as after a physical keyboard
+  if (a.type === "text") return s.kb ? { ...s, kb: { ...s.kb, text: a.text, physical: true } } : s;
   // with a live session the position comes from the server
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? { ...s, pos: Math.min(1, s.pos + a.dt / 3600) } : s;
   const k = a.key;
@@ -1272,11 +1274,22 @@ export function App() {
     // game controllers: the server reads them and streams their keys
     const pad = params.get("still") ? null : new EventSource(`${import.meta.env.BASE_URL}api/input`);
     if (pad) pad.onmessage = (e) => { keyAt = performance.now(); dispatch({ type: "key", key: e.data }); };
+    pad?.addEventListener("text", (e) => { try { dispatch({ type: "text", text: JSON.parse((e as MessageEvent<string>).data) as string }); } catch { /* not a text */ } });
     // the playback position moves four times a second; a transition on the bar smooths it
     let last = performance.now();
     const clock = setInterval(() => { const now = performance.now(); dispatch({ type: "tick", dt: (now - last) / 1000 }); last = now; }, 250);
     return () => { removeEventListener("resize", fit); removeEventListener("keydown", key); pad?.close(); clearInterval(clock); };
   }, []);
+
+  // the phone remote follows the text entry: it opens its own field while this one is open, and raises its keyboard from the
+  // tap that opens one (iOS only focuses a field from a touch). A secret reports no text.
+  const kbLabel = s.kb?.label, kbText = s.kb?.text, kbSecret = s.kb?.secret;
+  const entryNext = !s.kb && reducer(s, { type: "key", key: "Enter" }).kb !== null;
+  useEffect(() => {
+    if (params.get("still")) return;
+    const kb = kbLabel === undefined ? null : { label: kbLabel, text: kbSecret ? "" : kbText ?? "", secret: !!kbSecret };
+    void fetch(`${import.meta.env.BASE_URL}api/ui`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kb, entryNext }) }).catch(() => undefined);
+  }, [kbLabel, kbText, kbSecret, entryNext]);
 
   // Play starts a session on the server; the screen follows its status and leaving it stops the session. A still page (a
   // reference render of a state, see tools/wpe/render_check.py) shows the status it was given and starts nothing.
