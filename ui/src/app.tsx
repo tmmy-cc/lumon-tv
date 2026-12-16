@@ -23,7 +23,7 @@ import { playerMarks, type Mark } from "./formats.ts";
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
 type Dialog = null | "settings" | "power" | "item";
-type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "region" | "timezone" | "ratings" | "jellyfin" | "about";
+type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "cec" | "region" | "timezone" | "ratings" | "jellyfin" | "about";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
 type Menu = null | MenuKind;
@@ -298,6 +298,13 @@ function settingRowsEn(s: State): SettingRow[] {
   if (s.settingsPage === "playback") {
     return [{ kind: "number", key: "watchedThresholdPct", label: "Watched when this much is left", desc: "Stopping with this share or less left marks a movie or an episode as watched; 0 only at the very end.", value: v.watchedThresholdPct, min: 0, max: 50, step: 5, unit: "%" }];
   }
+  if (s.settingsPage === "cec") {
+    return [
+      toggle("cecVolumeOsd", "Volume on screen", "Show the receiver's volume on the screen when it changes."),
+      toggle("cecOneTouchPlay", "Switch the TV on", "Turn the TV on and select this box as its input when the box starts."),
+      toggle("cecStandby", "Switch the TV off", "Put the TV and the receiver to standby when the box is powered off."),
+    ];
+  }
   if (s.settingsPage === "ratings") {
     const status = s.ratings;
     return [
@@ -325,6 +332,7 @@ function settingRowsEn(s: State): SettingRow[] {
     { kind: "link", id: "audio", label: "Audio", desc: "Passthrough of Dolby and DTS formats, downmix and night mode." },
     { kind: "link", id: "display", label: "Display capabilities", desc: "HDMI link, resolutions, colour depth, HDR, Dolby Vision and audio formats." },
     { kind: "link", id: "playback", label: "Playback", desc: t("A title counts as watched with {n}% or less left.", { n: v.watchedThresholdPct }) },
+    { kind: "link", id: "cec", label: "HDMI control", desc: "Volume keys for the receiver, TV on and off over HDMI-CEC." },
     { kind: "link", id: "region", label: "Region", desc: "Language, time zone, time and date formats." },
     { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
     { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? t("Signed in as {user}.", { user: s.account.user ?? "?" }) : "Sign in to play your library." },
@@ -401,7 +409,7 @@ function displayCapabilityRows(d: DisplayData): SettingRow[] {
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", region: "Region", timezone: "Time zone", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", cec: "HDMI control", region: "Region", timezone: "Time zone", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -1422,6 +1430,9 @@ export function App() {
   const [scale, setScale] = useState(1);
   /** Counts the keys, so that the time the controls of the player stay starts again with each. */
   const [keySeq, setKeySeq] = useState(0);
+  /** The receiver's volume, shown for two seconds after it changes (HDMI-CEC "Volume on screen"). */
+  const [volume, setVolume] = useState<{ level: number; muted: boolean } | null>(null);
+  const volumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // ?probe=1: the state is posted to /telemetry at most every 300 ms while it changes (the player changes it several times a
   // second), so that a test can render the same state elsewhere (tools/wpe/render_check.py)
   const probe = useRef<{ seq: number; timer: ReturnType<typeof setTimeout> | null }>({ seq: 0, timer: null });
@@ -1472,6 +1483,14 @@ export function App() {
     const pad = params.get("still") ? null : new EventSource(`${import.meta.env.BASE_URL}api/input`);
     if (pad) pad.onmessage = (e) => { keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.data }); };
     pad?.addEventListener("text", (e) => { try { dispatch({ type: "text", text: JSON.parse((e as MessageEvent<string>).data) as string }); } catch { /* not a text */ } });
+    pad?.addEventListener("volume", (e) => {
+      try {
+        const v = JSON.parse((e as MessageEvent<string>).data) as { level: number; muted: boolean };
+        setVolume(v);
+        if (volumeTimer.current) clearTimeout(volumeTimer.current);
+        volumeTimer.current = setTimeout(() => setVolume(null), 2000);
+      } catch { /* not a volume */ }
+    });
     // the playback position moves four times a second; a transition on the bar smooths it
     let last = performance.now();
     const clock = setInterval(() => { const now = performance.now(); dispatch({ type: "tick", dt: (now - last) / 1000 }); last = now; }, 250);
@@ -1735,6 +1754,13 @@ export function App() {
       {dialogReady && s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
       {dialogReady && s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
       {dialogReady && s.dialog === "item" && s.itemMenu && <ItemMenuDialog s={s} />}
+      {volume && (
+        <div className="volume-osd glass-fallback" role="status">
+          <span className="volume-label">{volume.muted ? t("Muted") : t("Volume")}</span>
+          <div className="volume-bar"><div className="volume-fill" style={{ width: `${volume.muted ? 0 : volume.level}%` }} /></div>
+          <span className="volume-level">{volume.muted ? "—" : volume.level}</span>
+        </div>
+      )}
       {splash && <Splash onDone={() => setSplash(false)} />}
     </div>
   );

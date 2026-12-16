@@ -277,6 +277,8 @@ export type SettingsData = {
   passthroughAc3: boolean; passthroughEac3: boolean; passthroughDts: boolean; passthroughDtsHd: boolean; passthroughTruehd: boolean;
   delayAc3Ms: number; delayEac3Ms: number; delayDtsMs: number; delayTruehdMs: number;
   downmixStereo: boolean; nightMode: boolean;
+  /** HDMI-CEC: the volume overlay, TV on at start and standby at power off; all off by default. */
+  cecVolumeOsd: boolean; cecOneTouchPlay: boolean; cecStandby: boolean;
   /** Dialogs, menus and buttons as liquid glass (a shader); off keeps the simple frosted look. */
   liquidGlass: boolean;
   /** How dark the glass is, 0 to 100 percent. */
@@ -318,7 +320,7 @@ export const defaultSettings: SettingsData = {
   dolbyVision: true, convertDvTo81: false, hdr10Plus: true,
   passthroughAc3: true, passthroughEac3: true, passthroughDts: true, passthroughDtsHd: true, passthroughTruehd: true,
   delayAc3Ms: 0, delayEac3Ms: 0, delayDtsMs: 0, delayTruehdMs: 0,
-  downmixStereo: false, nightMode: false, liquidGlass: true, glassDim: 0, subtitleSize: "medium", watchedThresholdPct: 10, timezone: "", language: "en", timeFormat: "12h", dateFormat: "mdy",
+  downmixStereo: false, nightMode: false, cecVolumeOsd: false, cecOneTouchPlay: false, cecStandby: false, liquidGlass: true, glassDim: 0, subtitleSize: "medium", watchedThresholdPct: 10, timezone: "", language: "en", timeFormat: "12h", dateFormat: "mdy",
 };
 /** Without a server the page shows a display and a receiver that support the common modes. */
 export const defaultDisplay: DisplayData = {
