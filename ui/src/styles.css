@@ -328,6 +328,26 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .pills { position: absolute; display: flex; gap: 28px; }
 .pills .pill { position: relative; }
 
+/* the details page moves up to show the cast row under the episodes of a series */
+.detail-body { position: absolute; inset: 0; transition: transform 420ms var(--ease); will-change: transform; }
+
+/* cast and crew: round pictures 150 px wide with name and role, 200 px apart; 70 + 197 + 28 + 8 = 303 px from the title down */
+.cast { position: absolute; left: 0; width: 1920px; height: 303px; }
+.cast-track { position: absolute; left: 110px; top: 70px; transition: transform 420ms var(--ease); will-change: transform; }
+.person { position: absolute; top: 0; width: 180px; transition: opacity 240ms ease; }
+.person.past { opacity: 0; }
+.person-face { position: absolute; left: 15px; top: 0; width: 150px; height: 150px; border-radius: 50%; overflow: hidden; background: #1a1e27; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.12); transition: transform 240ms var(--ease); }
+.person-face img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
+.person-face .initials { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 46px/1 Inter; color: var(--text-mute); }
+.person-ring { position: absolute; left: 13px; top: -2px; width: 154px; height: 154px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.88); box-sizing: border-box; opacity: 0; transition: opacity 200ms, transform 240ms var(--ease); }
+.person.focus .person-face, .person.focus .person-ring { transform: scale(1.1); }
+.person.focus .person-ring { opacity: 1; }
+.person-name, .person-role { position: absolute; left: 0; width: 180px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: transform 240ms var(--ease); }
+.person-name { top: 166px; font: 500 24px/31px Inter; color: rgba(245,245,247,0.86); }
+.person-role { top: 197px; font: 400 21px/28px Inter; color: var(--text-mute); }
+.person.focus .person-name, .person.focus .person-role { transform: translate3d(0, 8px, 0); }
+.person.focus .person-name { font-weight: 600; color: var(--text); }
+
 /* the season selector matches the main menu tabs: plain text, glass button for active season, white pill for focus */
 .season-tabs { position: absolute; left: 110px; right: 110px; top: 620px; height: 52px; overflow: hidden; }
 .season-track { display: flex; gap: 6px; transition: transform 280ms var(--ease); will-change: transform; }

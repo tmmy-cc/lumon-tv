@@ -10,6 +10,9 @@ export type MediaInfo = {
   subtitles: SubtitleInfo[];
 };
 
+/** One of the cast or the crew: an actor with the character they play, a director or a producer. */
+export type Person = { id: string; name: string; role?: string; kind: "actor" | "gueststar" | "director" | "producer"; image?: boolean };
+
 export type Item = {
   id: string;
   kind: "movie" | "series" | "episode";
@@ -41,6 +44,8 @@ export type Item = {
   seriesTitle?: string;
   /** When the user played the item last (ISO time); picks the episode a series resumes with. */
   lastPlayed?: string;
+  /** Cast and crew, sent with the details of a title. */
+  people?: Person[];
   season?: number;
   episode?: number;
   premiere?: string;
@@ -61,7 +66,7 @@ export const library = raw as Item[];
 const known = new Map<string, Item>();
 export const itemById = (id: string): Item | undefined => known.get(id) ?? library.find((i) => i.id === id);
 
-export const art = (id: string, file: "poster.jpg" | "card.jpg" | "backdrop.jpg" | "logo.png") =>
+export const art = (id: string, file: "poster.jpg" | "card.jpg" | "backdrop.jpg" | "logo.png" | "person.jpg") =>
   `${import.meta.env.BASE_URL}art/${id}/${file}`;
 
 const byTitle = (prefix: string) => {

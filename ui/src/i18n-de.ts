@@ -87,6 +87,9 @@ export const de: Record<string, string> = {
   "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
   "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
   "{n} episodes": "{n} Folgen", "Season {n}": "Staffel {n}",
+  // cast and crew
+  "Cast & Crew": "Besetzung & Crew", "Actor": "Darsteller", "Guest star": "Gaststar", "Director": "Regie", "Producer": "Produktion",
+  "Executive Producer": "Ausführende Produktion", "Co-Producer": "Koproduktion", "Co-Executive Producer": "Ausführende Koproduktion",
   // player menus with parts
   "not supported": "nicht unterstützt", "{n} minutes": "{n} Minuten", "Stops in {n} min": "Endet in {n} Min.", "none": "keine",
   "{peak} peak · {black} black": "{peak} Spitze · {black} Schwarz",

@@ -4,7 +4,7 @@ import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
   accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtClock, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
   loadTabRows, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
-  type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
+  type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type Person, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
 import { cssGlassOn, setCssGlassDim } from "./css-glass";
@@ -58,7 +58,9 @@ export type State = {
   row: number;
   cols: number[];
   detailId: string;
-  detailZone: "button" | "seasons" | "episodes";
+  detailZone: "button" | "seasons" | "episodes" | "cast";
+  /** The focused person of the cast row. */
+  castIdx: number;
   /** The button of the details page that has the focus: 0 plays (resumes), 1 plays from the beginning. */
   detailBtn: 0 | 1;
   /** Selected season filter on a multi-season series detail page (`null` = auto `"all"`). */
@@ -115,7 +117,7 @@ export const OSD_IDLE_MS = 10000;
 export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
   zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
-  detailId: "", detailZone: "button", detailBtn: 0, season: null, seasonTab: 0, ep: 0,
+  detailId: "", detailZone: "button", castIdx: 0, detailBtn: 0, season: null, seasonTab: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, about: null, locale: null, save: null,
@@ -224,7 +226,7 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, s.rows.length - 1) };
   if (k === "c") { const item = s.rows[s.row].items[s.cols[s.row]]; return openItemMenu(s, item, item.seriesId ?? item.id, item.id); }
   // an episode (Continue Watching) opens its show, whose main button resumes that episode
-  if (k === "Enter") { const item = s.rows[s.row].items[s.cols[s.row]]; return { ...s, route: "detail", detailId: item.kind === "episode" && item.seriesId ? item.seriesId : item.id, detailZone: "button", detailBtn: 0, season: null, seasonTab: 0, ep: 0, detail: null }; }
+  if (k === "Enter") { const item = s.rows[s.row].items[s.cols[s.row]]; return { ...s, route: "detail", detailId: item.kind === "episode" && item.seriesId ? item.seriesId : item.id, detailZone: "button", castIdx: 0, detailBtn: 0, season: null, seasonTab: 0, ep: 0, detail: null }; }
   return s;
 }
 
@@ -567,7 +569,14 @@ function detailKey(s: State, k: string): State {
   const choices = seasonChoices(s);
   const hasSeasons = isSeries && choices.length > 1;
   const cards = episodeCards(s);
+  const cast = s.detail?.item.people ?? [];
   if (k === "Escape" || k === "Backspace") return { ...s, route: "home" };
+  if (s.detailZone === "cast") {
+    if (k === "ArrowLeft") return { ...s, castIdx: clamp(s.castIdx - 1, 0, cast.length - 1) };
+    if (k === "ArrowRight") return { ...s, castIdx: clamp(s.castIdx + 1, 0, cast.length - 1) };
+    if (k === "ArrowUp") return { ...s, detailZone: isSeries ? "episodes" : "button" };
+    return s;
+  }
   if (s.detailZone === "seasons") {
     const focusIdx = clamp(s.seasonTab, 0, Math.max(0, choices.length - 1));
     if (k === "ArrowLeft") return { ...s, seasonTab: clamp(focusIdx - 1, 0, choices.length - 1) };
@@ -589,6 +598,7 @@ function detailKey(s: State, k: string): State {
       const curIdx = Math.max(0, choices.indexOf(activeSeason(s) ?? "all"));
       return { ...s, detailZone: "seasons", seasonTab: curIdx };
     }
+    if (k === "ArrowDown" && cast.length) return { ...s, detailZone: "cast", castIdx: clamp(s.castIdx, 0, cast.length - 1) };
     if (k === "c") { const e = s.detail?.episodes.find((x) => x.id === cards[s.ep]?.id); return openItemMenu(s, e, s.detailId, e?.id ?? s.detailId); }
     if (k === "Enter") return startPlayer(s, cards[s.ep]?.id ?? s.detailId);
     return s;
@@ -604,6 +614,7 @@ function detailKey(s: State, k: string): State {
     }
     return { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
   }
+  if (k === "ArrowDown" && cast.length) return { ...s, detailZone: "cast", castIdx: clamp(s.castIdx, 0, cast.length - 1) };
   if (k === "Enter") return startPlayer(s, isSeries ? resumeItem(s)?.id ?? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
   return s;
 }
@@ -1222,44 +1233,90 @@ function Detail({ s }: { s: State }) {
   const started = resumeEp ? (resumeEp.progress ?? 0) > 0 || (resumeEp.resumeMs ?? 0) >= 10000 : (cards[resumeEpisode(s)]?.progress ?? 0) > 0;
   const resuming = !isSeries && (item.resumeMs ?? 0) >= 10000;
   const label = isSeries ? [t(started ? "Resume" : "Play"), resumeEp ? episodeCode(resumeEp) : ""].filter(Boolean).join(" ") : resuming ? `${t("Resume")} ${fmtClock(item.resumeMs ?? 0)}` : t("Play");
+  const people = s.detail?.item.people ?? [];
+  // the cast row: under the buttons, or under the episodes of a series, where the page moves up to show it
+  const episodesTop = hasSeasons ? 706 : 636;
+  const castTop = isSeries ? episodesTop + 350 : 640;
+  const lift = s.detailZone === "cast" ? Math.max(0, castTop + CAST_HEIGHT - 1010) : 0;
   return (
     <div className="page detail">
       <div className="clock">{clockText()}</div>
       <div className="page-in" key={item.id}>
-        <Logo item={item} cls="logo" />
-        <div className="meta">
-          <span>{isSeries ? `${t("{n} episodes", { n: s.detail?.episodes.length || cards.length })}  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
-          {item.officialRating && <span className="badge">{item.officialRating}</span>}
-        </div>
-        <div className="meta marks">
-          {item.rating != null && !item.ratings?.imdb && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
-          <ScoreChips item={item} />
-          <Marks item={item} />
-        </div>
-        <div className="plot">{item.plot}</div>
-        <div className="pills" style={{ left: 110, top: 516 }}>
-          <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{label}</div>
-          {restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
-        </div>
-        {hasSeasons && (
-          <SeasonTabs labels={choices.map((c) => (c === "all" ? t("All seasons") : t("Season {n}", { n: c })))} cur={Math.max(0, choices.indexOf(curSeason ?? "all"))}
-            focus={s.detailZone === "seasons" ? seasonFocus : null} glass={glass} />
-        )}
-        {isSeries && (
-          <>
-            <div className="rows" style={{ top: 0 }}>
-              <div className="row" style={{ top: hasSeasons ? 706 : 636 }}>
-                <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 0 }}>
-                  {cards.map((e, i) => (
-                    <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i} past={i < s.ep}
-                      item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, played: e.played, unwatched: undefined, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
-                        kind: "episode", subtitle: e.subtitle } as Item & { subtitle: string }} />
-                  ))}
+        <div className="detail-body" style={{ transform: `translate3d(0, ${-lift}px, 0)` }}>
+          <Logo item={item} cls="logo" />
+          <div className="meta">
+            <span>{isSeries ? `${t("{n} episodes", { n: s.detail?.episodes.length || cards.length })}  ·  ${[item.year, item.genres.slice(0, 2).join(" / ")].filter(Boolean).join("  ·  ")}` : metaLine(item)}</span>
+            {item.officialRating && <span className="badge">{item.officialRating}</span>}
+          </div>
+          <div className="meta marks">
+            {item.rating != null && !item.ratings?.imdb && <span className="rating"><b>★</b>{item.rating.toFixed(1)}</span>}
+            <ScoreChips item={item} />
+            <Marks item={item} />
+          </div>
+          <div className="plot">{item.plot}</div>
+          <div className="pills" style={{ left: 110, top: 516 }}>
+            <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{label}</div>
+            {restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
+          </div>
+          {hasSeasons && (
+            <SeasonTabs labels={choices.map((c) => (c === "all" ? t("All seasons") : t("Season {n}", { n: c })))} cur={Math.max(0, choices.indexOf(curSeason ?? "all"))}
+              focus={s.detailZone === "seasons" ? seasonFocus : null} glass={glass} />
+          )}
+          {isSeries && (
+            <>
+              <div className="rows" style={{ top: 0 }}>
+                <div className="row" style={{ top: episodesTop }}>
+                  <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 0 }}>
+                    {cards.map((e, i) => (
+                      <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i} past={i < s.ep}
+                        item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, played: e.played, unwatched: undefined, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
+                          kind: "episode", subtitle: e.subtitle } as Item & { subtitle: string }} />
+                    ))}
+                  </div>
                 </div>
               </div>
+            </>
+          )}
+          {people.length > 0 && <CastRow people={people} top={castTop} index={clamp(s.castIdx, 0, people.length - 1)} focused={s.detailZone === "cast"} />}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The cast row: its height from the title to the role under the pictures, and the room of one person. */
+const CAST_HEIGHT = 303;
+const CAST_PITCH = 200;
+/** People that fit between the margins (1700 px) before the row moves. */
+const CAST_VISIBLE = 8;
+
+/** What a person did: the character of an actor, the job of a director or a producer. */
+export function personRole(p: Person): string {
+  if (p.kind === "director") return t("Director");
+  if (p.kind === "producer") return t(p.role || "Producer");
+  return p.role || t(p.kind === "gueststar" ? "Guest star" : "Actor");
+}
+
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).filter((_, i, all) => i === 0 || i === all.length - 1).join("").toUpperCase();
+
+/** Cast and crew as round pictures with name and role; the row moves only when the focus would leave it, like the season tabs. */
+function CastRow({ people, top, index, focused }: { people: Person[]; top: number; index: number; focused: boolean }) {
+  const first = clamp(index - (CAST_VISIBLE - 1), 0, Math.max(0, people.length - CAST_VISIBLE));
+  return (
+    <div className="cast" style={{ top }}>
+      <div className="row-title">{t("Cast & Crew")}</div>
+      <div className="cast-track" style={{ transform: `translate3d(${-first * CAST_PITCH}px, 0, 0)` }}>
+        {people.map((p, i) => (
+          <div key={`${p.kind}-${p.id}`} className={cx("person", focused && i === index && "focus", i < first && "past")} style={{ left: i * CAST_PITCH }}>
+            <div className="person-face">
+              <span className="initials">{initials(p.name)}</span>
+              {p.image && <img src={art(p.id, "person.jpg")} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} />}
             </div>
-          </>
-        )}
+            <div className="person-ring" />
+            <div className="person-name">{p.name}</div>
+            <div className="person-role">{personRole(p)}</div>
+          </div>
+        ))}
       </div>
     </div>
   );
