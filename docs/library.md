@@ -48,6 +48,22 @@ kept as an empty answer. The key does not appear in any error. Without a key the
 shows the server's own community score and, where the server has one, its critic score as the
 Rotten Tomatoes score.
 
+OMDb has no Rotten Tomatoes or Metacritic scores of TV shows. MDBList (<https://mdblist.com>) has them, and fills in what
+OMDb lacks, for shows and for movies:
+
+- The box signs in as an app registered at mdblist.com/developer (`LUMON_MDBLIST_CLIENT_ID`, the NixOS option
+  `services.lumon.mdblistClientId`); without it the settings offer no sign-in. No API key is built in, and the requests
+  count against the user's own MDBList account (1000 a day on the free plan).
+- Settings > Ratings > Connect MDBList starts the OAuth device-code sign-in: the TV shows a code, the address and a QR
+  code, the phone remote shows a button that opens the page with the code filled in, and the user approves Lumon TV
+  there. The server asks every five seconds until they did (`/api/mdblist`, `/api/mdblist/login`, `/cancel`,
+  `/logout`, `/qr.svg`). Only reading is asked for.
+- The access and refresh tokens are kept in the settings file and never sent to the page. The access token lasts 30
+  days and is renewed a day before it ends, or when MDBList refuses it; a refresh that MDBList refuses signs the box out.
+- MDBList is asked when a details page opens, as its rules for household use ask, and only when OMDb's answer lacks
+  Rotten Tomatoes or Metacritic. Its answers are kept apart from OMDb's in `LUMON_RATINGS`, at most seven days, and
+  OMDb's own scores stay first.
+
 ## Watched and resume
 
 The watched flag and the resume point are the ones of the Jellyfin user, read with each item and written back, so other

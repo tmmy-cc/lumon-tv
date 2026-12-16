@@ -26,13 +26,19 @@ While the TV shows its text entry (the search, the server address, the Jellyfin 
 - The TV reports in `POST /api/ui` whether `Enter` would open an entry. When it would, the remote focuses its field inside the tap that selects, because iOS raises the keyboard only for a focus that a touch causes. The keyboard then rises together with the entry. If the TV opens an entry another way (a controller), the sheet slides up and one tap on its field raises the keyboard.
 - A secret field (a password, a token, the OMDb key) is reported without its text: the TV page sends an empty string and the server drops the text of any entry marked secret. The field on the phone is a password field.
 
+## Sign-ins handed to the phone
+
+While the TV shows a sign-in that happens on a website (the MDBList sign-in of Settings › Ratings), the page reports it as
+`link` (`{"label","url"}`) and the remote shows a button above the swipe area that opens the address, with the code filled
+in. Only `https` addresses are opened.
+
 ## Protocol
 
 | Route | Content |
 |-------|---------|
 | `POST /api/key` `{"key"}` | A key of the UI: an arrow, `Enter`, `Escape`, or one printable character |
 | `POST /api/text` `{"text"}` | The whole text of the open entry, at most 512 characters, without control characters |
-| `GET /api/remote` | Server-sent events, one JSON state per message (the current one first): `{"kb":null,"entryNext":false}` or `{"kb":{"label","text","secret"},"entryNext":false}` |
+| `GET /api/remote` | Server-sent events, one JSON state per message (the current one first): `{"kb":null,"entryNext":false,"link":null}`, with `kb` as `{"label","text","secret"}` while an entry is open and `link` as `{"label","url"}` while a sign-in waits |
 | `POST /api/ui` | The page of the TV reports that state; only on the loopback listener |
 | `GET /api/input` | The keys of controllers, keyboards and remotes for the page of the TV; a text arrives as the named event `text` with the JSON string as data |
 
