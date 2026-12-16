@@ -288,7 +288,10 @@ mod linux {
             loop {
                 match rx.try_recv() {
                     Ok(Command::Volume(key)) => {
-                        if last_target_check.elapsed() > Duration::from_secs(30) {
+                        // While the volume goes to the TV, look for the audio system again: it may have woken up
+                        // or had CEC switched on since, and the TV acknowledges the keys either way.
+                        let recheck = if target == LA_TV { Duration::from_secs(3) } else { Duration::from_secs(30) };
+                        if last_target_check.elapsed() > recheck {
                             target = detect_volume_target(fd, la);
                             last_target_check = Instant::now();
                         }
