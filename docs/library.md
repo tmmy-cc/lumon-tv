@@ -64,6 +64,23 @@ OMDb lacks, for shows and for movies:
   Rotten Tomatoes or Metacritic. Its answers are kept apart from OMDb's in `LUMON_RATINGS`, at most seven days, and
   OMDb's own scores stay first.
 
+## Users
+
+With an administrator's sign-in (or an API key), the box can act as any user of the Jellyfin server, as on a shared TV:
+no password of the other user is asked for.
+
+- The user button in the header, left of the power button, opens the user switch: the whole screen under glass, the
+  users as round pictures (Jellyfin's user picture, else the initials) with their names. Jellyfin keeps no full name, so
+  the user name is shown. Disabled users and users hidden from the sign-in screen are left out. The button shows only
+  when the account may list the users and there is more than one (`GET /api/users`).
+- After half an hour without a key and without playback the user switch opens by itself, over the home screen or a
+  details page. Choosing the user who was watching closes it, and everything goes on where it was.
+- Choosing another user (`POST /api/users/switch`) syncs that user's library first and then takes it over: the home
+  screen starts anew with the user's rows, watched flags and resume points. The choice is kept in the settings file.
+- Resume points and watched flags are written for the user the box acts as. Playback is reported to Jellyfin's sessions
+  only while the box acts as the user the token belongs to, because Jellyfin records a reported playback for that user.
+  Pushed user data (the WebSocket) is applied only for the user the box acts as.
+
 ## Watched and resume
 
 The watched flag and the resume point are the ones of the Jellyfin user, read with each item and written back, so other
