@@ -3,8 +3,8 @@ import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
   accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtClock, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
-  loadTabRows, mdblistApi, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
-  type AccountData, type MdblistStatus, type Detail, type DisplayData, type LocaleInfo, type Item, type Person, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
+  loadTabRows, mdblistApi, ratingsApi, usersApi, rows as homeRows, settingsApi, tabIds, tabs,
+  type AccountData, type MdblistStatus, type UsersStatus, type Detail, type DisplayData, type LocaleInfo, type Item, type Person, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
 import { cssGlassOn, setCssGlassDim } from "./css-glass";
@@ -22,7 +22,7 @@ import { playerMarks, type Mark } from "./formats.ts";
 
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
-type Dialog = null | "settings" | "power" | "item";
+type Dialog = null | "settings" | "power" | "item" | "users";
 type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "cec" | "region" | "timezone" | "ratings" | "mdblist" | "jellyfin" | "about";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
 type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey" | "mdblistLogin" | "mdblistCancel" | "mdblistLogout";
@@ -45,6 +45,12 @@ export type State = {
   /** What plays: the title itself or one of its episodes. */
   playId: string;
   ratings: RatingsStatus | null;
+  /** The Jellyfin users the box can act as, the focused one of the user switch, a switch the server has not been told
+   * yet (the id), and why the last one failed. */
+  users: UsersStatus | null;
+  userIdx: number;
+  userSwitch: string | null;
+  usersError: string;
   /** The MDBList account and a sign-in that waits, once the server has answered. */
   mdblist: MdblistStatus | null;
   zone: "tabs" | "rows";
@@ -113,6 +119,8 @@ export type State = {
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
 /** The play/pause button: it has the focus whenever the controls of the player appear. */
 const PLAY = transport.indexOf("play");
+/** How long the box waits without a key and without playback before it asks who is watching. */
+export const USER_IDLE_MS = Number(new URLSearchParams(location.search).get("useridle")) || 30 * 60 * 1000;
 /** How long the controls of the player stay without a key. */
 export const OSD_IDLE_MS = 10000;
 
@@ -122,7 +130,7 @@ export const initialState = (): State => ({
   detailId: "", detailZone: "button", castIdx: 0, detailBtn: 0, season: null, seasonTab: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
-  settings: null, display: null, about: null, locale: null, save: null, mdblist: null,
+  settings: null, display: null, about: null, locale: null, save: null, mdblist: null, users: null, userIdx: 0, userSwitch: null, usersError: "",
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -141,6 +149,7 @@ export function reducer(s: State, a: Action): State {
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? syncPromptFocus({ ...s, pos: Math.min(1, s.pos + a.dt / 3600) }) : s;
   const k = a.key;
   if (s.kb) return keyboardStep(s, k);
+  if (s.dialog === "users") return usersKey(s, k);
   if (s.dialog === "power") return powerKey(s, k);
   if (s.dialog === "item") return itemMenuKey(s, k);
   if (s.dialog === "settings") return settingsKey(s, k);
@@ -149,8 +158,31 @@ export function reducer(s: State, a: Action): State {
   return playerKey(s, k);
 }
 
-/** The power button sits after the tabs, at the right of the header. */
-export const powerTab = tabs.length;
+/** The buttons after the tabs, at the right of the header: the user switch (only where it can switch) and the power button. */
+export const userTab = tabs.length;
+export const powerTab = tabs.length + 1;
+const canSwitchUser = (s: State) => Boolean(s.users?.available);
+
+/** Opens the user switch with the focus on the user the box acts as. */
+export function openUsers(s: State): State {
+  const current = s.users?.users.findIndex((u) => u.id === s.users?.current) ?? -1;
+  return { ...s, dialog: "users", userIdx: Math.max(0, current), usersError: "" };
+}
+
+/** The user switch: left and right choose, Select takes the user (the same one closes it and everything goes on), Back closes. */
+function usersKey(s: State, k: string): State {
+  const users = s.users?.users ?? [];
+  if (s.userSwitch) return s;
+  if (k === "Escape" || k === "Backspace") return { ...s, dialog: null };
+  if (k === "ArrowLeft") return { ...s, userIdx: clamp(s.userIdx - 1, 0, users.length - 1) };
+  if (k === "ArrowRight") return { ...s, userIdx: clamp(s.userIdx + 1, 0, users.length - 1) };
+  if (k === "Enter") {
+    const chosen = users[s.userIdx];
+    if (!chosen || chosen.id === s.users?.current) return { ...s, dialog: null };
+    return { ...s, userSwitch: chosen.id, usersError: "" };
+  }
+  return s;
+}
 
 export const powerRows = (s: State) => choicesFor(s.powerActions);
 
@@ -211,8 +243,10 @@ function keyboardStep(s: State, k: string): State {
 
 function homeKey(s: State, k: string): State {
   if (s.zone === "tabs") {
-    if (k === "ArrowLeft") return { ...s, tab: clamp(s.tab - 1, 0, powerTab) };
-    if (k === "ArrowRight") return { ...s, tab: clamp(s.tab + 1, 0, powerTab) };
+    // the user switch is skipped where it cannot switch
+    if (k === "ArrowLeft") { const tab = s.tab - 1 === userTab && !canSwitchUser(s) ? s.tab - 2 : s.tab - 1; return { ...s, tab: clamp(tab, 0, powerTab) }; }
+    if (k === "ArrowRight") { const tab = s.tab + 1 === userTab && !canSwitchUser(s) ? s.tab + 2 : s.tab + 1; return { ...s, tab: clamp(tab, 0, powerTab) }; }
+    if (k === "Enter" && s.tab === userTab && canSwitchUser(s)) return openUsers(s);
     if (k === "ArrowDown") return s.rows.length ? { ...s, zone: "rows" } : s;
     if (k === "Enter" && s.tab === powerTab) return { ...s, dialog: "power", powerRow: 0, powerChosen: "" };
     if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, dialog: "settings", settingsPage: "menu", setRow: 0, notice: "" };
@@ -220,6 +254,8 @@ function homeKey(s: State, k: string): State {
     if (k === "Enter" && s.tab < tabIds.length) return { ...s, activeTab: s.tab, tabLoad: { tab: tabIds[s.tab], q: "" } };
     return s;
   }
+  // rows that are still loading (a new tab, a new user) take no keys
+  if (!s.rows[s.row]) return s;
   const len = s.rows[s.row].items.length;
   const cols = s.cols.slice();
   if (k === "ArrowLeft") { cols[s.row] = clamp(cols[s.row] - 1, 0, len - 1); return { ...s, cols }; }
@@ -1108,6 +1144,39 @@ function ItemMenuDialog({ s }: { s: State }) {
   );
 }
 
+/** The user switch: the whole screen under liquid glass, the users as round pictures with their names. */
+function UsersDialog({ s }: { s: State }) {
+  const glass = glassArt(s);
+  const kind = glassKind(glass, dialogOverVideo(s));
+  const users = s.users?.users ?? [];
+  const switching = users.find((u) => u.id === s.userSwitch);
+  return (
+    <div className="dialog-layer">
+      {/* dimmed under the glass, as under the other dialogs, so that the names read over any picture */}
+      <div className="dialog-scrim" />
+      {kind === "shell" && <GlassCanvas layer="top" />}
+      <div className={cx("dialog users", kindClass(kind))}>
+        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" radius={0} />}
+        <div className="users-title">{t("Who's watching?")}</div>
+        <div className="users-row">
+          {users.map((u, i) => (
+            <div key={u.id} className={cx("user", i === s.userIdx && "f", u.id === s.users?.current && "cur")}>
+              <div className="user-face">
+                <span className="initials">{initials(u.name)}</span>
+                {u.image && <img src={usersApi.avatar(u.id)} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} />}
+              </div>
+              <div className="user-ring" />
+              {u.id === s.users?.current && <div className="user-check">✓</div>}
+              <div className="user-name">{u.name}</div>
+            </div>
+          ))}
+        </div>
+        <div className="users-note">{switching ? t("Switching to {name}…", { name: switching.name }) : s.usersError}</div>
+      </div>
+    </div>
+  );
+}
+
 /** Power off, restart or leave for Kodi. */
 function PowerDialog({ s }: { s: State }) {
   const glass = glassArt(s);
@@ -1169,6 +1238,11 @@ function Home({ s }: { s: State }) {
       <div className="tabs">
         {tabs.map((name, i) => <div key={name} className={cx("tab", i === s.activeTab && "cur", i === s.activeTab && kindClass(glassKind(glass)), s.zone === "tabs" && s.tab === i && "focus")}>{i === s.activeTab && glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={30} />}{t(name)}</div>)}
       </div>
+      {canSwitchUser(s) && (
+        <div className={cx("power-btn", "user-btn", s.zone === "tabs" && s.tab === userTab && "focus")} aria-label={t("Switch user")}>
+          <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><circle cx="12" cy="8.2" r="3.9" fill="none" stroke="currentColor" strokeWidth="2.2" /><path d="M4.6 20.2a7.4 7.4 0 0 1 14.8 0" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" /></svg>
+        </div>
+      )}
       <div className={cx("power-btn", s.zone === "tabs" && s.tab === powerTab && "focus")} aria-label="Power">
         <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden><path d="M12 3v8M6.3 6.8a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" /></svg>
       </div>
@@ -1645,6 +1719,34 @@ export function App() {
     return () => clearTimeout(timer);
   }, [s.route, s.osd, s.menu, keySeq]);
 
+  // whether the user switch can switch: read when the page opens and each time the switch opens
+  useEffect(() => {
+    if (params.get("still")) return;
+    let cancelled = false;
+    void usersApi.status().then((users) => { if (!cancelled && users) dispatch({ type: "set", patch: { users } }); });
+    return () => { cancelled = true; };
+  }, [s.dialog === "users"]);
+
+  // a chosen user is sent to the server, which answers once that user's library is there; the home screen then starts anew
+  useEffect(() => {
+    const id = s.userSwitch;
+    if (!id) return;
+    void usersApi.switchTo(id).then((result) => {
+      if (!result.ok) { dispatch({ type: "set", patch: { userSwitch: null, usersError: result.error } }); return; }
+      dispatch({ type: "set", patch: {
+        users: result.data, userSwitch: null, dialog: null, route: "home", detail: null, detailId: "",
+        rows: [], cols: [], row: 0, tab: 0, activeTab: 0, zone: "tabs", search: "", tabLoad: { tab: "home", q: "" },
+      } });
+    });
+  }, [s.userSwitch]);
+
+  // after half an hour without a key and without playback the user switch opens by itself
+  useEffect(() => {
+    if (!s.users?.available || s.route === "player" || s.dialog !== null || s.kb || params.get("still") || params.get("demo")) return;
+    const timer = setTimeout(() => dispatch({ type: "set", patch: openUsers(stateRef.current) }), USER_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [keySeq, s.route, s.dialog, s.kb, s.users?.available]);
+
   // the settings dialog reads the settings, the capabilities of the display and the receiver, the account and the scores when it opens
   useEffect(() => {
     if (s.dialog !== "settings") return;
@@ -1855,7 +1957,7 @@ export function App() {
   setCssGlassDim((s.settings ?? defaultSettings).glassDim);
   const backdrop = backdropId(s);
   // a dialog over the home or details screen opens when the shell has taken a snapshot of the screen beneath it
-  const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "power" || (s.dialog === "item" && s.itemMenu !== null));
+  const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "power" || s.dialog === "users" || (s.dialog === "item" && s.itemMenu !== null));
   const dialogReady = useSnapshotGate(dialogOpen);
   const dialogShown = dialogOpen && dialogReady;
   useEffect(() => {
@@ -1877,6 +1979,7 @@ export function App() {
       </div>
       {dialogReady && s.route === "home" && s.dialog === "settings" && <SettingsDialog s={s} />}
       {dialogReady && s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
+      {dialogReady && s.route !== "player" && s.dialog === "users" && <UsersDialog s={s} />}
       {dialogReady && s.dialog === "item" && s.itemMenu && <ItemMenuDialog s={s} />}
       {volume && (
         <div className="volume-osd glass-fallback" role="status">

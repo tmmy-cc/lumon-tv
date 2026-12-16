@@ -264,6 +264,16 @@ export const api = {
 /** The state of the scores fetched from OMDb (`/api/ratings`). */
 export type RatingsStatus = { configured: boolean; titles: number; fetched: number };
 
+/** The Jellyfin users the box can act as (`/api/users`): `available` with an administrator's account and more than one user. */
+export type UserInfo = { id: string; name: string; image: boolean };
+export type UsersStatus = { available: boolean; current: string | null; users: UserInfo[] };
+
+export const usersApi = {
+  status: () => getJson<UsersStatus>("api/users"),
+  switchTo: (id: string) => postJson<UsersStatus>("api/users/switch", { id }),
+  avatar: (id: string) => `${import.meta.env.BASE_URL}api/users/${encodeURIComponent(id)}/avatar`,
+};
+
 /** The MDBList account of the box (`/api/mdblist`): whether the app is set up, signed in, and a sign-in that waits. */
 export type MdblistLogin = { userCode: string; verificationUri: string; verificationUriComplete: string; error?: string };
 export type MdblistStatus = { available: boolean; connected: boolean; login: MdblistLogin | null };

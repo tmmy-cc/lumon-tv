@@ -87,6 +87,8 @@ export const de: Record<string, string> = {
   "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
   "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
   "{n} episodes": "{n} Folgen", "Season {n}": "Staffel {n}",
+  // user switch
+  "Who's watching?": "Wer schaut?", "Switch user": "Benutzer wechseln", "Switching to {name}…": "Wechsle zu {name}…", "no such user": "diesen Benutzer gibt es nicht",
   // MDBList
   "Connect MDBList": "Mit MDBList verbinden", "Disconnect MDBList": "Von MDBList abmelden", "MDBList": "MDBList",
   "Adds the Rotten Tomatoes and Metacritic scores of TV shows. You sign in on your phone.": "Ergänzt die Rotten-Tomatoes- und Metacritic-Wertungen von Serien. Die Anmeldung erfolgt am Handy.",
