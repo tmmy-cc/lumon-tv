@@ -87,6 +87,18 @@ export const de: Record<string, string> = {
   "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
   "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
   "{n} episodes": "{n} Folgen", "Season {n}": "Staffel {n}",
+  // MDBList
+  "Connect MDBList": "Mit MDBList verbinden", "Disconnect MDBList": "Von MDBList abmelden", "MDBList": "MDBList",
+  "Adds the Rotten Tomatoes and Metacritic scores of TV shows. You sign in on your phone.": "Ergänzt die Rotten-Tomatoes- und Metacritic-Wertungen von Serien. Die Anmeldung erfolgt am Handy.",
+  "Connected: adds the Rotten Tomatoes and Metacritic scores of TV shows. Signs out.": "Verbunden: ergänzt die Wertungen von Serien. Meldet ab.",
+  "Scan the code with your phone, or open {address} and enter:": "Scanne den Code mit dem Handy oder öffne {address} und gib ein:",
+  "Sign in to MDBList there and allow Lumon TV to read your account.": "Melde dich dort bei MDBList an und erlaube Lumon TV, dein Konto zu lesen.",
+  "The Lumon remote on your phone shows a button that opens the page with the code filled in.": "Die Lumon-Fernbedienung auf dem Handy zeigt eine Taste, die die Seite mit dem Code öffnet.",
+  "Waiting for the sign-in on your phone…": "Warte auf die Anmeldung am Handy…", "Asking MDBList for a code…": "Frage MDBList nach einem Code…",
+  "The sign-in ended: {reason}. Select starts a new one.": "Die Anmeldung ist beendet: {reason}. Auswählen startet eine neue.",
+  "the code ran out": "der Code ist abgelaufen", "the sign-in was refused": "die Anmeldung wurde abgelehnt",
+  "Connected to MDBList. The scores of TV shows come when you open them.": "Mit MDBList verbunden. Die Wertungen einer Serie kommen beim Öffnen.",
+  "Disconnected from MDBList.": "Von MDBList abgemeldet.", "Sign in to MDBList": "Bei MDBList anmelden",
   // cast and crew
   "Cast & Crew": "Besetzung & Crew", "Actor": "Darsteller", "Guest star": "Gaststar", "Director": "Regie", "Producer": "Produktion",
   "Executive Producer": "Ausführende Produktion", "Co-Producer": "Koproduktion", "Co-Executive Producer": "Ausführende Koproduktion",

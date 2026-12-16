@@ -3,8 +3,8 @@ import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
   accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtClock, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
-  loadTabRows, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
-  type AccountData, type Detail, type DisplayData, type LocaleInfo, type Item, type Person, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
+  loadTabRows, mdblistApi, ratingsApi, rows as homeRows, settingsApi, tabIds, tabs,
+  type AccountData, type MdblistStatus, type Detail, type DisplayData, type LocaleInfo, type Item, type Person, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
 import { cssGlassOn, setCssGlassDim } from "./css-glass";
@@ -23,9 +23,9 @@ import { playerMarks, type Mark } from "./formats.ts";
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
 type Dialog = null | "settings" | "power" | "item";
-type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "cec" | "region" | "timezone" | "ratings" | "jellyfin" | "about";
+type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "cec" | "region" | "timezone" | "ratings" | "mdblist" | "jellyfin" | "about";
 type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
-type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey";
+type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey" | "mdblistLogin" | "mdblistCancel" | "mdblistLogout";
 type Menu = null | MenuKind;
 
 export type State = {
@@ -45,6 +45,8 @@ export type State = {
   /** What plays: the title itself or one of its episodes. */
   playId: string;
   ratings: RatingsStatus | null;
+  /** The MDBList account and a sign-in that waits, once the server has answered. */
+  mdblist: MdblistStatus | null;
   zone: "tabs" | "rows";
   /** The rows the home screen shows: those of the active tab. */
   rows: Row[];
@@ -120,7 +122,7 @@ export const initialState = (): State => ({
   detailId: "", detailZone: "button", castIdx: 0, detailBtn: 0, season: null, seasonTab: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
-  settings: null, display: null, about: null, locale: null, save: null,
+  settings: null, display: null, about: null, locale: null, save: null, mdblist: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -254,7 +256,8 @@ function settingRowsEn(s: State): SettingRow[] {
   const delay = (key: keyof SettingsData, label: string): SettingRow => ({
     kind: "number", key, label, desc: "Move left or right until the sound and the picture agree: a minus shows the picture earlier.", value: v[key] as number, min: -1000, max: 1000, step: 50, unit: "ms",
   });
-  if (s.settingsPage === "about") return [];
+  // pages that draw their own content
+  if (s.settingsPage === "about" || s.settingsPage === "mdblist") return [];
   if (s.settingsPage === "display") return displayCapabilityRows(d);
   if (s.settingsPage === "region") {
     const zone = v.timezone || t("Same as the box ({zone})", { zone: s.locale?.systemTimezone ?? "UTC" });
@@ -313,6 +316,10 @@ function settingRowsEn(s: State): SettingRow[] {
       { kind: "text", id: "omdbKey", label: "OMDb key", desc: "A free key from omdbapi.com adds the IMDb, Rotten Tomatoes and Metacritic scores.", value: s.form.omdbKey, secret: true },
       { kind: "action", id: "saveKey", label: "Save key", desc: "Checks the key and starts fetching the scores of your library.", enabled: Boolean(s.form.omdbKey) },
       { kind: "action", id: "forgetKey", label: "Forget key", desc: status?.configured ? "Stops fetching scores. The ones fetched stay." : "No key saved.", enabled: Boolean(status?.configured) },
+      // MDBList has the Rotten Tomatoes and Metacritic scores of TV shows, which OMDb lacks
+      ...(!s.mdblist?.available ? [] : s.mdblist.connected
+        ? [{ kind: "action", id: "mdblistLogout", label: "Disconnect MDBList", desc: "Connected: adds the Rotten Tomatoes and Metacritic scores of TV shows. Signs out.", enabled: true } as SettingRow]
+        : [{ kind: "action", id: "mdblistLogin", label: "Connect MDBList", desc: "Adds the Rotten Tomatoes and Metacritic scores of TV shows. You sign in on your phone.", enabled: true } as SettingRow]),
     ];
   }
   if (s.settingsPage === "jellyfin") {
@@ -411,7 +418,7 @@ function displayCapabilityRows(d: DisplayData): SettingRow[] {
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", cec: "HDMI control", region: "Region", timezone: "Time zone", ratings: "Ratings", jellyfin: "Jellyfin", about: "About" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", cec: "HDMI control", region: "Region", timezone: "Time zone", ratings: "Ratings", mdblist: "MDBList", jellyfin: "Jellyfin", about: "About" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -426,6 +433,11 @@ export function capabilityLine(s: State): string {
     const n = a.pcmChannels || 2;
     return formats.length ? t("The receiver takes PCM up to {n} channels and {formats}.", { n, formats: formats.join(", ") }) : t("The receiver takes PCM up to {n} channels.", { n });
   }
+  if (s.settingsPage === "mdblist") {
+    const login = s.mdblist?.login;
+    if (login?.error) return t("The sign-in ended: {reason}. Select starts a new one.", { reason: t(login.error) });
+    return login ? t("Waiting for the sign-in on your phone…") : s.notice || t("Asking MDBList for a code…");
+  }
   if (s.settingsPage === "ratings") {
     if (s.notice) return s.notice;
     const r = s.ratings;
@@ -436,8 +448,11 @@ export function capabilityLine(s: State): string {
 
 function settingsKey(s: State, k: string): State {
   if (k === "Escape" || k === "Backspace") {
+    // leaving the sign-in ends it
+    if (s.settingsPage === "mdblist") return { ...s, settingsPage: "ratings", setRow: 3, notice: "", act: "mdblistCancel" };
     return s.settingsPage === "menu" ? { ...s, dialog: null, zone: "tabs" } : s.settingsPage === "timezone" ? { ...s, settingsPage: "region", setRow: 1 } : { ...s, settingsPage: "menu", setRow: 0, notice: "" };
   }
+  if (s.settingsPage === "mdblist") return k === "Enter" && s.mdblist?.login?.error ? { ...s, act: "mdblistLogin", notice: "" } : s;
   const list = settingRows(s);
   if (k === "ArrowUp") return { ...s, setRow: clamp(s.setRow - 1, 0, list.length - 1) };
   if (k === "ArrowDown") return { ...s, setRow: clamp(s.setRow + 1, 0, list.length - 1) };
@@ -478,7 +493,8 @@ function settingsKey(s: State, k: string): State {
       return { ...s, settings: { ...(s.settings ?? defaultSettings), ...patch }, save: patch };
     }
     if (row.kind === "text") return { ...s, kb: newKeyboard(row.label, row.id, row.value, row.secret) };
-    if (row.kind === "action" && row.enabled) return { ...s, act: row.id, notice: row.id === "logout" ? "" : "Signing in…" };
+    if (row.kind === "action" && row.enabled && row.id === "mdblistLogin") return { ...s, act: row.id, settingsPage: "mdblist", setRow: 0, notice: "" };
+    if (row.kind === "action" && row.enabled) return { ...s, act: row.id, notice: row.id === "logout" || row.id === "mdblistLogout" ? "" : "Signing in…" };
   }
   return s;
 }
@@ -935,6 +951,24 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
   );
 }
 
+/** The sign-in to MDBList: the code to enter on the phone, the address, and the address with the code as a QR code. */
+function MdblistSignIn({ s }: { s: State }) {
+  const login = s.mdblist?.login;
+  const address = (login?.verificationUri ?? "mdblist.com/oauth/device").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  return (
+    <div className="signin">
+      <div className="signin-steps">
+        <p>{t("Scan the code with your phone, or open {address} and enter:", { address })}</p>
+        <div className="signin-code">{login && !login.error ? login.userCode : "········"}</div>
+        <p>{t("Sign in to MDBList there and allow Lumon TV to read your account.")}</p>
+        <p className="signin-hint">{t("The Lumon remote on your phone shows a button that opens the page with the code filled in.")}</p>
+      </div>
+      {/* the user code in the address makes a new sign-in load a new picture */}
+      {login && !login.error && <img className="signin-qr" src={`${import.meta.env.BASE_URL}api/mdblist/qr.svg?code=${encodeURIComponent(login.userCode)}`} alt="" />}
+    </div>
+  );
+}
+
 /** The About page of the settings: the wordmark and a few facts. */
 function AboutPage({ s }: { s: State }) {
   const facts: [string, string][] = [
@@ -1017,6 +1051,7 @@ function SettingsDialog({ s }: { s: State }) {
         {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{t("Settings")}{title && <span className="sub"> › {t(title)}</span>}</div>
         {s.settingsPage === "about" && <AboutPage s={s} />}
+        {s.settingsPage === "mdblist" && <MdblistSignIn s={s} />}
         <div className="sview" style={{ height: viewHeight }}>
           <div className="slist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)` }}>
             {list.map((r, i) => {
@@ -1558,11 +1593,15 @@ export function App() {
   // tap that opens one (iOS only focuses a field from a touch). A secret reports no text.
   const kbLabel = s.kb?.label, kbText = s.kb?.text, kbSecret = s.kb?.secret;
   const entryNext = !s.kb && reducer(s, { type: "key", key: "Enter" }).kb !== null;
+  // a page the phone should open: the MDBList sign-in while it waits
+  const pendingLogin = s.dialog === "settings" && s.settingsPage === "mdblist" ? s.mdblist?.login : null;
+  const handoffUrl = pendingLogin && !pendingLogin.error ? pendingLogin.verificationUriComplete : null;
   useEffect(() => {
     if (params.get("still")) return;
     const kb = kbLabel === undefined ? null : { label: kbLabel, text: kbSecret ? "" : kbText ?? "", secret: !!kbSecret };
-    void fetch(`${import.meta.env.BASE_URL}api/ui`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kb, entryNext }) }).catch(() => undefined);
-  }, [kbLabel, kbText, kbSecret, entryNext]);
+    const link = handoffUrl ? { label: t("Sign in to MDBList"), url: handoffUrl } : null;
+    void fetch(`${import.meta.env.BASE_URL}api/ui`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kb, entryNext, link }) }).catch(() => undefined);
+  }, [kbLabel, kbText, kbSecret, entryNext, handoffUrl]);
 
   // Play starts a session on the server; the screen follows its status and leaving it stops the session. A still page (a
   // reference render of a state, see tools/wpe/render_check.py) shows the status it was given and starts nothing.
@@ -1607,8 +1646,8 @@ export function App() {
     if (s.dialog !== "settings") return;
     let cancelled = false;
     const health = fetch(`${import.meta.env.BASE_URL}api/health`).then((r) => r.json() as Promise<{ version?: string; items?: number }>).catch(() => null);
-    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status(), health]).then(([settings, display, account, ratings, h]) => {
-      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings, about: h?.version ? { version: h.version, items: h.items ?? 0 } : null } });
+    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status(), health, mdblistApi.status()]).then(([settings, display, account, ratings, h, mdblist]) => {
+      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings, mdblist, about: h?.version ? { version: h.version, items: h.items ?? 0 } : null } });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1688,6 +1727,16 @@ export function App() {
   useEffect(() => {
     if (!s.act) return;
     const act = s.act;
+    // the MDBList account: the answer is the new state of the account
+    if (act === "mdblistLogin" || act === "mdblistCancel" || act === "mdblistLogout") {
+      dispatch({ type: "set", patch: { act: null } });
+      const call = act === "mdblistLogin" ? mdblistApi.login() : act === "mdblistCancel" ? mdblistApi.cancel() : mdblistApi.logout();
+      void call.then((result) => {
+        if (result.ok) dispatch({ type: "set", patch: { mdblist: result.data, ...(act === "mdblistLogout" ? { notice: t("Disconnected from MDBList.") } : {}) } });
+        else dispatch({ type: "set", patch: { notice: result.error } });
+      });
+      return;
+    }
     const address = s.form.url || s.account?.url || "";
     const request =
       act === "login" ? accountApi.login(address, s.form.user, s.form.password)
@@ -1708,6 +1757,20 @@ export function App() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.act]);
+
+  // while the MDBList sign-in waits, its state is read every two seconds; once signed in, the ratings page shows again
+  const signingIn = s.dialog === "settings" && s.settingsPage === "mdblist";
+  useEffect(() => {
+    if (!signingIn) return;
+    const timer = setInterval(() => {
+      void mdblistApi.status().then((mdblist) => {
+        if (!mdblist || stateRef.current.settingsPage !== "mdblist") return;
+        if (mdblist.connected) dispatch({ type: "set", patch: { mdblist, settingsPage: "ratings", setRow: 3, notice: t("Connected to MDBList. The scores of TV shows come when you open them.") } });
+        else dispatch({ type: "set", patch: { mdblist } });
+      });
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [signingIn]);
 
   // a changed setting is sent to the server once
   useEffect(() => {

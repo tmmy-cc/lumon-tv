@@ -264,6 +264,17 @@ export const api = {
 /** The state of the scores fetched from OMDb (`/api/ratings`). */
 export type RatingsStatus = { configured: boolean; titles: number; fetched: number };
 
+/** The MDBList account of the box (`/api/mdblist`): whether the app is set up, signed in, and a sign-in that waits. */
+export type MdblistLogin = { userCode: string; verificationUri: string; verificationUriComplete: string; error?: string };
+export type MdblistStatus = { available: boolean; connected: boolean; login: MdblistLogin | null };
+
+export const mdblistApi = {
+  status: () => getJson<MdblistStatus>("api/mdblist"),
+  login: () => postJson<MdblistStatus>("api/mdblist/login"),
+  cancel: () => postJson<MdblistStatus>("api/mdblist/cancel"),
+  logout: () => postJson<MdblistStatus>("api/mdblist/logout"),
+};
+
 export const ratingsApi = {
   status: () => getJson<RatingsStatus>("api/ratings"),
   setKey: (key: string) => postJson<RatingsStatus>("api/ratings/key", { key }),

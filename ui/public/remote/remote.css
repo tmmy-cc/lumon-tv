@@ -67,6 +67,21 @@ html, body {
 .link[data-state="offline"] { background: var(--color-offline); }
 
 
+/* ---------- a page the TV hands over ---------- */
+.handoff {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 56px;
+    border-radius: var(--shape-corner-medium);
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    font-size: 17px;
+    font-weight: 600;
+    text-decoration: none;
+}
+.handoff[hidden] { display: none; }
+
 /* ---------- swipe area ---------- */
 .pad {
     position: relative;

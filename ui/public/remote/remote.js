@@ -86,7 +86,7 @@ function setLink(state) {
 /* ---------- state of the TV ---------- */
 
 /** What the TV reports: the open text entry ({ label, text, secret }) and whether Select would open one. */
-let tv = { kb: null, entryNext: false };
+let tv = { kb: null, entryNext: false, link: null };
 let armTimer = 0;
 
 function connect() {
@@ -95,12 +95,29 @@ function connect() {
     source.onerror = () => setLink("offline");
     source.onmessage = (event) => {
         try {
-            tv = Object.assign({ kb: null, entryNext: false }, JSON.parse(event.data));
+            tv = Object.assign({ kb: null, entryNext: false, link: null }, JSON.parse(event.data));
         } catch (err) {
             return;
         }
         showEntry();
+        showHandoff();
     };
+}
+
+/* ---------- a page the TV hands over ---------- */
+
+/** While the TV shows a sign-in (MDBList), a button opens its page on the phone with the code filled in. */
+function showHandoff() {
+    const button = document.getElementById("handoff");
+    const link = tv.link;
+    const usable = link && typeof link.url === "string" && link.url.startsWith("https://");
+    button.hidden = !usable;
+    if (!usable) {
+        button.removeAttribute("href");
+        return;
+    }
+    button.href = link.url;
+    button.textContent = link.label || "Open";
 }
 
 /* ---------- swipe area ---------- */
