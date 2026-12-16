@@ -1510,6 +1510,10 @@ export function setStartState(state: Partial<State>) {
   startState = state;
 }
 
+/** The volume keys go to the receiver or the TV over HDMI-CEC (the server sends them); the screens leave them alone, so that
+ * they neither bring up the player controls nor count as a key that keeps them. */
+export const isVolumeKey = (key: string) => /^(Audio)?Volume(Up|Down|Mute)$/.test(key);
+
 /** When the last key reached the page: the latency probe measures from it to the second frame after a dialog is on the page (?probe=1). */
 let keyAt = 0;
 
@@ -1569,11 +1573,11 @@ export function App() {
     const fit = () => setScale(Math.min(innerWidth / 1920, innerHeight / 1080));
     fit();
     addEventListener("resize", fit);
-    const key = (e: KeyboardEvent) => { keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.key }); e.preventDefault(); };
+    const key = (e: KeyboardEvent) => { if (isVolumeKey(e.key)) return; keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.key }); e.preventDefault(); };
     addEventListener("keydown", key);
     // game controllers: the server reads them and streams their keys
     const pad = params.get("still") ? null : new EventSource(`${import.meta.env.BASE_URL}api/input`);
-    if (pad) pad.onmessage = (e) => { keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.data }); };
+    if (pad) pad.onmessage = (e) => { if (isVolumeKey(e.data)) return; keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.data }); };
     pad?.addEventListener("text", (e) => { try { dispatch({ type: "text", text: JSON.parse((e as MessageEvent<string>).data) as string }); } catch { /* not a text */ } });
     pad?.addEventListener("volume", (e) => {
       try {
