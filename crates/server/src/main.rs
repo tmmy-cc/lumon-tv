@@ -163,7 +163,25 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/telemetry", post(telemetry))
         .fallback_service(ServeDir::new(web))
         .layer(axum::middleware::from_fn(same_origin_posts))
+        .layer(axum::middleware::from_fn(page_caching))
         .with_state(app)
+}
+
+/// How long a browser keeps the files of the pages. They come from the Nix store, where every file is dated 1970: a
+/// browser would keep such a file for years by its age, and a check with that date would always say it is unchanged.
+/// So the date goes, the pages and the remote are checked on every load, and the bundles, whose names change with
+/// their content, are kept.
+pub(crate) async fn page_caching(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    let path = request.uri().path().to_string();
+    let mut response = next.run(request).await;
+    let file = !(path.starts_with("/api/") || path.starts_with("/art/") || path == "/telemetry");
+    if file && response.status().is_success() {
+        let headers = response.headers_mut();
+        headers.remove(axum::http::header::LAST_MODIFIED);
+        let policy = if path.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+        headers.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static(policy));
+    }
+    response
 }
 
 /// A page of another site must not press buttons here: a POST that names an origin (a browser always does for a

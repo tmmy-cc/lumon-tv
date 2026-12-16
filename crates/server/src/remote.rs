@@ -90,6 +90,7 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/remote", get(stream))
         .nest_service("/remote", ServeDir::new(web.join("remote")))
         .layer(axum::middleware::from_fn(crate::same_origin_posts))
+        .layer(axum::middleware::from_fn(crate::page_caching))
         .with_state(app)
 }
 
@@ -152,5 +153,24 @@ mod tests {
         }
         let response = router.oneshot(Request::get("/").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.headers()["location"], "/remote/");
+    }
+
+    #[tokio::test]
+    async fn the_remote_page_is_checked_on_every_load_and_the_bundles_are_kept() {
+        let web = std::env::temp_dir().join(format!("lumon-cache-{}", std::process::id()));
+        std::fs::create_dir_all(web.join("remote")).unwrap();
+        std::fs::create_dir_all(web.join("assets")).unwrap();
+        std::fs::write(web.join("remote/remote.css"), "a{}").unwrap();
+        std::fs::write(web.join("assets/index-1.js"), "1").unwrap();
+        let remote = router(fixture_app(None), &web);
+        let response = remote.oneshot(Request::get("/remote/remote.css").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "no-cache");
+        assert!(response.headers().get("last-modified").is_none(), "a date of 1970 would make a check always say unchanged");
+        let main = crate::router(fixture_app(None), &web);
+        let response = main.clone().oneshot(Request::get("/assets/index-1.js").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(response.headers()["cache-control"], "public, max-age=31536000, immutable");
+        let response = main.oneshot(Request::get("/api/health").body(Body::empty()).unwrap()).await.unwrap();
+        assert!(response.headers().get("cache-control").is_none(), "the API is left alone");
+        let _ = std::fs::remove_dir_all(web);
     }
 }
