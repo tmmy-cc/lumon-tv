@@ -3,6 +3,11 @@
 //! The scores come from OMDb (<https://www.omdbapi.com>), which is asked by IMDb id and needs a free key.
 //! [`Cache`] keeps the answers in a file so that a title is asked for once in a while, not on every start.
 //! The key never appears in an error: the request URL carries it, so errors are scrubbed before they leave.
+//!
+//! OMDb has no Rotten Tomatoes or Metacritic scores of TV shows; [`mdblist`] has them. Its answers are kept apart and
+//! fill only what OMDb lacks.
+
+pub mod mdblist;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -14,6 +19,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// How long an answer counts as fresh.
 pub const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 3600);
+
+/// How long an answer of MDBList is kept: its rules allow caching for up to seven days.
+pub const MDBLIST_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The scores of one title; a service without a score is `None`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -73,7 +81,7 @@ struct SeasonEpisode {
     imdb_rating: Option<String>,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -167,10 +175,17 @@ impl Omdb {
     }
 }
 
+fn expired(fetched: u64) -> bool {
+    now().saturating_sub(fetched) > MDBLIST_MAX_AGE.as_secs()
+}
+
 /// The answers kept in a file.
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Cache {
     entries: HashMap<String, StoredRatings>,
+    /// The answers of MDBList, by IMDb id; dropped after [`MDBLIST_MAX_AGE`].
+    #[serde(default)]
+    mdblist: HashMap<String, StoredRatings>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -198,16 +213,36 @@ impl Cache {
         std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        self.mdblist.retain(|_, r| !expired(r.fetched));
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec(self)?)?;
         std::fs::rename(tmp, path)?;
         Ok(())
     }
 
-    /// The scores kept for an id, however old.
+    /// The scores kept for an id: OMDb's however old, with MDBList's filling what OMDb lacks.
     pub fn get(&self, imdb_id: &str) -> Option<Ratings> {
-        self.entries.get(imdb_id).map(Ratings::from)
+        let omdb = self.entries.get(imdb_id).map(Ratings::from);
+        let extra = self.mdblist.get(imdb_id).filter(|r| !expired(r.fetched)).map(Ratings::from);
+        match (omdb, extra) {
+            (Some(o), Some(m)) => Some(Ratings { imdb: o.imdb.or(m.imdb), rotten_tomatoes: o.rotten_tomatoes.or(m.rotten_tomatoes), metacritic: o.metacritic.or(m.metacritic), fetched: o.fetched }),
+            (o, m) => o.or(m),
+        }
+    }
+
+    /// Keeps an answer of MDBList (an empty one too, so an unknown title is not asked again within the week).
+    pub fn put_mdblist(&mut self, imdb_id: &str, ratings: &Ratings) {
+        self.mdblist.insert(imdb_id.to_string(), ratings.into());
+    }
+
+    /// Whether MDBList should be asked for an id: it has no answer of the last week, and OMDb's answer lacks Rotten
+    /// Tomatoes or Metacritic.
+    pub fn wants_mdblist(&self, imdb_id: &str) -> bool {
+        if self.mdblist.get(imdb_id).is_some_and(|r| !expired(r.fetched)) {
+            return false;
+        }
+        self.entries.get(imdb_id).is_none_or(|r| r.rotten_tomatoes.is_none() || r.metacritic.is_none())
     }
 
     pub fn put(&mut self, imdb_id: &str, ratings: &Ratings) {
@@ -348,5 +383,31 @@ mod tests {
         assert_eq!((eps[1].0.as_str(), eps[1].1.imdb), ("tt12887820", None));
         let line = lines.join().unwrap().remove(0);
         assert!(line.starts_with("GET /?i=tt11691774&Season=1&apikey=secret"), "{line}");
+    }
+
+    #[test]
+    fn mdblist_fills_what_omdb_lacks_and_is_forgotten_after_a_week() {
+        let mut cache = Cache::default();
+        let omdb = Ratings { imdb: Some(8.6), fetched: now(), ..Ratings::default() };
+        cache.put("tt1", &omdb);
+        assert!(cache.wants_mdblist("tt1"), "OMDb has no Rotten Tomatoes score for a show");
+        cache.put_mdblist("tt1", &Ratings { imdb: Some(8.7), rotten_tomatoes: Some(96), metacritic: Some(83), fetched: now() });
+        assert!(!cache.wants_mdblist("tt1"));
+        let both = cache.get("tt1").unwrap();
+        assert_eq!((both.imdb, both.rotten_tomatoes, both.metacritic), (Some(8.6), Some(96), Some(83)), "OMDb's own score stays first");
+        // a newer OMDb answer does not lose MDBList's
+        cache.put("tt1", &omdb);
+        assert_eq!(cache.get("tt1").unwrap().rotten_tomatoes, Some(96));
+        // a movie with every score from OMDb is not asked for
+        cache.put("tt2", &Ratings { imdb: Some(7.0), rotten_tomatoes: Some(80), metacritic: Some(70), fetched: now() });
+        assert!(!cache.wants_mdblist("tt2"));
+        // older than a week: not shown, asked again, and not written to the file
+        cache.put_mdblist("tt1", &Ratings { rotten_tomatoes: Some(96), fetched: now() - MDBLIST_MAX_AGE.as_secs() - 1, ..Ratings::default() });
+        assert_eq!(cache.get("tt1").unwrap().rotten_tomatoes, None);
+        assert!(cache.wants_mdblist("tt1"));
+        let path = std::env::temp_dir().join(format!("lumon-ratings-{}.json", std::process::id()));
+        cache.save(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("\"mdblist\":{\"tt1\""));
+        let _ = std::fs::remove_file(path);
     }
 }
