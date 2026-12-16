@@ -20,7 +20,9 @@ pub fn home_rows(library: &Library, resume: Vec<Item>, ratings: &ratings::Cache)
     let view = |items: Vec<Item>| -> Vec<View> { items.into_iter().map(|item| View::of(item, ratings)).collect() };
     let mut rows = Vec::new();
     if !resume.is_empty() {
-        rows.push(Row { id: "continue", title: "Continue Watching".to_string(), style: "landscape", items: view(resume) });
+        // an episode's card names its show
+        let items = view(resume).into_iter().map(|v| v.with_series(library)).collect();
+        rows.push(Row { id: "continue", title: "Continue Watching".to_string(), style: "landscape", items });
     }
     rows.push(Row { id: "movies", title: "Recently Added Movies".to_string(), style: "landscape", items: view(library.recent("movie", 12)) });
     rows.push(Row { id: "shows", title: "TV Shows".to_string(), style: "poster", items: view(library.recent("series", 12)) });
@@ -177,5 +179,17 @@ mod tests {
         let ids: Vec<&str> = rows.rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, ["continue", "movies", "shows"]);
         assert_eq!(rows.rows[2].style, "poster");
+    }
+
+    #[test]
+    fn a_continue_watching_episode_names_its_show() {
+        let library = Library::from_items(vec![titled("s1", "series", "Futurama", "x")]);
+        let mut episode = item("e1", "episode");
+        episode.series_id = Some("s1".to_string());
+        let rows = home_rows(&library, vec![episode], &ratings::Cache::default());
+        let json = serde_json::to_value(&rows.rows[0].items[0]).unwrap();
+        assert_eq!(json["seriesTitle"], "Futurama");
+        let movie = serde_json::to_value(View::of(item("m1", "movie"), &ratings::Cache::default())).unwrap();
+        assert!(movie.get("seriesTitle").is_none());
     }
 }

@@ -28,6 +28,9 @@ pub struct View {
     #[serde(flatten)]
     pub item: Item,
     pub ratings: Scores,
+    /// Episodes: the title of their show, which the cards of Continue Watching name.
+    #[serde(rename = "seriesTitle", skip_serializing_if = "Option::is_none")]
+    pub series_title: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -50,7 +53,15 @@ impl View {
             rotten_tomatoes: found.as_ref().and_then(|r| r.rotten_tomatoes).or(item.critic_rating),
             metacritic: found.as_ref().and_then(|r| r.metacritic),
         };
-        View { item, ratings: scores }
+        View { item, ratings: scores, series_title: None }
+    }
+
+    /// Names the show of an episode, as far as the library has it.
+    pub fn with_series(mut self, library: &jellyfin::Library) -> View {
+        if let Some(series) = self.item.series_id.as_deref().and_then(|id| library.get(id)) {
+            self.series_title = Some(series.title.clone());
+        }
+        self
     }
 }
 
@@ -116,8 +127,9 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
     .await
     .map_err(blocking_failed)??;
     let cache = app.ratings.read().unwrap();
+    let library = app.library.read().unwrap();
     Ok(Json(Details {
-        item: View::of(item, &cache),
+        item: View::of(item, &cache).with_series(&library),
         episodes: episodes.into_iter().map(|e| View::of(e, &cache)).collect(),
         next_episode: next_episode.map(|e| View::of(e, &cache)),
     }))
