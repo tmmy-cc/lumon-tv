@@ -131,6 +131,12 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
         } else if let Some(imdb_id) = &item.imdb_id {
             ensure_ratings(&app_for_ratings, std::slice::from_ref(imdb_id), 1);
         }
+        // OMDb has no Rotten Tomatoes or Metacritic scores of shows; MDBList fills them in when the account is signed in
+        if item.kind != "episode" {
+            if let Some(imdb_id) = &item.imdb_id {
+                crate::mdblist::ensure_scores(&app_for_ratings, imdb_id, item.kind == "series");
+            }
+        }
         Ok((item, episodes, next_episode))
     })
     .await

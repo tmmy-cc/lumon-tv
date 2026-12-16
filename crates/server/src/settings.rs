@@ -124,6 +124,9 @@ pub struct Stored {
     /// The OMDb key the IMDb, Rotten Tomatoes and Metacritic scores are fetched with.
     #[serde(default)]
     pub omdb_key: Option<Secret>,
+    /// The tokens of the MDBList account the Rotten Tomatoes and Metacritic scores of TV shows are fetched with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mdblist: Option<ratings::mdblist::Tokens>,
 }
 
 /// Marks a file whose receiver delays count from the sound card's position.
@@ -287,6 +290,7 @@ mod tests {
             settings: Settings { convert_dv_to_81: true, dolby_vision: false, ..Settings::default() },
             jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into() }),
             omdb_key: Some(Secret("omdb".into())),
+            mdblist: Some(ratings::mdblist::Tokens { access_token: "a".into(), refresh_token: "r".into(), expires_at: 1 }),
         };
         stored.save(&path).unwrap();
         assert_eq!(Stored::load(&path), stored);

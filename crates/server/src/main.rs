@@ -17,6 +17,7 @@
 //!   LUMON_ART       directory the artwork fetched from Jellyfin is kept in (without it the art of the UI is served)
 //!   LUMON_RATINGS   file the IMDb, Rotten Tomatoes and Metacritic scores are kept in
 //!   OMDB_KEY        OMDb key for those scores (the settings file takes precedence)
+//!   LUMON_MDBLIST_CLIENT_ID   the app as registered with MDBList: offers the sign-in for the scores of TV shows
 //!   LUMON_POWER_OFF, LUMON_POWER_REBOOT, LUMON_POWER_KODI   commands of the shutdown dialog
 //!   LUMON_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 //!   LUMON_PLAY_FILE_FORCE   play that file even when Jellyfin is configured
@@ -28,6 +29,7 @@ mod display;
 mod drm;
 mod input;
 mod locale;
+mod mdblist;
 mod player;
 mod progress;
 mod power;
@@ -54,7 +56,7 @@ impl App {
     /// Writes the settings and the Jellyfin account to the settings file, if there is one.
     pub fn persist(&self) -> std::io::Result<()> {
         match &self.settings_path {
-            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone(), omdb_key: self.omdb_key.read().unwrap().clone() }.save(path),
+            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone(), omdb_key: self.omdb_key.read().unwrap().clone(), mdblist: self.mdblist.tokens.read().unwrap().clone() }.save(path),
             None => Ok(()),
         }
     }
@@ -116,6 +118,8 @@ pub struct App {
     pub power: power::Commands,
     /// HDMI-CEC worker handle for TV/AVR volume, One-Touch Play and Standby.
     pub cec: cec::CecHandle,
+    /// The MDBList account and a sign-in that waits for the user.
+    pub mdblist: mdblist::State,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
@@ -127,6 +131,11 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/ratings", get(catalog::ratings_status))
         .route("/api/ratings/key", post(catalog::ratings_key))
         .route("/api/ratings/forget", post(catalog::ratings_forget))
+        .route("/api/mdblist", get(mdblist::get))
+        .route("/api/mdblist/login", post(mdblist::login))
+        .route("/api/mdblist/cancel", post(mdblist::cancel))
+        .route("/api/mdblist/logout", post(mdblist::logout))
+        .route("/api/mdblist/qr.svg", get(mdblist::qr))
         .route("/api/power", get(power::get).post(power::post))
         .route("/api/play", post(player::play))
         .route("/api/pause", post(player::pause))
@@ -431,6 +440,7 @@ async fn main() {
         web: web.clone(),
         power: power::Commands::from_env(),
         cec: cec_handle,
+        mdblist: mdblist::State::new(env("LUMON_MDBLIST_CLIENT_ID"), env("LUMON_MDBLIST_BASE"), stored.mdblist.clone()),
         library,
         client,
         credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
@@ -555,6 +565,7 @@ pub(crate) mod tests {
             web: std::env::temp_dir(),
             power: power::Commands::default(),
             cec: cec::CecHandle::noop(),
+            mdblist: mdblist::State::new(None, None, None),
         }
     }
 
