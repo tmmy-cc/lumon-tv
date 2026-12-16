@@ -380,14 +380,21 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* the boot animation: the frame draws itself, the L follows, the light pops into the gap, the name is written */
 .splash { position: absolute; inset: 0; z-index: 100; background: #06070a; display: flex; align-items: center; justify-content: center; animation: splashOut 500ms ease 2700ms both; }
 .splash-lockup { display: flex; align-items: center; gap: 44px; }
-.splash-mark .frame, .splash-mark .el { stroke-dasharray: 1; stroke-dashoffset: 1; }
-.splash-mark .frame { animation: draw 1000ms var(--ease) 200ms forwards; }
-.splash-mark .el { animation: draw 600ms var(--ease) 800ms forwards; }
-.splash-mark .dot { transform-origin: 50px 14px; opacity: 0; animation: dot 700ms var(--ease) 1250ms forwards; }
-.splash-word { height: 120px; width: auto; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); opacity: 0; animation: write 900ms var(--ease) 1500ms forwards; }
-@keyframes draw { to { stroke-dashoffset: 0; } }
+/* the parts of the mark are layers of their own, so that they move with transform and opacity only, like the rest of the UI */
+.splash-mark { position: relative; width: 168px; height: 168px; }
+.splash-mark svg { position: absolute; left: 0; top: 0; width: 168px; height: 168px; opacity: 0; will-change: transform, opacity; }
+.splash-mark .frame { animation: frameIn 1000ms var(--ease) 200ms forwards; }
+.splash-mark .el { animation: elIn 600ms var(--ease) 800ms forwards; }
+/* the light sits at (50, 14) of the 64 unit mark: 131.25 px, 36.75 px of the 168 px layer */
+.splash-mark .dot { transform-origin: 131.25px 36.75px; animation: dot 700ms var(--ease) 1250ms forwards; }
+/* the name is written: a cover in the colour of the screen slides off it to the right */
+.splash-write { position: relative; overflow: hidden; }
+.splash-word { display: block; height: 120px; width: auto; }
+.splash-cover { position: absolute; inset: 0; background: #06070a; will-change: transform; animation: write 900ms var(--ease) 1500ms forwards; }
+@keyframes frameIn { from { opacity: 0; transform: scale(0.86); } to { opacity: 1; transform: none; } }
+@keyframes elIn { from { opacity: 0; transform: translate3d(0, 18px, 0); } to { opacity: 1; transform: none; } }
 @keyframes dot { 0% { opacity: 0; transform: scale(0); } 60% { opacity: 1; transform: scale(1.7); } 100% { opacity: 1; transform: scale(1); } }
-@keyframes write { 0% { opacity: 0; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); } 15% { opacity: 1; } 100% { opacity: 1; -webkit-clip-path: inset(0 0 0 0); clip-path: inset(0 0 0 0); } }
+@keyframes write { to { transform: translate3d(100%, 0, 0); } }
 @keyframes splashOut { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
 .dialog .svalue.linkvalue { right: 110px; }
 .dialog .srow.wide .sdesc { right: 110px; }

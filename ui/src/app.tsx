@@ -943,12 +943,15 @@ function Splash({ onDone }: { onDone: () => void }) {
   return (
     <div className="splash">
       <div className="splash-lockup">
-        <svg className="splash-mark" viewBox="0 0 64 64" width="168" height="168" fill="none" stroke="#fff" strokeWidth="5">
-          <path className="frame" pathLength="1" d="M42 5H20A15 15 0 0 0 5 20V44A15 15 0 0 0 20 59H44A15 15 0 0 0 59 44V32" />
-          <path className="el" pathLength="1" strokeWidth="7" d="M24 19V45H43" />
-          <circle className="dot" cx="50" cy="14" r="4.5" fill="#fff" stroke="none" />
-        </svg>
-        <img className="splash-word" src={`${import.meta.env.BASE_URL}lumon-word.svg`} alt="Lumon TV" />
+        <div className="splash-mark">
+          <svg className="frame" viewBox="0 0 64 64" fill="none" stroke="#fff" strokeWidth="5"><path d="M42 5H20A15 15 0 0 0 5 20V44A15 15 0 0 0 20 59H44A15 15 0 0 0 59 44V32" /></svg>
+          <svg className="el" viewBox="0 0 64 64" fill="none" stroke="#fff" strokeWidth="7"><path d="M24 19V45H43" /></svg>
+          <svg className="dot" viewBox="0 0 64 64"><circle cx="50" cy="14" r="4.5" fill="#fff" /></svg>
+        </div>
+        <div className="splash-write">
+          <img className="splash-word" src={`${import.meta.env.BASE_URL}lumon-word.svg`} alt="Lumon TV" />
+          <i className="splash-cover" />
+        </div>
       </div>
     </div>
   );
