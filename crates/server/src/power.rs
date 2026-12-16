@@ -59,6 +59,9 @@ pub async fn post(State(app): State<App>, Json(request): Json<Request>) -> Resul
     if let Some(player) = app.player.lock().unwrap().take() {
         drop(player);
     }
+    if request.action == "poweroff" && app.settings.read().unwrap().cec_standby {
+        app.cec.standby();
+    }
     eprintln!("power: {}", request.action);
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;

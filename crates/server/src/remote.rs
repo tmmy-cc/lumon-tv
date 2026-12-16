@@ -31,11 +31,14 @@ const MAX_TEXT: usize = 512;
 /// Largest state the page may report.
 const MAX_STATE: usize = 2048;
 
-/// A message of the input channel as a server-sent event: keys are unnamed, a text is the event `text`.
+/// A message of the input channel as a server-sent event: keys are unnamed, a text is `text`, volume is `volume`.
 pub fn event_of(message: String) -> sse::Event {
-    match message.strip_prefix(TEXT) {
-        Some(json) => sse::Event::default().event("text").data(json),
-        None => sse::Event::default().data(message),
+    if let Some(json) = message.strip_prefix(TEXT) {
+        sse::Event::default().event("text").data(json)
+    } else if let Some(json) = message.strip_prefix(crate::cec::VOLUME_PREFIX) {
+        sse::Event::default().event("volume").data(json)
+    } else {
+        sse::Event::default().data(message)
     }
 }
 

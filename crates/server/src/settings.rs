@@ -47,6 +47,12 @@ pub struct Settings {
     pub liquid_glass: bool,
     /// How dark the glass is, 0 to 100 percent; 0 is the lightest glass, more dims the picture behind a dialog or a menu more.
     pub glass_dim: u32,
+    /// Show Lumon's own volume and mute overlay when HDMI-CEC volume changes.
+    pub cec_volume_osd: bool,
+    /// Switch the TV/AVR input to Lumon TV on startup via HDMI-CEC One-Touch Play.
+    pub cec_one_touch_play: bool,
+    /// Put the TV/AVR into standby via HDMI-CEC when powering off.
+    pub cec_standby: bool,
 }
 
 impl Default for Settings {
@@ -74,6 +80,9 @@ impl Default for Settings {
             night_mode: false,
             liquid_glass: true,
             glass_dim: 0,
+            cec_volume_osd: false,
+            cec_one_touch_play: false,
+            cec_standby: false,
         }
     }
 }

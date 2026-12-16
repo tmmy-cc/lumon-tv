@@ -23,6 +23,7 @@
 
 mod account;
 mod catalog;
+mod cec;
 mod display;
 mod drm;
 mod input;
@@ -113,6 +114,8 @@ pub struct App {
     pub web: PathBuf,
     /// What the shutdown dialog runs.
     pub power: power::Commands,
+    /// HDMI-CEC worker handle for TV/AVR volume, One-Touch Play and Standby.
+    pub cec: cec::CecHandle,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
@@ -253,8 +256,8 @@ struct KeyBody {
 /// Presses a key of the UI as a remote would (`ArrowDown`, `Enter`, `a`); for scripted tests of the screens. The server
 /// listens on the loopback address only.
 async fn press_key(State(app): State<App>, Json(body): Json<KeyBody>) -> StatusCode {
-    // a name of a key (`ArrowDown`) or one printable character; a line break would break the event stream
-    let named = body.key.len() <= 12 && body.key.chars().all(|c| c.is_ascii_alphanumeric());
+    // a name of a key (`ArrowDown`, `VolumeUp`) or one printable character; a line break would break the event stream
+    let named = body.key.len() <= 16 && body.key.chars().all(|c| c.is_ascii_alphanumeric());
     let single = body.key.chars().count() == 1 && body.key.chars().all(|c| !c.is_control());
     if !named && !single {
         return StatusCode::BAD_REQUEST;
@@ -414,6 +417,10 @@ async fn main() {
         None => (None, None),
     };
 
+    let settings_arc = Arc::new(RwLock::new(stored.settings.clone()));
+    let input_tx = tokio::sync::broadcast::channel(64).0;
+    let cec_handle = cec::start(input_tx.clone(), settings_arc.clone());
+
     let app = App {
         omdb_key,
         ratings,
@@ -423,6 +430,7 @@ async fn main() {
         art_dir: env("LUMON_ART").map(PathBuf::from),
         web: web.clone(),
         power: power::Commands::from_env(),
+        cec: cec_handle,
         library,
         client,
         credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
@@ -439,12 +447,29 @@ async fn main() {
         last_played: Arc::new(Mutex::new(String::new())),
         playing: Arc::new(Mutex::new(None)),
         dv_state: Arc::new(Mutex::new(String::new())),
-        settings: Arc::new(RwLock::new(stored.settings.clone())),
+        settings: settings_arc,
         settings_path: env("LUMON_SETTINGS").map(PathBuf::from),
         note: Arc::new(Mutex::new(String::new())),
-        input: tokio::sync::broadcast::channel(64).0,
+        input: input_tx,
         ui_state: tokio::sync::watch::channel(remote::IDLE.to_string()).0,
     };
+    {
+        let mut rx = app.input.subscribe();
+        let cec = app.cec.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(key) => {
+                        if let Some(vk) = cec::VolumeKey::from_key(&key) {
+                            cec.volume(vk);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
     catalog::start_ratings_loop(app.clone());
     progress::start_loop(app.clone());
     input::start(app.input.clone(), input::Layout::from_name(&env("LUMON_PAD_LAYOUT").unwrap_or_default()), env("LUMON_KEYBOARDS").as_deref() != Some("0"));
@@ -529,6 +554,7 @@ pub(crate) mod tests {
             art_dir: None,
             web: std::env::temp_dir(),
             power: power::Commands::default(),
+            cec: cec::CecHandle::noop(),
         }
     }
 

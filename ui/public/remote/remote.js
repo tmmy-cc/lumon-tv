@@ -190,9 +190,29 @@ function select() {
 
 function onButton(event) {
     const button = event.target.closest("button[data-key]");
-    if (!button) return;
+    if (!button || button.dataset.repeat) return;
     if (button.dataset.key === "Enter") select();
     else sender.key(button.dataset.key);
+}
+
+let repeatDelay = 0;
+let repeatTick = 0;
+function stopRepeat() {
+    clearTimeout(repeatDelay);
+    clearInterval(repeatTick);
+    repeatDelay = 0;
+    repeatTick = 0;
+}
+function onRepeatDown(event) {
+    const button = event.target.closest("button[data-repeat]");
+    if (!button) return;
+    event.preventDefault();
+    stopRepeat();
+    const key = button.dataset.key;
+    sender.key(key);
+    repeatDelay = setTimeout(() => {
+        repeatTick = setInterval(() => sender.key(key), 180);
+    }, 380);
 }
 
 /* ---------- text entry ---------- */
@@ -265,6 +285,14 @@ elements.pad.addEventListener("pointermove", onPadMove);
 elements.pad.addEventListener("pointerup", onPadUp);
 elements.pad.addEventListener("pointercancel", onPadCancel);
 document.querySelector(".buttons").addEventListener("click", onButton);
+const volumeBar = document.querySelector(".volume");
+if (volumeBar) {
+    volumeBar.addEventListener("click", onButton);
+    volumeBar.addEventListener("pointerdown", onRepeatDown);
+    volumeBar.addEventListener("pointerup", stopRepeat);
+    volumeBar.addEventListener("pointercancel", stopRepeat);
+    volumeBar.addEventListener("pointerleave", stopRepeat);
+}
 // a touch on the pad or a button must not drag the page or zoom it
 document.addEventListener("gesturestart", (event) => event.preventDefault());
 document.addEventListener("touchmove", (event) => {

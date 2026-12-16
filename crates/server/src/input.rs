@@ -24,6 +24,9 @@ const KEY_UP: u16 = 103;
 const KEY_LEFT: u16 = 105;
 const KEY_RIGHT: u16 = 106;
 const KEY_DOWN: u16 = 108;
+const KEY_MUTE: u16 = 113;
+const KEY_VOLUMEDOWN: u16 = 114;
+const KEY_VOLUMEUP: u16 = 115;
 const KEY_BACK: u16 = 158;
 /// The menu and context menu keys of a remote: they open the context menu of an item.
 const KEY_MENU: u16 = 139;
@@ -191,6 +194,9 @@ impl Mapper {
             KEY_BACKSPACE => Some("Backspace"),
             KEY_MENU | KEY_CONTEXT_MENU => Some("c"),
             KEY_SPACE => Some(" "),
+            KEY_VOLUMEUP => Some("VolumeUp"),
+            KEY_VOLUMEDOWN => Some("VolumeDown"),
+            KEY_MUTE if value == 1 => Some("VolumeMute"),
             _ => None,
         };
         if let Some(key) = named {
