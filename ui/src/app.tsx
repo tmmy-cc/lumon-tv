@@ -1719,13 +1719,17 @@ export function App() {
     return () => clearTimeout(timer);
   }, [s.route, s.osd, s.menu, keySeq]);
 
-  // whether the user switch can switch: read when the page opens and each time the switch opens
+  // whether the user switch can switch: read when the page opens, each time the switch opens, and again and again, because
+  // at boot the page asks before the server reaches Jellyfin (every 20 seconds until it can, then every 5 minutes)
+  const canSwitch = Boolean(s.users?.available);
   useEffect(() => {
     if (params.get("still")) return;
     let cancelled = false;
-    void usersApi.status().then((users) => { if (!cancelled && users) dispatch({ type: "set", patch: { users } }); });
-    return () => { cancelled = true; };
-  }, [s.dialog === "users"]);
+    const load = () => void usersApi.status().then((users) => { if (!cancelled && users) dispatch({ type: "set", patch: { users } }); });
+    load();
+    const timer = setInterval(load, canSwitch ? 300000 : 20000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [s.dialog === "users", canSwitch]);
 
   // a chosen user is sent to the server, which answers once that user's library is there; the home screen then starts anew
   useEffect(() => {
