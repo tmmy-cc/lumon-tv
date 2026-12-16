@@ -27,3 +27,7 @@ test("without media information the badges of the list stand in", () => {
 test("an Auro-3D track adds its mark after the other sound formats", () => {
   assert.deepEqual(detailMarks(item({ video: video(1920, "SDR"), audio: [audio("DTS-HD MA", 6, { auro3d: true })], subtitles: [] })).slice(-2), ["DTS-HD MA 5.1", "AURO-3D"]);
 });
+
+test("a Dolby Vision file that also carries HDR10+ shows both marks", () => {
+  assert.deepEqual(detailMarks(item({ video: video(3840, "Dolby Vision"), audio: [audio("Dolby Digital+", 6)], subtitles: [] }, ["4K", "DOLBY VISION", "HDR10+"])).slice(0, 3), ["4K", "DOLBY VISION", "HDR10+"]);
+});
