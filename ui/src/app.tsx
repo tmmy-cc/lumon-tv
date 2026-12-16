@@ -909,7 +909,7 @@ function InfoWindow({ rows, top }: { rows: { id: string; label: string; detail?:
           ))}
         </div>
       </div>
-      <Scrollbar total={rows.length} visible={INFO_LINES} offset={top} top={90} track={track} right={22} />
+      <Scrollbar total={rows.length} visible={INFO_LINES} offset={top} top={84} track={track} />
     </div>
   );
 }
@@ -982,7 +982,7 @@ function SettingsDialog({ s }: { s: State }) {
   const title = pageTitles[s.settingsPage];
   const pitch = 104;
   const gap = 12;
-  const visible = 6;
+  const visible = 7;
   const viewHeight = visible * pitch - gap;
   const first = clamp(s.setRow - (visible - 2), 0, Math.max(0, list.length - visible));
   return (
@@ -998,7 +998,7 @@ function SettingsDialog({ s }: { s: State }) {
             {list.map((r, i) => {
               const locked = r.kind === "toggle" && !r.enabled || r.kind === "action" && !r.enabled;
               return (
-                <div key={`${s.settingsPage}-${i}`} className={cx("srow", s.setRow === i && "f", locked && "off")} style={{ top: i * pitch }}>
+                <div key={`${s.settingsPage}-${i}`} className={cx("srow", s.setRow === i && "f", locked && "off", r.kind === "info" && "info", (r.kind === "link" && !r.value || r.kind === "action") && "wide")} style={{ top: i * pitch }}>
                   <div className="slabel">{r.label}</div>
                   <div className="sdesc">{r.desc}</div>
                   {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
@@ -1028,11 +1028,12 @@ function ItemMenuDialog({ s }: { s: State }) {
   const kind = glassKind(glass, dialogOverVideo(s));
   const menu = s.itemMenu!;
   const rows = itemMenuRows(menu.item);
+  const height = 140 + rows.length * 104 - 12 + 48;
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       {kind === "shell" && <GlassCanvas layer="top" />}
-      <div className={cx("dialog power", kindClass(kind))}>
+      <div className={cx("dialog item", kindClass(kind))} style={{ height, top: Math.round((1080 - height) / 2) }}>
         {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{menu.item.kind === "episode" && menu.item.seriesTitle ? `${menu.item.seriesTitle} · ${episodeCode(menu.item) || menu.item.title}` : menu.item.title}</div>
         <div className="plist">
@@ -1380,7 +1381,7 @@ function Player({ s }: { s: State }) {
                 ))}
               </div>
             </div>
-            <Scrollbar total={menuList.length} visible={visibleRows} offset={menuFirst} top={84} track={menuViewHeight} right={18} />
+            <Scrollbar total={menuList.length} visible={visibleRows} offset={menuFirst} top={84} track={menuViewHeight} />
           </div>
           );
         })()}

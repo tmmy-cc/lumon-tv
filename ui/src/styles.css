@@ -185,6 +185,11 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .dialog { position: absolute; border-radius: 48px; background: rgb(28, 30, 38); box-shadow: 0 30px 90px rgba(0,0,0,0.55), inset 0 0 0 2px rgba(255,255,255,0.10); }
 .dialog.settings { left: 190px; top: 70px; width: 1540px; height: 940px; }
 .dialog.power { left: 560px; top: 250px; width: 800px; height: 600px; }
+/* the context menu: wide for long titles and German descriptions; its height and top are set from its rows */
+.dialog.item { left: 360px; width: 1200px; }
+.dialog.item .stitle { font-size: 46px; }
+.dialog.item .plist { left: 40px; top: 140px; width: 1120px; }
+.dialog.item .slabel, .dialog.item .sdesc { right: 48px; }
 .dialog .stitle { position: absolute; left: 60px; right: 60px; top: 40px; font: 700 54px/66px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dialog .stitle .sub { font-weight: 500; color: var(--text-dim); }
 .dialog .sview { position: absolute; left: 40px; top: 140px; width: 1460px; overflow: hidden; }
@@ -359,7 +364,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .menu.info .info-line { position: absolute; left: 40px; right: 52px; height: 46px; display: flex; gap: 24px; font: 500 25px/46px Inter; white-space: nowrap; }
 .menu.info .info-line .k { width: 190px; flex: none; color: rgba(245,245,247,0.72); }
 .menu.info .info-line .v { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
-.scrollbar { position: absolute; right: 22px; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.12); }
+.scrollbar { position: absolute; right: 18px; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.12); }
 .scrollbar .thumb { position: absolute; left: 0; top: 0; width: 8px; border-radius: 4px; background: rgba(255,255,255,0.8); transition: transform 220ms var(--ease); will-change: transform; }
 .menu.info { width: 800px; }
 .menu.info .info-line .k { width: 230px; }
@@ -384,6 +389,11 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 @keyframes write { 0% { opacity: 0; -webkit-clip-path: inset(0 100% 0 0); clip-path: inset(0 100% 0 0); } 15% { opacity: 1; } 100% { opacity: 1; -webkit-clip-path: inset(0 0 0 0); clip-path: inset(0 0 0 0); } }
 @keyframes splashOut { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
 .dialog .svalue.linkvalue { right: 110px; }
+.dialog .srow.wide .sdesc { right: 110px; }
+/* the display capabilities: the label is short, the value takes the rest of its line and the description the whole width */
+.dialog .srow.info .slabel { right: auto; }
+.dialog .srow.info .svalue { top: 8px; line-height: 42px; max-width: 900px; }
+.dialog .srow.info .sdesc { right: 48px; }
 
 /* liquid glass: the shader draws the panel (the canvas is its first child); the tint and the rim of the CSS glass go away */
 .dialog.gl, .dialog.cg { background: transparent; box-shadow: 0 30px 90px rgba(0,0,0,0.45); }
