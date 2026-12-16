@@ -47,7 +47,9 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 @keyframes heroIn { from { opacity: 0; transform: translate3d(0, 16px, 0); } to { opacity: 1; transform: none; } }
 .hero .logo { position: absolute; left: 0; top: 192px; width: 640px; height: 170px; display: flex; align-items: flex-end; }
 .hero .logo img { max-width: 640px; max-height: 170px; object-fit: contain; object-position: left bottom; }
-.hero .logo .t { font: 700 72px/1.05 Inter; }
+.hero .logo .t { font: 700 60px/1.05 Inter; }
+/* a title without a logo stays inside the box of the logo: two lines of 63 px in the 170 px of the home screen */
+.hero .logo .t, .detail .logo .t, .osd .title-logo .t { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; max-width: 100%; -webkit-line-clamp: 2; }
 .hero .meta { position: absolute; left: 0; top: 380px; height: 38px; display: flex; align-items: center; gap: 22px; font: 400 28px/38px Inter; color: rgba(245,245,247,0.8); white-space: nowrap; }
 .hero .rating { color: var(--text-dim); }
 .hero .rating b { color: #ff9f0a; font-weight: 400; margin-right: 8px; }
@@ -59,7 +61,8 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .row { position: absolute; left: 0; width: 1920px; height: 440px; transition: opacity 300ms ease; }
 .row.gone { opacity: 0; }
 .row-title { position: absolute; left: 110px; top: 0; font: 600 34px/46px Inter; }
-.track { position: absolute; left: 110px; top: 58px; transition: transform 420ms var(--ease); will-change: transform; }
+/* 70: the focused card grows by up to 16 px upwards and its ring stays 6 px below the row title (46 px) */
+.track { position: absolute; left: 110px; top: 70px; transition: transform 420ms var(--ease); will-change: transform; }
 
 .card { position: absolute; top: 0; }
 .card .shadow { position: absolute; left: -40px; top: -26px; border-image: url(/glass/shadow_card.png) 52 fill / 52px stretch; opacity: 0; transition: opacity 240ms; }
@@ -80,6 +83,11 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .landscape .label { top: 232px; width: 384px; }
 .poster .label { top: 331px; width: 210px; }
 .focus .label { transform: translate3d(0, 18px, 0); }
+/* a focused poster's label ends at 70 + 331 + 10 + 67 = 478, inside the screen for the first row (600 + 478 = 1078) */
+.card.poster.focus .label { transform: translate3d(0, 10px, 0); }
+/* the cards before the focused one are moved out to the left; their cut edges would show in the margin */
+.card { transition: opacity 240ms ease; }
+.card.past { opacity: 0; }
 .label .t { font: 600 28px/36px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .label .s { font: 500 24px/31px Inter; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card:not(.focus) .label .t { font-weight: 500; color: rgba(245,245,247,0.86); }
@@ -114,6 +122,11 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 @keyframes pageIn { from { opacity: 0; transform: translate3d(0, 24px, 0); } to { opacity: 1; transform: none; } }
 .detail .logo { position: absolute; left: 110px; top: 90px; width: 560px; height: 220px; display: flex; align-items: flex-start; }
 .detail .logo img { max-width: 560px; max-height: 220px; object-fit: contain; object-position: left top; }
+/* three lines of 67 px in the 220 px box of the details page */
+.detail .logo .t { font: 700 64px/1.05 Inter; -webkit-line-clamp: 3; }
+/* a title in text takes the width of the plot below it, which a logo does not need */
+.hero .logo.text, .detail .logo.text { width: 860px; }
+.osd .title-logo.text { width: 900px; }
 .detail .meta { position: absolute; left: 110px; top: 326px; height: 38px; display: flex; align-items: center; gap: 22px; font: 400 28px/38px Inter; color: var(--text-dim); white-space: nowrap; }
 .detail .plot { position: absolute; left: 110px; top: 386px; width: 860px; height: 102px; font: 400 26px/33px Inter; color: var(--text-dim); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .detail .caption { position: absolute; left: 110px; top: 608px; font: 500 24px/34px Inter; color: var(--text-mute); }
@@ -126,7 +139,10 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .osd.hidden .bottom { transform: translate3d(0, 40px, 0); }
 .osd .title-logo { position: absolute; left: 110px; top: 70px; width: 520px; height: 140px; display: flex; align-items: flex-start; }
 .osd .title-logo img { max-width: 520px; max-height: 140px; object-fit: contain; object-position: left top; }
-.osd .subtitle { position: absolute; left: 110px; top: 222px; font: 400 28px/40px Inter; color: var(--text-dim); }
+/* two lines of 55 px in the 140 px box of the player */
+.osd .title-logo .t { font: 700 52px/1.05 Inter; }
+/* ends at 1010, left of the player menus (1050) */
+.osd .subtitle { position: absolute; left: 110px; top: 222px; max-width: 900px; font: 400 28px/40px Inter; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .osd .endtime { position: absolute; right: 80px; top: 100px; font: 500 22px/34px Inter; color: var(--text-mute); }
 .osd .state { position: absolute; left: 110px; top: 880px; height: 34px; display: flex; align-items: center; gap: 12px; font: 600 22px/34px Inter; }
 .osd .badges { position: absolute; right: 110px; top: 880px; display: flex; gap: 10px; }

@@ -216,8 +216,9 @@ function homeKey(s: State, k: string): State {
   if (k === "ArrowRight") { cols[s.row] = clamp(cols[s.row] + 1, 0, len - 1); return { ...s, cols }; }
   if (k === "ArrowUp") return s.row === 0 ? { ...s, zone: "tabs" } : { ...s, row: s.row - 1 };
   if (k === "ArrowDown") return { ...s, row: clamp(s.row + 1, 0, s.rows.length - 1) };
-  if (k === "c") { const item = s.rows[s.row].items[s.cols[s.row]]; return openItemMenu(s, item, item.id, item.id); }
-  if (k === "Enter") return { ...s, route: "detail", detailId: s.rows[s.row].items[s.cols[s.row]].id, detailZone: "button", detailBtn: 0, season: null, seasonTab: 0, ep: 0, detail: null };
+  if (k === "c") { const item = s.rows[s.row].items[s.cols[s.row]]; return openItemMenu(s, item, item.seriesId ?? item.id, item.id); }
+  // an episode (Continue Watching) opens its show, whose main button resumes that episode
+  if (k === "Enter") { const item = s.rows[s.row].items[s.cols[s.row]]; return { ...s, route: "detail", detailId: item.kind === "episode" && item.seriesId ? item.seriesId : item.id, detailZone: "button", detailBtn: 0, season: null, seasonTab: 0, ep: 0, detail: null }; }
   return s;
 }
 
@@ -803,12 +804,19 @@ function Meta({ item }: { item: Item }) {
 /** The title whose artwork an item shows: an episode shows the logo and the backdrop of its show. */
 const artOwner = (item: Item) => (item.kind === "episode" && item.seriesId ? item.seriesId : item.id);
 
+/** A logo narrower than this is a thumbnail, not a clearlogo: the title is shown instead. */
+const MIN_LOGO_WIDTH = 240;
+
 function Logo({ item, cls }: { item: Item; cls: string }) {
   const owner = artOwner(item);
+  const name = item.kind === "episode" && item.seriesTitle ? item.seriesTitle : item.title;
   const [broken, setBroken] = useState<string | null>(null);
   return (
-    <div className={cls}>
-      {broken === owner ? <span className="t">{item.title}</span> : <img src={art(owner, "logo.png")} alt={item.title} onError={() => setBroken(owner)} />}
+    <div className={cx(cls, broken === owner && "text")}>
+      {broken === owner ? <span className="t">{name}</span> : (
+        <img src={art(owner, "logo.png")} alt={name} onError={() => setBroken(owner)}
+          onLoad={(e) => { if (e.currentTarget.naturalWidth < MIN_LOGO_WIDTH) setBroken(owner); }} />
+      )}
     </div>
   );
 }
@@ -817,9 +825,12 @@ function Logo({ item, cls }: { item: Item; cls: string }) {
 const episodeLine = (item: Item) => [item.season != null && item.episode != null ? `S${item.season} E${item.episode}` : "", item.title].filter(Boolean).join("  ·  ");
 
 /** Memoised: a key press changes the focus of two cards, and only those render again. */
-const Card = memo(function Card({ item, style, left, focus }: { item: Item; style: Row["style"]; left: number; focus: boolean }) {
+const Card = memo(function Card({ item, style, left, focus, past }: { item: Item; style: Row["style"]; left: number; focus: boolean; past?: boolean }) {
+  // an episode of Continue Watching names its show and the episode; a poster has room for the year only
+  const title = item.kind === "episode" && item.seriesTitle ? item.seriesTitle : item.title;
+  const subtitle = item.subtitle ?? (item.kind === "episode" && item.seriesTitle ? [episodeCode(item), item.title].filter(Boolean).join("  ·  ") : style === "poster" ? String(item.year ?? "") : cardSubtitle(item));
   return (
-    <div className={cx("card", style, focus && "focus")} style={{ left }}>
+    <div className={cx("card", style, focus && "focus", past && "past")} style={{ left }}>
       <div className="shadow" />
       <div className="face">
         <img src={art(item.id, style === "poster" ? "poster.jpg" : "card.jpg")} alt="" />
@@ -830,8 +841,8 @@ const Card = memo(function Card({ item, style, left, focus }: { item: Item; styl
       </div>
       <div className="ring" />
       <div className="label">
-        <div className="t">{item.title}</div>
-        <div className="s">{item.subtitle ?? cardSubtitle(item)}</div>
+        <div className="t">{title}</div>
+        <div className="s">{subtitle}</div>
       </div>
     </div>
   );
@@ -1017,7 +1028,7 @@ function ItemMenuDialog({ s }: { s: State }) {
       {kind === "shell" && <GlassCanvas layer="top" />}
       <div className={cx("dialog power", kindClass(kind))}>
         {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
-        <div className="stitle">{menu.item.title}</div>
+        <div className="stitle">{menu.item.kind === "episode" && menu.item.seriesTitle ? `${menu.item.seriesTitle} · ${episodeCode(menu.item) || menu.item.title}` : menu.item.title}</div>
         <div className="plist">
           {rows.map((r, i) => (
             <div key={r.id} className={cx("srow", menu.row === i && "f")} style={{ top: i * 104 }}>
@@ -1073,16 +1084,20 @@ const homeFocus = (s: State): Item | undefined => {
 /** Whose picture is behind the screen; null where there is none. */
 function backdropId(s: State): string | null {
   if (s.route === "home") { const item = homeFocus(s); return item ? artOwner(item) : null; }
-  if (s.route === "detail") return (s.detail?.item ?? itemById(s.detailId))?.id ?? null;
+  if (s.route === "detail") return (s.detail?.item ?? itemById(s.detailId))?.id ?? (s.detailId || null);
   return null;
 }
+
+/** The height of a row: title, cards, the focused card's label and the gap to the next title. */
+const rowHeight = (style: Row["style"]) => (style === "poster" ? 520 : 440);
 
 function Home({ s }: { s: State }) {
   const glass = glassArt(s);
   useEffect(() => preloadGlassArt(glass), [glass]);
   const rows = s.rows;
   const focusItem = homeFocus(s);
-  const rowPitch = 440;
+  // a row of posters needs more height than one of landscape cards
+  const tops = rows.reduce<number[]>((acc, r, i) => [...acc, i === 0 ? 0 : acc[i - 1] + rowHeight(rows[i - 1].style)], []);
   return (
     <div className="page">
       <div className="tabs">
@@ -1104,15 +1119,15 @@ function Home({ s }: { s: State }) {
       ) : (
         <div className="empty-tab">{s.tabLoad ? t("Loading…") : t(s.tabNote || "Nothing here yet.")}</div>
       )}
-      <div className="rows" style={{ transform: `translate3d(0, ${-s.row * rowPitch}px, 0)` }}>
+      <div className="rows" style={{ transform: `translate3d(0, ${-(tops[s.row] ?? 0)}px, 0)` }}>
         {rows.map((r, ri) => {
           const pitch = r.style === "poster" ? 240 : 414;
           return (
-            <div className={cx("row", s.zone === "rows" && ri < s.row && "gone")} key={`${r.id}-${r.title}`} style={{ top: 600 + ri * rowPitch }}>
+            <div className={cx("row", s.zone === "rows" && ri < s.row && "gone")} key={`${r.id}-${r.title}`} style={{ top: 600 + tops[ri] }}>
               <div className="row-title">{t(r.title)}</div>
               <div className="track" style={{ transform: `translate3d(${-s.cols[ri] * pitch}px, 0, 0)` }}>
                 {r.items.map((it, i) => (
-                  <Card key={it.id} item={it} style={r.style} left={i * pitch} focus={s.zone === "rows" && s.row === ri && s.cols[ri] === i} />
+                  <Card key={it.id} item={it} style={r.style} left={i * pitch} focus={s.zone === "rows" && s.row === ri && s.cols[ri] === i} past={i < s.cols[ri]} />
                 ))}
               </div>
             </div>
@@ -1182,7 +1197,7 @@ function Detail({ s }: { s: State }) {
               <div className="row" style={{ top: hasSeasons ? 706 : 636 }}>
                 <div className="track" style={{ transform: `translate3d(${-s.ep * 414}px, 0, 0)`, top: 0 }}>
                   {cards.map((e, i) => (
-                    <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i}
+                    <Card key={e.key} style="landscape" left={i * 414} focus={s.detailZone === "episodes" && s.ep === i} past={i < s.ep}
                       item={{ ...item, id: e.id === s.detailId ? item.id : e.id, title: e.title, progress: e.progress, played: e.played, unwatched: undefined, genres: [], year: null, plot: "", badges: [], rating: null, runtimeMin: null,
                         kind: "episode", subtitle: e.subtitle } as Item & { subtitle: string }} />
                   ))}

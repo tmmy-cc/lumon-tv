@@ -6,6 +6,10 @@ export type MenuItem = {
   id: string;
   kind: string;
   title: string;
+  /** Episodes: the show, season and number, for the title of the menu. */
+  seriesTitle?: string;
+  season?: number;
+  episode?: number;
   played?: boolean;
   progress?: number;
   resumeMs?: number;
