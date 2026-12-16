@@ -87,6 +87,8 @@ export const de: Record<string, string> = {
   "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
   "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
   "{n} episodes": "{n} Folgen", "Season {n}": "Staffel {n}",
+  // loading
+  "Loading your library…": "Deine Bibliothek wird geladen…",
   // user switch
   "Who's watching?": "Wer schaut?", "Switch user": "Benutzer wechseln", "Switching to {name}…": "Wechsle zu {name}…", "no such user": "diesen Benutzer gibt es nicht",
   // MDBList

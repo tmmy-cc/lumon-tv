@@ -148,8 +148,9 @@ export const tabs = ["Home", "Movies", "TV shows", "Favourites", "Search", "Sett
 export const tabIds = ["home", "movies", "shows", "favourites", "search"] as const;
 export type TabId = (typeof tabIds)[number];
 
-/** The rows of a tab, from the server or, without one, built from the bundled library. */
-export async function loadTabRows(tab: TabId, query = ""): Promise<Row[]> {
+/** The rows of a tab, from the server or, without one, built from the bundled library. `null` while the server cannot
+ * answer yet (Jellyfin is not reachable after a boot): the screen keeps loading and asks again. */
+export async function loadTabRows(tab: TabId, query = ""): Promise<Row[] | null> {
   let response: Response;
   try {
     response = await fetch(`${import.meta.env.BASE_URL}api/rows?tab=${tab}&q=${encodeURIComponent(query)}`);
@@ -157,8 +158,8 @@ export async function loadTabRows(tab: TabId, query = ""): Promise<Row[]> {
     // no server at all: the page runs on its own, with the bundled library
     return fixtureTabRows(tab, query);
   }
-  // a server that answers with an error (Jellyfin is down) has no rows to show, and the bundled titles are not its own
-  if (!response.ok) return [];
+  // a server that answers with an error (Jellyfin is down) has no rows yet, and the bundled titles are not its own
+  if (!response.ok) return null;
   const body = (await response.json()) as { rows: Row[] };
   for (const row of body.rows) for (const item of row.items) known.set(item.id, item);
   return body.rows;

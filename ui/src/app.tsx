@@ -124,9 +124,18 @@ export const USER_IDLE_MS = Number(new URLSearchParams(location.search).get("use
 /** How long the controls of the player stay without a key. */
 export const OSD_IDLE_MS = 10000;
 
+/** A start from the bundled rows: a reference render (`still`), a state given in the address, or the demo. */
+const fixtureStart = () => {
+  const q = new URLSearchParams(location.search);
+  return Boolean(q.get("still") || q.get("state") || q.get("stateFrom") || q.get("demo"));
+};
+
 export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
-  zone: "rows", rows: homeRows, activeTab: 0, search: "", tabLoad: null, tabNote: "", tab: 0, row: 0, cols: homeRows.map(() => 0),
+  // the screen waits for the server's rows on the tabs, so that the settings and the power button can be reached meanwhile;
+  // the bundled rows are for the reference renders and the demo only
+  ...(fixtureStart() ? { zone: "rows" as const, rows: homeRows, tabLoad: null, cols: homeRows.map(() => 0) } : { zone: "tabs" as const, rows: [], tabLoad: { tab: "home" as const, q: "" }, cols: [] }),
+  activeTab: 0, search: "", tabNote: "", tab: 0, row: 0,
   detailId: "", detailZone: "button", castIdx: 0, detailBtn: 0, season: null, seasonTab: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, live: null, seek: null,
   setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
@@ -1257,7 +1266,11 @@ function Home({ s }: { s: State }) {
           </div>
         </div>
       ) : (
-        <div className="empty-tab">{s.tabLoad ? t("Loading…") : t(s.tabNote || "Nothing here yet.")}</div>
+        s.tabLoad ? (
+          <div className="loading"><i className="spinner" />{t(s.activeTab === 0 ? "Loading your library…" : "Loading…")}</div>
+        ) : (
+          <div className="empty-tab">{t(s.tabNote || "Nothing here yet.")}</div>
+        )
       )}
       <div className="rows" style={{ transform: `translate3d(0, ${-(tops[s.row] ?? 0)}px, 0)` }}>
         {rows.map((r, ri) => {
@@ -1764,6 +1777,7 @@ export function App() {
   }, [s.dialog]);
 
   // the home screen shows the rows as the server has them now: after leaving a title and every half minute
+  const hasRows = s.rows.length > 0;
   useEffect(() => {
     if (s.route !== "home") return;
     let cancelled = false;
@@ -1772,31 +1786,39 @@ export function App() {
       if (now.tabLoad || now.dialog || now.kb || now.activeTab >= tabIds.length) return;
       const tab = now.activeTab;
       void loadTabRows(tabIds[tab], tabIds[tab] === "search" ? now.search : "").then((loaded) => {
-        // a tab chosen meanwhile, or an answer that is empty because the server is away, leaves the rows as they are
-        if (!cancelled && stateRef.current.activeTab === tab && !stateRef.current.tabLoad) dispatch({ type: "rows", rows: loaded });
+        // a tab chosen meanwhile, or no answer because the server is away, leaves the rows as they are
+        if (!cancelled && loaded && stateRef.current.activeTab === tab && !stateRef.current.tabLoad) dispatch({ type: "rows", rows: loaded });
       });
     };
     reload();
-    const timer = setInterval(reload, 30000);
+    // while the screen has no rows yet it asks every five seconds
+    const timer = setInterval(reload, hasRows ? 30000 : 5000);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [s.route]);
+  }, [s.route, hasRows]);
 
   // a tab asks the server for its rows; an empty answer leaves the focus on the tabs and says why
   useEffect(() => {
     if (!s.tabLoad) return;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const { tab, q } = s.tabLoad;
     void loadTabRows(tab, q).then((loaded) => {
       if (cancelled) return;
-      // the focus moves into the rows only when it is still on the tabs; a user who went elsewhere meanwhile keeps it
-      const stillOnTabs = stateRef.current.zone === "tabs" && stateRef.current.route === "home" && stateRef.current.dialog === null;
+      // the server cannot answer yet (after a boot): the screen keeps loading and asks again
+      if (loaded === null) {
+        retry = setTimeout(() => { if (stateRef.current.tabLoad) dispatch({ type: "set", patch: { tabLoad: { tab, q } } }); }, 3000);
+        return;
+      }
+      // the focus moves into the rows only when it is still on the tab that loads; a user who went elsewhere keeps it
+      const now = stateRef.current;
+      const stillOnTabs = now.zone === "tabs" && now.tab === now.activeTab && now.route === "home" && now.dialog === null;
       dispatch({ type: "set", patch: {
         rows: loaded, row: 0, cols: loaded.map(() => 0), tabLoad: null,
         zone: loaded.length && stillOnTabs ? "rows" : stateRef.current.zone,
         tabNote: loaded.length ? "" : tab === "search" ? t("No titles match “{q}”.", { q }) : tab === "favourites" ? "No favourites yet." : "Nothing here yet.",
       } });
     });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearTimeout(retry); };
   }, [s.tabLoad]);
 
   // the power dialog asks the server which actions it offers
