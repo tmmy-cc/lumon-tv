@@ -38,8 +38,12 @@ let
     run bootfromusb
   '';
 
+  # The box's U-Boot keeps `dolby_vision_on=1` from the original system: it switched Dolby Vision on for the boot logo and
+  # put its own `dolby_vision_on=1` before ours on the kernel command line, which the kernel follows until Lumon TV
+  # switches it off again. The first boot clears it in U-Boot's saved environment (once) and rebuilds the arguments.
   cfgloadSrc = pkgs.writeText "cfgload.cmd" ''
     echo "Lumon TV NixOS: booting from ''${device} ''${devnr}:''${partnr}"
+    if test "''${dolby_vision_on}" != "0"; then setenv dolby_vision_on 0; setenv dolby_status 0; saveenv; run storeargs; fi
     setenv vout "1080p60hz"
     setenv frac_rate_policy "0"
     setenv consoleopt "console=tty0 no_console_suspend loglevel=3 vt.global_cursor_default=0"
