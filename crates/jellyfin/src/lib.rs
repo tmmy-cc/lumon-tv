@@ -52,6 +52,22 @@ pub struct Session {
     pub token: String,
     pub user_id: String,
     pub user_name: String,
+    /// The user the token belongs to; empty for an API key made in the dashboard, which belongs to none.
+    pub token_user: String,
+}
+
+/// A user of the server that the box can act as.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct User {
+    pub id: String,
+    pub name: String,
+    /// The user has a picture (`Client::user_image`).
+    pub image: bool,
+}
+
+/// A Jellyfin id without dashes and in lowercase: the server writes the same id both ways.
+pub fn plain_id(id: &str) -> String {
+    id.replace('-', "").to_lowercase()
 }
 
 #[derive(Deserialize)]
@@ -61,6 +77,8 @@ struct ApiUser {
     name: String,
     #[serde(default)]
     policy: Option<ApiPolicy>,
+    #[serde(default)]
+    primary_image_tag: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -68,6 +86,10 @@ struct ApiUser {
 struct ApiPolicy {
     #[serde(default)]
     is_administrator: bool,
+    #[serde(default)]
+    is_disabled: bool,
+    #[serde(default)]
+    is_hidden: bool,
 }
 
 #[derive(Deserialize)]
@@ -111,7 +133,7 @@ pub fn authenticate(address: &str, username: &str, password: &str) -> Result<Ses
         .send_json(serde_json::json!({ "Username": username, "Pw": password }))
         .map_err(describe)?;
     let result: AuthResult = response.into_json()?;
-    Ok(Session { token: result.access_token, user_id: result.user.id, user_name: result.user.name })
+    Ok(Session { token: result.access_token, token_user: result.user.id.clone(), user_id: result.user.id, user_name: result.user.name })
 }
 
 /// Checks an access token and finds its user. A token from an earlier sign-in belongs to a user. An API key made in the
@@ -121,7 +143,7 @@ pub fn identify(address: &str, token: &str, username: Option<&str>) -> Result<Se
     match agent().get(&format!("{base}/Users/Me")).set("X-Emby-Token", token).call() {
         Ok(response) => {
             let user: ApiUser = response.into_json()?;
-            return Ok(Session { token: token.to_string(), user_id: user.id, user_name: user.name });
+            return Ok(Session { token: token.to_string(), token_user: user.id.clone(), user_id: user.id, user_name: user.name });
         }
         Err(error @ ureq::Error::Transport(_)) => return Err(describe(error)),
         Err(_) => {}
@@ -135,7 +157,7 @@ pub fn identify(address: &str, token: &str, username: Option<&str>) -> Result<Se
             users.into_iter().nth(admin).ok_or("the server has no users")?
         }
     };
-    Ok(Session { token: token.to_string(), user_id: user.id, user_name: user.name })
+    Ok(Session { token: token.to_string(), user_id: user.id, user_name: user.name, token_user: String::new() })
 }
 
 #[derive(Clone)]
@@ -143,6 +165,9 @@ pub struct Client {
     base: String,
     token: String,
     user_id: String,
+    /// Playback is reported to the server's sessions. Jellyfin records a reported playback for the user the token belongs
+    /// to, so it is off while the box acts as another user; resume points and watched flags go to the user either way.
+    session_reports: bool,
     agent: ureq::Agent,
 }
 
@@ -152,7 +177,45 @@ impl Client {
             base: base.trim_end_matches('/').to_string(),
             token: token.to_string(),
             user_id: user_id.to_string(),
+            session_reports: true,
             agent: ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(30)).build(),
+        }
+    }
+
+    /// The same server and token acting as another user. `token_user` is the user the token belongs to (empty for an
+    /// API key, which belongs to none): only acting as that user reports playback to the sessions.
+    pub fn for_user(&self, user_id: &str, token_user: &str) -> Client {
+        Client { user_id: user_id.to_string(), session_reports: plain_id(token_user) == plain_id(user_id), ..self.clone() }
+    }
+
+    /// The user the client acts as.
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// The users the box can act as: every user that is neither disabled nor hidden from the sign-in screen. Only an
+    /// administrator's token or an API key may list them; another token gets an error.
+    pub fn users(&self) -> Result<Vec<User>> {
+        let users: Vec<ApiUser> = self.get("/Users", &[]).call().map_err(describe)?.into_json()?;
+        Ok(users
+            .into_iter()
+            .filter(|u| u.policy.as_ref().is_none_or(|p| !p.is_disabled && !p.is_hidden))
+            .map(|u| User { image: u.primary_image_tag.as_deref().is_some_and(|t| !t.is_empty()), id: u.id, name: u.name })
+            .collect())
+    }
+
+    /// The picture of a user, `None` when the user has none.
+    pub fn user_image(&self, user_id: &str, max_width: u32) -> Result<Option<(Vec<u8>, String)>> {
+        let width = max_width.to_string();
+        match self.get(&format!("/Users/{user_id}/Images/Primary"), &[("maxWidth", width.as_str()), ("quality", "90")]).call() {
+            Ok(response) => {
+                let content_type = response.content_type().to_string();
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut response.into_reader().take(8 * 1024 * 1024), &mut bytes)?;
+                Ok(Some((bytes, content_type)))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -287,6 +350,9 @@ impl Client {
 
     /// Reports playback start to Jellyfin so active sessions and "Played Recently" stay in sync across clients.
     pub fn report_playback_start(&self, id: &str, position_ms: u64) -> Result<()> {
+        if !self.session_reports {
+            return Ok(());
+        }
         let ticks = position_ms.saturating_mul(10_000);
         self.agent
             .post(&format!("{}/Sessions/Playing", self.base))
@@ -304,6 +370,9 @@ impl Client {
 
     /// Reports live playback progress / pause state to Jellyfin.
     pub fn report_playback_progress(&self, id: &str, position_ms: u64, paused: bool) -> Result<()> {
+        if !self.session_reports {
+            return Ok(());
+        }
         let ticks = position_ms.saturating_mul(10_000);
         self.agent
             .post(&format!("{}/Sessions/Playing/Progress", self.base))
@@ -321,6 +390,9 @@ impl Client {
 
     /// Reports playback stop to Jellyfin so resume points and watched/recently-played lists update immediately.
     pub fn report_playback_stopped(&self, id: &str, position_ms: u64) -> Result<()> {
+        if !self.session_reports {
+            return Ok(());
+        }
         let ticks = position_ms.saturating_mul(10_000);
         self.agent
             .post(&format!("{}/Sessions/Playing/Stopped", self.base))
@@ -501,7 +573,7 @@ mod tests {
     fn signing_in_returns_the_token_and_sends_the_credentials_once_in_the_body() {
         let (url, request) = answer_once("200 OK", r#"{"AccessToken":"tok123","User":{"Id":"u1","Name":"thomas"},"ServerId":"s"}"#);
         let session = authenticate(&url, "thomas", "s3cret").unwrap();
-        assert_eq!(session, Session { token: "tok123".into(), user_id: "u1".into(), user_name: "thomas".into() });
+        assert_eq!(session, Session { token: "tok123".into(), user_id: "u1".into(), user_name: "thomas".into(), token_user: "u1".into() });
         let request = request.join().unwrap();
         assert!(request.starts_with("POST /Users/AuthenticateByName"), "{request}");
         assert!(request.to_lowercase().contains("x-emby-authorization: mediabrowser client=\"lumon tv\""));
@@ -523,6 +595,31 @@ mod tests {
         assert_eq!((session.user_id.as_str(), session.user_name.as_str(), session.token.as_str()), ("u9", "kodi", "apikey"));
         let request = request.join().unwrap();
         assert!(request.starts_with("GET /Users/Me") && request.to_lowercase().contains("x-emby-token: apikey"), "{request}");
+    }
+
+    #[test]
+    fn the_users_leave_out_disabled_and_hidden_ones_and_say_who_has_a_picture() {
+        let (url, request) = answer_once("200 OK", r#"[{"Id":"a1","Name":"Thomas","PrimaryImageTag":"t","Policy":{"IsAdministrator":true}},
+            {"Id":"b2","Name":"Kids","Policy":{"IsAdministrator":false}},{"Id":"c3","Name":"Old","Policy":{"IsDisabled":true}},{"Id":"d4","Name":"Service","Policy":{"IsHidden":true}}]"#);
+        let users = Client::new(&url, "tok", "a1").users().unwrap();
+        assert_eq!(users, [User { id: "a1".into(), name: "Thomas".into(), image: true }, User { id: "b2".into(), name: "Kids".into(), image: false }]);
+        assert!(request.join().unwrap().starts_with("GET /Users "));
+    }
+
+    #[test]
+    fn acting_as_another_user_asks_for_that_user_and_reports_no_playback_sessions() {
+        let (url, request) = answer_once("200 OK", r#"{"Items":[],"TotalRecordCount":0}"#);
+        let owner = Client::new(&url, "tok", "a1");
+        let other = owner.for_user("b2", "A-1");
+        assert_eq!(other.user_id(), "b2");
+        other.report_playback_start("m1", 0).unwrap();
+        other.report_playback_progress("m1", 0, false).unwrap();
+        other.report_playback_stopped("m1", 0).unwrap();
+        other.favourites().unwrap();
+        let request = request.join().unwrap();
+        assert!(request.starts_with("GET /Items?UserId=b2"), "only the list was asked for: {request}");
+        assert!(owner.for_user("a1", "A-1").session_reports, "the token's own user still reports");
+        assert!(!owner.for_user("a1", "").session_reports, "an API key belongs to no user");
     }
 
     /// A server that answers the requests of a test one after the other.

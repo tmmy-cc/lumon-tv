@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 /// One item's user-data change pushed by Jellyfin's `UserDataChanged` event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserDataUpdate {
+    /// The user whose data changed (Jellyfin's id without dashes, lowercase).
+    pub user_id: String,
     pub item_id: String,
     pub played: bool,
     pub resume_ms: Option<u64>,
@@ -43,6 +45,8 @@ struct Envelope {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct UserDataChangedPayload {
+    #[serde(default)]
+    user_id: String,
     #[serde(default)]
     user_data_list: Vec<WsUserData>,
 }
@@ -349,10 +353,12 @@ pub fn parse_event(text: &str) -> WsEvent {
             let Ok(payload) = serde_json::from_value::<UserDataChangedPayload>(env.data) else {
                 return WsEvent::KeepAlive;
             };
+            let user_id = crate::plain_id(&payload.user_id);
             let updates = payload
                 .user_data_list
                 .into_iter()
                 .map(|u| UserDataUpdate {
+                    user_id: user_id.clone(),
                     item_id: u.item_id.to_lowercase(),
                     played: u.played,
                     resume_ms: (u.playback_position_ticks > 0).then_some(u.playback_position_ticks as u64 / 10_000),
@@ -378,6 +384,7 @@ mod tests {
         assert_eq!(
             parse_event(ud),
             WsEvent::UserDataChanged(vec![UserDataUpdate {
+                user_id: "u1".into(),
                 item_id: "abc-1".into(),
                 played: false,
                 resume_ms: Some(123_450),
@@ -423,6 +430,7 @@ mod tests {
         assert_eq!(
             ws.next_event().unwrap(),
             Some(WsEvent::UserDataChanged(vec![UserDataUpdate {
+                user_id: String::new(),
                 item_id: "m1".into(),
                 played: true,
                 resume_ms: None,
