@@ -1251,6 +1251,14 @@ function Detail({ s }: { s: State }) {
   );
 }
 
+/** How far a picture subtitle (PGS, VobSub) moves up so that it ends above the prompt and the controls, as the text subtitles
+ * do: their lowest line is 640 with the controls and a prompt, 750 with the controls, 870 with a prompt. A picture higher up stays. */
+export function pictureLift(image: { y: number; height: number; canvasH: number }, osd: boolean, prompt: boolean): number {
+  const bottom = ((image.y + image.height) / image.canvasH) * 1080;
+  const limit = osd ? (prompt ? 630 : 740) : prompt ? 870 : Infinity;
+  return Math.max(0, Math.ceil(bottom - limit));
+}
+
 const hms = (sec: number) => {
   const t = Math.max(0, Math.round(sec));
   const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60;
@@ -1282,6 +1290,9 @@ function Player({ s }: { s: State }) {
   const menuViewHeight = shownRows * menuPitch - menuGap;
   const menuScrollable = menuList.length > visibleRows;
   const prompt = currentPrompt(s);
+  // the language of the sound that plays, as the file names it (GER, ENG)
+  const playingLanguage = live?.audioTracks?.find((a) => a.id === live.audioTrack)?.language;
+  const audioLanguage = playingLanguage && playingLanguage !== "und" ? playingLanguage.toUpperCase() : null;
   return (
     <div className="page player">
       {!params.get("video") && (
@@ -1294,12 +1305,12 @@ function Player({ s }: { s: State }) {
         </div>
       )}
       {live?.subtitle && (
-        <div className={cx("subtitle-line", `size-${(s.settings ?? defaultSettings).subtitleSize}`, s.osd && "raised")}>
+        <div className={cx("subtitle-line", `size-${(s.settings ?? defaultSettings).subtitleSize}`, s.osd && "raised", Boolean(prompt) && !s.menu && "prompted")}>
           {live.subtitle.split("\n").map((line, i) => <div key={i}>{line}</div>)}
         </div>
       )}
       {live?.subtitleImage && (
-        <div className="subtitle-picture">
+        <div className="subtitle-picture" style={{ transform: `translate3d(0, ${-pictureLift(live.subtitleImage, s.osd, Boolean(prompt) && !s.menu)}px, 0)` }}>
           <img
             key={live.subtitleImage.id}
             src={`/api/player/subtitle/${live.subtitleImage.id}`}
@@ -1342,7 +1353,7 @@ function Player({ s }: { s: State }) {
           <div className="state"><span className="tri" style={{ width: 38, height: 38, margin: "0 -8px", background: "var(--text)", WebkitMask: "url(/glass/play.png) center / 38px no-repeat", mask: "url(/glass/play.png) center / 38px no-repeat" }} />{stateLabel}</div>
           <div className="badges">
             {playerMarks(live, s.playItem ?? item, item.badges.length ? item.badges : ["4K", "HDR10", "EAC3 ATMOS 5.1"]).map((m, i) => <MarkView key={i} mark={m} />)}
-            <span className="badge">EN</span>
+            {audioLanguage && <span className="badge">{audioLanguage}</span>}
           </div>
           <div className={cx("bar", s.pzone === "scrub" && "f")} style={{ ["--p" as string]: s.pos, ["--c" as string]: Math.min(1, s.pos + 0.06), ["--tr" as string]: live?.state === "playing" ? "500ms" : "260ms" }}>
             <div className="cache" /><div className="fill" /><div className="nib" style={{ transform: `translate3d(${s.pos * 1700}px, 0, 0)` }} />

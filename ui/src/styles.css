@@ -154,7 +154,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .bar.f .nib { background: #ff9f0a; }
 .times { position: absolute; top: 970px; font: 500 28px/40px Inter; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 
-.menu { position: absolute; right: 110px; top: 150px; width: 760px; border-radius: 36px; background: rgba(18, 21, 28, 0.94); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.14), inset 0 2px 0 rgba(255,255,255,0.22); animation: menuIn 320ms var(--ease) both; }
+.menu { position: absolute; z-index: 7; right: 110px; top: 150px; width: 760px; border-radius: 36px; background: rgba(18, 21, 28, 0.94); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,0.14), inset 0 2px 0 rgba(255,255,255,0.22); animation: menuIn 320ms var(--ease) both; }
 @keyframes menuIn { from { opacity: 0; transform: translate3d(40px, 0, 0); } to { opacity: 1; transform: none; } }
 .menu .head { height: 84px; padding: 0 36px; display: flex; align-items: center; font: 600 34px/48px Inter; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu .row-item { position: absolute; left: 0; width: 100%; height: 84px; border-radius: 42px; transition: background-color 160ms; }
@@ -257,15 +257,21 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .menu .menu-list { position: absolute; left: 0; top: 0; width: 100%; transition: transform 200ms var(--ease); will-change: transform; }
 .menu .row-item.off { opacity: 0.45; }
 .menu .empty { position: absolute; left: 40px; top: 100px; font: 500 26px/34px Inter; color: var(--text-mute); }
-.subtitle-line { position: absolute; left: 160px; right: 160px; bottom: 90px; text-align: center; z-index: 4; color: #fff; font-weight: 600; text-shadow: 0 0 6px #000, 0 2px 4px #000, 2px 2px 3px #000, -2px -2px 3px #000; transition: bottom 200ms var(--ease); }
-.subtitle-line.raised { bottom: 330px; }
+/* The subtitles end at 990. With the controls shown they end at 750, above the buttons (752); a prompt (890 to 970, or
+   650 to 730 with the controls) lifts them above it, to 870 or 630. They move with transform, as everything that moves. */
+.subtitle-line { position: absolute; left: 160px; right: 160px; bottom: 90px; text-align: center; z-index: 4; color: #fff; font-weight: 600; text-shadow: 0 0 6px #000, 0 2px 4px #000, 2px 2px 3px #000, -2px -2px 3px #000; transition: transform 200ms var(--ease); will-change: transform; }
+.subtitle-line.raised { transform: translate3d(0, -240px, 0); }
+.subtitle-line.prompted { transform: translate3d(0, -120px, 0); }
+.subtitle-line.raised.prompted { transform: translate3d(0, -360px, 0); }
 .subtitle-line.size-small { font-size: 38px; line-height: 48px; }
 .subtitle-line.size-medium { font-size: 48px; line-height: 60px; }
 .subtitle-line.size-large { font-size: 62px; line-height: 76px; }
-.subtitle-picture { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.subtitle-picture { position: absolute; inset: 0; z-index: 4; pointer-events: none; transition: transform 200ms var(--ease); will-change: transform; }
 .subtitle-picture img { position: absolute; object-fit: fill; }
-.player-prompt { right: 110px; bottom: 110px; z-index: 6; transition: bottom 260ms var(--ease), background-color 200ms, color 200ms, transform 200ms var(--ease); }
-.player-prompt.raised { bottom: 350px; }
+.player-prompt { right: 110px; bottom: 110px; z-index: 6; transform-origin: 100% 50%; transition: background-color 200ms, color 200ms, transform 260ms var(--ease); }
+.player-prompt.f { transform: scale(1.04); }
+.player-prompt.raised { transform: translate3d(0, -240px, 0); }
+.player-prompt.raised.f { transform: translate3d(0, -240px, 0) scale(1.04); }
 
 .empty-tab { position: absolute; left: 110px; top: 420px; font: 600 44px/56px Inter; color: var(--text-dim); }
 
