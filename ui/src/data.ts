@@ -37,6 +37,10 @@ export type Item = {
   /** Timed segments reported by Jellyfin's MediaSegments API (`intro`, `outro`, etc.). */
   segments?: { kind: string; startMs: number; endMs: number }[];
   seriesId?: string;
+  /** Episodes in Continue Watching: the title of their show. */
+  seriesTitle?: string;
+  /** When the user played the item last (ISO time); picks the episode a series resumes with. */
+  lastPlayed?: string;
   season?: number;
   episode?: number;
   premiere?: string;

@@ -13,6 +13,7 @@ import { dateFormatNames, dateFormats, formatDate, formatTime, languageNames, la
 import { hasItemMenu, itemMenuRows, itemMenuStep, withWatched, type MenuItem } from "./item-menu";
 import { INFO_LINES, menuRows, menuStep, menuTitle, startIndex, type DelayKey, type MenuContext, type MenuKind, type PlayerCmd, type SubtitleSize } from "./player-menus";
 import { activePlayerPrompt, type PlayerPrompt } from "./player-prompts";
+import { episodeCode, resumeIndex } from "./episodes";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
@@ -498,7 +499,7 @@ export function episodeCards(s: State): EpisodeCard[] {
     return filtered.map((e) => ({
       key: e.id,
       id: e.id,
-      title: showAll ? `S${e.season ?? 1} E${e.episode ?? ""} · ${e.title}` : `${e.episode ?? ""}.  ${e.title}`,
+      title: showAll ? [episodeCode(e), e.title].filter(Boolean).join(" · ") : e.episode != null ? `${e.episode}.  ${e.title}` : e.title,
       subtitle: `${fmtRuntime(e.runtimeMin)}  ·  ${premiereText(e.premiere)}`,
       progress: e.progress,
       played: e.played,
@@ -521,22 +522,26 @@ export function restartTarget(s: State): string | null {
   const item = s.detail?.item ?? itemById(s.detailId);
   if (!item) return null;
   if (item.kind === "series") {
+    const e = resumeItem(s);
+    if (e) return (e.resumeMs ?? 0) >= 10000 || (e.progress ?? 0) > 0 ? e.id : null;
     const card = episodeCards(s)[resumeEpisode(s)];
-    return card && ((card.resumeMs ?? 0) >= 10000 || (card.progress ?? 0) > 0) ? card.id : null;
+    return card && (card.progress ?? 0) > 0 ? card.id : null;
   }
   return (item.resumeMs ?? 0) >= 10000 ? item.id : null;
 }
 
-/** The episode the main button plays: the first one in progress, else the first unwatched episode after watched ones, else the first. */
+/** The episode the main button plays, picked over all seasons (see episodes.ts); null without the server's episodes. */
+export function resumeItem(s: State): Item | null {
+  const all = s.detail?.episodes ?? [];
+  return all.length ? all[resumeIndex(all)] : null;
+}
+
+/** Where that episode is in the row shown (the chosen season may not hold it: then the first card). */
 export function resumeEpisode(s: State): number {
   const cards = episodeCards(s);
-  const started = cards.findIndex((c) => (c.progress ?? 0) > 0);
-  if (started >= 0) return started;
-  if (cards.some((c) => c.played)) {
-    const nextUnwatched = cards.findIndex((c) => !c.played);
-    if (nextUnwatched >= 0) return nextUnwatched;
-  }
-  return 0;
+  const e = resumeItem(s);
+  const at = e ? cards.findIndex((c) => c.id === e.id) : cards.findIndex((c) => (c.progress ?? 0) > 0);
+  return Math.max(0, at);
 }
 
 function detailKey(s: State, k: string): State {
@@ -582,7 +587,7 @@ function detailKey(s: State, k: string): State {
     }
     return { ...s, detailZone: "episodes", ep: s.ep || resumeEpisode(s) };
   }
-  if (k === "Enter") return startPlayer(s, isSeries ? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
+  if (k === "Enter") return startPlayer(s, isSeries ? resumeItem(s)?.id ?? cards[resumeEpisode(s)]?.id ?? s.detailId : s.detailId);
   return s;
 }
 
@@ -1131,11 +1136,11 @@ function Detail({ s }: { s: State }) {
   const seasonFocus = clamp(s.seasonTab, 0, Math.max(0, choices.length - 1));
   const seasonScroll = Math.max(0, seasonFocus - 5) * 165;
   const cards = episodeCards(s);
-  const first = cards[resumeEpisode(s)];
-  const started = (first?.progress ?? 0) > 0;
-  const firstEpisode = s.detail?.episodes.find((e) => e.id === first?.id) ?? s.detail?.episodes[resumeEpisode(s)];
+  // the episode the main button plays is picked over all seasons, whichever season is chosen
+  const resumeEp = resumeItem(s);
+  const started = resumeEp ? (resumeEp.progress ?? 0) > 0 || (resumeEp.resumeMs ?? 0) >= 10000 : (cards[resumeEpisode(s)]?.progress ?? 0) > 0;
   const resuming = !isSeries && (item.resumeMs ?? 0) >= 10000;
-  const label = isSeries ? `${t(started ? "Resume" : "Play")} S${firstEpisode?.season ?? 1} E${firstEpisode?.episode ?? 1}` : resuming ? `${t("Resume")} ${fmtClock(item.resumeMs ?? 0)}` : t("Play");
+  const label = isSeries ? [t(started ? "Resume" : "Play"), resumeEp ? episodeCode(resumeEp) : ""].filter(Boolean).join(" ") : resuming ? `${t("Resume")} ${fmtClock(item.resumeMs ?? 0)}` : t("Play");
   return (
     <div className="page detail">
       <div className="clock">{clockText()}</div>
