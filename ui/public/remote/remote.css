@@ -143,18 +143,12 @@ html, body {
     gap: 12px;
 }
 
+/* the volume row lines up with the row above it */
 .volume {
     display: grid;
-    grid-template-columns: 1fr 0.85fr 1fr;
+    grid-template-columns: 1fr 1.3fr 1fr;
     gap: 12px;
 }
-
-.button-compact {
-    height: 62px;
-    flex-direction: row;
-    gap: 8px;
-}
-.button-compact .button-symbol { font-size: 22px; }
 
 .button {
     display: flex;
@@ -177,6 +171,32 @@ html, body {
 .button-primary { background: var(--color-accent); color: var(--color-on-accent); }
 .button-primary .button-label { color: rgba(11, 12, 16, 0.6); }
 .button-primary:active { background: rgba(245, 245, 247, 0.75); }
+
+/* a lower button with its symbol beside the label; after .button, whose height and direction it changes */
+.button.button-compact {
+    flex-direction: row;
+    gap: 8px;
+    height: 56px;
+}
+.button-compact .button-symbol { font-size: 22px; }
+.button-compact .button-label { font-size: 14px; }
+
+/* ---------- a phone held sideways: the swipe area at the left, the buttons at the right ---------- */
+@media (orientation: landscape) and (max-height: 520px) {
+    .remote {
+        display: grid;
+        grid-template-columns: 1fr minmax(300px, 0.8fr);
+        grid-template-rows: auto auto 1fr auto auto;
+        grid-template-areas: "bar bar" "handoff handoff" "pad ." "pad buttons" "pad volume";
+        padding-left: calc(env(safe-area-inset-left) + 16px);
+        padding-right: calc(env(safe-area-inset-right) + 16px);
+    }
+    .bar { grid-area: bar; }
+    .handoff { grid-area: handoff; }
+    .pad { grid-area: pad; }
+    .buttons { grid-area: buttons; }
+    .volume { grid-area: volume; }
+}
 
 /* ---------- text entry ---------- */
 /* Always in the page so that a tap can focus the field (iOS opens the keyboard only for a focus from a touch); it slides in while the TV has an entry open. */
