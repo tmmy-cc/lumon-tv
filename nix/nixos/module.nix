@@ -343,6 +343,11 @@ in
     systemd.network.networks."10-lan" = {
       matchConfig.Name = "eth* en* wlan*";
       networkConfig.DHCP = "yes";
+      # The DHCP identity comes from the hardware address. The default derives it from the machine id, which is new at
+      # every boot (the root file system lives in RAM): the box got a new IPv6 address each time, and the router's DNS
+      # kept giving phones the old ones for a while.
+      dhcpV4Config.DUIDType = "link-layer";
+      dhcpV6Config.DUIDType = "link-layer";
     };
 
     # Serve mDNS (.local) via IPv4 only so clients never resolve stale/unreachable global IPv6 addresses.
