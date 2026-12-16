@@ -1,11 +1,47 @@
-# Lumon TV
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="Lumon TV" width="392" height="64">
+  </picture>
+</p>
+
+<p align="center">A Jellyfin player for Amlogic TV boxes, with a 10-foot interface of liquid glass,<br>
+hardware 4K playback with Dolby Vision, HDR10+ and Atmos, and a remote on the phone.</p>
+
+![The home screen: the title in focus over its backdrop, Continue Watching below](docs/screenshots/home.jpg)
+
+Lumon TV turns an Amlogic box (developed on a Xiaomi TV Box S 3rd Gen, S905X5M with a Mali-G310 GPU)
+into a Jellyfin player that starts straight into its own interface instead of Kodi:
+
+- **The library from Jellyfin**: Continue Watching, Next Up, recently added movies and shows, favourites and search,
+  with a local copy kept in sync so that the screens open at once. Watched state, resume points and favourites are
+  per Jellyfin user, and a user switch asks "Who's watching?" after the box was left alone.
+- **Details that matter on a TV**: logos, backdrops, IMDb, Rotten Tomatoes and Metacritic scores, age ratings,
+  cast & crew, and marks for 4K, Dolby Vision, HDR10+, Dolby Atmos and the audio format of the file.
+- **Hardware playback** through the box's own decoder: 4K HEVC with HDR10, HDR10+ and Dolby Vision (profile 7
+  files included), the display switched to the frame rate of the film, and passthrough of Dolby Digital (Plus),
+  Dolby TrueHD with Atmos and DTS to the receiver.
+- **A phone remote**: a web app served by the box with a swipe area, Back, Select, Options, volume and a text field
+  that follows the TV's text entry; HDMI-CEC for the receiver's volume and to switch the TV on and off.
+- **An appliance, not a distribution**: a read-only NixOS image with A/B slots for updates over the network
+  (see [docs/nixos-image.md](docs/nixos-image.md)), German and English.
+
+| | |
+|---|---|
+| ![The details of a movie with scores, Dolby Vision and Atmos marks and the cast](docs/screenshots/movie.jpg) | ![The details of a series with its seasons and episodes](docs/screenshots/series.jpg) |
+| ![The player's controls over a Dolby Vision episode](docs/screenshots/player.jpg) | ![The settings in a window of glass](docs/screenshots/settings.jpg) |
+
+<p align="center"><img src="docs/screenshots/remote.jpg" alt="The phone remote" width="295"></p>
+
+The screenshots show the UI with a real Jellyfin library; the artwork belongs to the films' and series' owners.
+
+## How it is built
 
 The repository is `lumon-tv`; the crates are `lumon-server`, `lumon-shell`, and `lumon-splash`, and the service is `lumon.service`.
 
-A Rust server and a React UI that replace Kodi's interface on the CoreELEC box
-(`coreelec.local`, Amlogic S905-class SoC with a Mali-G310 GPU). The UI
-reproduces the Lumon skin; the server keeps a local copy of the Jellyfin library
-in sync and serves the UI and its data. Roadmap and open work: [PLAN.md](PLAN.md).
+A Rust server and a React UI. The UI reproduces the Lumon skin and runs in WPE WebKit on the box's display plane,
+the video on the layer below it; the server keeps a local copy of the Jellyfin library in sync, serves the UI and
+its data, and drives the hardware decoder. Roadmap and open work: [PLAN.md](PLAN.md).
 
 ## Parts
 

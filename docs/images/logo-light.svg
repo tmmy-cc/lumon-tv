@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 392 64" width="392" height="64" fill="none" stroke="#1f2328" stroke-width="6" stroke-linejoin="miter" stroke-linecap="butt">
+  <title>Lumon TV</title>
+  <g transform="translate(0 0)" stroke-width="5"><path d="M42 5H20A15 15 0 0 0 5 20V44A15 15 0 0 0 20 59H44A15 15 0 0 0 59 44V32"/><path d="M24 19V45H43" stroke-width="7"/><circle cx="50" cy="14" r="4.5" fill="#1f2328" stroke="none"/></g>
+  <path d="M0 0V36H26" transform="translate(96 14)" opacity="1"/>
+  <path d="M0 0V24Q0 36 13 36Q26 36 26 24V0" transform="translate(136 14)" opacity="1"/>
+  <path d="M0 36V0L13 20L26 0V36" transform="translate(176 14)" opacity="1"/>
+  <rect x="0" y="0" width="26" height="36" rx="13" transform="translate(216 14)" opacity="1"/>
+  <path d="M0 36V0L26 36V0" transform="translate(256 14)" opacity="1"/>
+  <path d="M0 0H26M13 0V36" transform="translate(316 14)" opacity="0.62"/>
+  <path d="M0 0L13 36L26 0" transform="translate(356 14)" opacity="0.62"/>
+</svg>
