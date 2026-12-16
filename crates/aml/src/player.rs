@@ -489,6 +489,8 @@ fn read_advertised_modes() -> String {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name.contains("HDMI") {
+                // Force a DRM connector re-probe so the sysfs mode list is refreshed after HDMI hotplug.
+                let _ = std::fs::write(entry.path().join("status"), "detect");
                 if let Ok(s) = std::fs::read_to_string(entry.path().join("modes")) {
                     if !s.trim().is_empty() {
                         return s;

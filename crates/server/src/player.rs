@@ -194,14 +194,16 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
                     std::mem::replace(&mut *guard, dv.to_string())
                 };
                 // Changing Dolby Vision state at the same DRM timing (e.g. HDR10 2160p23hz -> DV 2160p23hz
-                // on Next Episode) skips the CRTC modeset because mode_changed == 0, leaving meson_hdmitx in
-                // the previous colour depth (10-bit RGB + DV-Std -> black screen). Bounce through default_mode
-                // first so meson_hdmitx performs a real modeset and renegotiates the HDMI link.
+                // on Next Episode, or 1080p60hz SDR -> 1080p60hz DV) skips the CRTC modeset because
+                // mode_changed == 0, leaving meson_hdmitx in the previous colour space/depth (-> black
+                // screen). Bounce through a different mode first so meson_hdmitx performs a real modeset
+                // and renegotiates the HDMI link.
                 if prev_dv != dv {
                     let cur_mode = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
                     let cur_mode = cur_mode.trim();
-                    if !cur_mode.is_empty() && cur_mode != default_mode {
-                        let _ = shell.switch_live(&default_mode, "", hdr10_plus);
+                    if !cur_mode.is_empty() && cur_mode == mode {
+                        let bounce = pick_bounce_mode(cur_mode, &default_mode);
+                        let _ = shell.switch_live(&bounce, "", hdr10_plus);
                     }
                 }
                 if shell.switch_live(mode, dv, hdr10_plus) {
@@ -259,10 +261,15 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
         }
         if shell.is_some() || mode_request.is_some() {
             let current = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
+            let current = current.trim();
             let mut dv = dv_state.lock().unwrap();
-            if (!current.trim().is_empty() && current.trim() != default_mode) || !dv.is_empty() {
+            if (!current.is_empty() && current != default_mode) || !dv.is_empty() {
                 let page = page_for("detail", &id, "");
                 if let Some(shell) = shell {
+                    if !dv.is_empty() && current == default_mode {
+                        let bounce = pick_bounce_mode(current, &default_mode);
+                        let _ = shell.switch_live(&bounce, "", hdr10_plus);
+                    }
                     if !shell.switch_live(&default_mode, "", hdr10_plus) {
                         shell.request_mode(&default_mode, &page, "", hdr10_plus);
                     }
@@ -474,9 +481,33 @@ mod tests {
     }
 }
 
+/// Picks a DRM mode different from `cur_mode` so meson_hdmitx performs a real modeset when DV state changes.
+fn select_bounce_mode(cur_mode: &str, default_mode: &str, advertised: &[String]) -> String {
+    if cur_mode != default_mode {
+        return default_mode.to_string();
+    }
+    for candidate in ["1080p50hz", "1080p24hz", "1080p30hz", "2160p24hz"] {
+        if candidate != cur_mode && advertised.iter().any(|m| m == candidate) {
+            return candidate.to_string();
+        }
+    }
+    if let Some(other) = advertised.iter().find(|m| m.as_str() != cur_mode && m.as_str() != "dummy_l") {
+        return other.clone();
+    }
+    "1080p50hz".to_string()
+}
+
+fn pick_bounce_mode(cur_mode: &str, default_mode: &str) -> String {
+    if cur_mode != default_mode {
+        return default_mode.to_string();
+    }
+    let caps = crate::display::read();
+    select_bounce_mode(cur_mode, default_mode, &caps.hdmi.modes)
+}
+
 #[cfg(test)]
 mod dv_tests {
-    use super::convert_dv_to_81;
+    use super::{convert_dv_to_81, select_bounce_mode};
 
     #[test]
     fn both_layers_are_kept_only_for_a_display_with_dolby_vision_and_when_not_converting() {
@@ -484,5 +515,12 @@ mod dv_tests {
         assert!(convert_dv_to_81(true, true));
         assert!(convert_dv_to_81(false, false));
         assert!(convert_dv_to_81(true, false));
+    }
+
+    #[test]
+    fn bounce_mode_differs_from_current_even_at_default_mode() {
+        let modes: Vec<String> = ["1080p60hz", "1080p50hz", "2160p23hz"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(select_bounce_mode("2160p23hz", "1080p60hz", &modes), "1080p60hz");
+        assert_eq!(select_bounce_mode("1080p60hz", "1080p60hz", &modes), "1080p50hz");
     }
 }

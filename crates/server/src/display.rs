@@ -179,6 +179,7 @@ fn read_drm_modes() -> String {
     if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().contains("HDMI") {
+                let _ = std::fs::write(entry.path().join("status"), "detect");
                 if let Ok(s) = std::fs::read_to_string(entry.path().join("modes")) {
                     if !s.trim().is_empty() {
                         return s;
