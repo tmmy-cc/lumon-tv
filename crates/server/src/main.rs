@@ -2,7 +2,7 @@
 //!
 //! Configuration through environment variables:
 //!   LUMON_BIND      listen address (default 127.0.0.1:8099); another than loopback needs LUMON_ALLOW_REMOTE=1
-//!   LUMON_REMOTE_BIND   second listen address (for example 0.0.0.0:8100) that serves only the phone remote (/remote/,
+//!   LUMON_REMOTE_BIND   second listen address (for example [::]:8100) that serves only the phone remote (/remote/,
 //!                   /api/key, /api/text, /api/remote); the rest of the API stays on LUMON_BIND
 //!   LUMON_WEB       directory with the built UI (default ui/dist)
 //!   LUMON_CACHE     file the synced library is stored in (default library.json)

@@ -477,7 +477,8 @@ in
         XDG_CACHE_HOME = "/tmp/cache";
         ALSA_CONFIG_DIR = "${alsaConfDir}";
       } // lib.optionalAttrs (cfg.remotePort != null) {
-        LUMON_REMOTE_BIND = "0.0.0.0:${toString cfg.remotePort}";
+        # IPv6 and IPv4 on one socket: the name of the box has IPv6 addresses, which phones try first
+        LUMON_REMOTE_BIND = "[::]:${toString cfg.remotePort}";
       };
       serviceConfig = {
         ExecStartPre = "-${pkgs.systemd}/bin/systemctl stop lumon-splash.service";
