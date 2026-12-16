@@ -107,6 +107,10 @@ export type State = {
 };
 
 export const transport = ["stop", "chapters", "back10", "play", "fwd30", "subtitles", "audio", "settings", "moon", "info"] as const;
+/** The play/pause button: it has the focus whenever the controls of the player appear. */
+const PLAY = transport.indexOf("play");
+/** How long the controls of the player stay without a key. */
+export const OSD_IDLE_MS = 10000;
 
 export const initialState = (): State => ({
   route: "home", dialog: null, powerRow: 0, powerActions: null, powerChosen: "", itemMenu: null, watchReq: null, fromStart: false, detail: null, playId: "", ratings: null,
@@ -119,16 +123,18 @@ export const initialState = (): State => ({
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-export type Action = { type: "key"; key: string } | { type: "text"; text: string } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean } | { type: "rows"; rows: Row[] };
+export type Action = { type: "key"; key: string } | { type: "text"; text: string } | { type: "idle" } | { type: "tick"; dt: number } | { type: "set"; patch: Partial<State> } | { type: "watched"; id: string; watched: boolean } | { type: "rows"; rows: Row[] };
 
 export function reducer(s: State, a: Action): State {
-  if (a.type === "set") return syncPromptFocus(s, { ...s, ...a.patch });
+  if (a.type === "set") return syncPromptFocus({ ...s, ...a.patch });
+  // no key for a while: the controls of the player go, unless a window of the player is open
+  if (a.type === "idle") return s.route === "player" && s.osd && !s.menu ? { ...s, osd: false, pzone: "transport", pidx: PLAY } : s;
   if (a.type === "watched") return markWatched(s, a.id, a.watched);
   if (a.type === "rows") return refreshRows(s, a.rows);
   // the phone remote sets the whole text of the open entry; Enter then finishes it, as after a physical keyboard
   if (a.type === "text") return s.kb ? { ...s, kb: { ...s.kb, text: a.text, physical: true } } : s;
   // with a live session the position comes from the server
-  if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? syncPromptFocus(s, { ...s, pos: Math.min(1, s.pos + a.dt / 3600) }) : s;
+  if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? syncPromptFocus({ ...s, pos: Math.min(1, s.pos + a.dt / 3600) }) : s;
   const k = a.key;
   if (s.kb) return keyboardStep(s, k);
   if (s.dialog === "power") return powerKey(s, k);
@@ -592,7 +598,7 @@ function detailKey(s: State, k: string): State {
   return s;
 }
 
-const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", detailBtn: 0, playId, osd: true, pzone: "transport", pidx: 3, menu: null, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, seek: null });
+const startPlayer = (s: State, playId: string): State => ({ ...s, route: "player", detailBtn: 0, playId, osd: true, pzone: "transport", pidx: PLAY, menu: null, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, seek: null });
 
 /** Finds the active in-player prompt ("Skip intro" or "Next episode") for the current playback position, unless dismissed. */
 export function currentPrompt(s: State): PlayerPrompt | null {
@@ -615,13 +621,11 @@ export function currentPrompt(s: State): PlayerPrompt | null {
   return prompt;
 }
 
-/** Moves focus onto a newly appeared prompt ("Skip intro" / "Next episode"), and returns to transport when it disappears. */
-function syncPromptFocus(prev: State, next: State): State {
+/** A prompt ("Skip intro", "Next episode") does not take the focus: with the controls hidden it is the only button and
+ * Select runs it; with the controls shown it is reached with Up. When it goes, the focus goes back to the controls. */
+function syncPromptFocus(next: State): State {
   if (next.route !== "player" || next.menu) return next;
-  const before = currentPrompt(prev);
-  const after = currentPrompt(next);
-  if (after && after.kind !== before?.kind) return { ...next, pzone: "prompt" };
-  if (!after && next.pzone === "prompt") return { ...next, pzone: "transport" };
+  if (next.pzone === "prompt" && !currentPrompt(next)) return { ...next, pzone: "transport" };
   return next;
 }
 
@@ -679,10 +683,12 @@ function playerKey(s: State, k: string): State {
       if (k === "Escape" || k === "Backspace") return { ...s, dismissedPrompt: { ...s.dismissedPrompt, [prompt.kind]: true }, pzone: "transport" };
     }
     if (k === "Escape" || k === "Backspace") return { ...s, route: "detail" };
-    // left and right skip with the overlay hidden, as on a remote; everything else only brings the overlay back
-    if (k === "ArrowLeft") return { ...jump(s, -10), osd: true };
-    if (k === "ArrowRight") return { ...jump(s, 30), osd: true };
-    return { ...s, osd: true, pzone: "transport" };
+    // the controls appear with the focus on play/pause; left and right also skip and Select also pauses or plays, as on a remote
+    const shown: State = { ...s, osd: true, pzone: "transport", pidx: PLAY };
+    if (k === "ArrowLeft") return { ...jump(shown, -10) };
+    if (k === "ArrowRight") return { ...jump(shown, 30) };
+    if (k === "Enter") return { ...shown, playing: !s.playing };
+    return shown;
   }
   if (k === "Escape" || k === "Backspace") return { ...s, osd: false };
   if (s.pzone === "prompt") {
@@ -1397,6 +1403,8 @@ export function App() {
     return start ? { ...initialState(), ...JSON.parse(decodeURIComponent(start)) } : initialState();
   });
   const [scale, setScale] = useState(1);
+  /** Counts the keys, so that the time the controls of the player stay starts again with each. */
+  const [keySeq, setKeySeq] = useState(0);
   // ?probe=1: the state is posted to /telemetry at most every 300 ms while it changes (the player changes it several times a
   // second), so that a test can render the same state elsewhere (tools/wpe/render_check.py)
   const probe = useRef<{ seq: number; timer: ReturnType<typeof setTimeout> | null }>({ seq: 0, timer: null });
@@ -1441,11 +1449,11 @@ export function App() {
     const fit = () => setScale(Math.min(innerWidth / 1920, innerHeight / 1080));
     fit();
     addEventListener("resize", fit);
-    const key = (e: KeyboardEvent) => { keyAt = performance.now(); dispatch({ type: "key", key: e.key }); e.preventDefault(); };
+    const key = (e: KeyboardEvent) => { keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.key }); e.preventDefault(); };
     addEventListener("keydown", key);
     // game controllers: the server reads them and streams their keys
     const pad = params.get("still") ? null : new EventSource(`${import.meta.env.BASE_URL}api/input`);
-    if (pad) pad.onmessage = (e) => { keyAt = performance.now(); dispatch({ type: "key", key: e.data }); };
+    if (pad) pad.onmessage = (e) => { keyAt = performance.now(); setKeySeq((n) => n + 1); dispatch({ type: "key", key: e.data }); };
     pad?.addEventListener("text", (e) => { try { dispatch({ type: "text", text: JSON.parse((e as MessageEvent<string>).data) as string }); } catch { /* not a text */ } });
     // the playback position moves four times a second; a transition on the bar smooths it
     let last = performance.now();
@@ -1493,6 +1501,13 @@ export function App() {
       dispatch({ type: "set", patch: { live: null } });
     };
   }, [s.route, s.detailId, s.playId]);
+
+  // the controls of the player go ten seconds after the last key, unless a window of the player is open
+  useEffect(() => {
+    if (s.route !== "player" || !s.osd || s.menu || params.get("still")) return;
+    const timer = setTimeout(() => dispatch({ type: "idle" }), OSD_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [s.route, s.osd, s.menu, keySeq]);
 
   // the settings dialog reads the settings, the capabilities of the display and the receiver, the account and the scores when it opens
   useEffect(() => {
