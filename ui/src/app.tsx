@@ -212,7 +212,7 @@ function homeKey(s: State, k: string): State {
     if (k === "ArrowDown") return s.rows.length ? { ...s, zone: "rows" } : s;
     if (k === "Enter" && s.tab === powerTab) return { ...s, dialog: "power", powerRow: 0, powerChosen: "" };
     if (k === "Enter" && tabs[s.tab] === "Settings") return { ...s, dialog: "settings", settingsPage: "menu", setRow: 0, notice: "" };
-    if (k === "Enter" && tabs[s.tab] === "Search") return { ...s, kb: newKeyboard("Search", "search", s.search, false) };
+    if (k === "Enter" && tabs[s.tab] === "Search") return { ...s, kb: newKeyboard(t("Search"), "search", s.search, false) };
     if (k === "Enter" && s.tab < tabIds.length) return { ...s, activeTab: s.tab, tabLoad: { tab: tabIds[s.tab], q: "" } };
     return s;
   }
@@ -296,7 +296,7 @@ function settingRowsEn(s: State): SettingRow[] {
     ];
   }
   if (s.settingsPage === "playback") {
-    return [{ kind: "number", key: "watchedThresholdPct", label: "Watched when this much is left", desc: "A movie or an episode that stops with this share of its length or less left is marked as watched. 0 marks it only at the very end.", value: v.watchedThresholdPct, min: 0, max: 50, step: 5, unit: "%" }];
+    return [{ kind: "number", key: "watchedThresholdPct", label: "Watched when this much is left", desc: "Stopping with this share or less left marks a movie or an episode as watched; 0 only at the very end.", value: v.watchedThresholdPct, min: 0, max: 50, step: 5, unit: "%" }];
   }
   if (s.settingsPage === "ratings") {
     const status = s.ratings;
@@ -395,8 +395,9 @@ function displayCapabilityRows(d: DisplayData): SettingRow[] {
     { kind: "info", label: "Dolby Vision", desc: dvDesc, value: dvVal },
     { kind: "info", label: "4K UHD modes", desc: dciRates !== "—" ? `4K DCI (SMPTE): ${dciRates}` : "Supported 3840×2160 refresh rates.", value: uhdRates },
     { kind: "info", label: "1080p modes", desc: "Supported 1920×1080 progressive refresh rates.", value: hdRates },
-    { kind: "info", label: "Colour depth", desc: formatColorDepths(h?.colorDepths ?? []), value: h?.colorDepths.some((c) => c.includes("12bit")) ? "Up to 12-bit" : h?.colorDepths.some((c) => c.includes("10bit")) ? "Up to 10-bit" : "8-bit" },
-    { kind: "info", label: "HDMI audio", desc: h?.speakers.length ? `Speakers: ${h.speakers.join(", ")}` : "Audio formats accepted over HDMI.", value: audioList.length ? audioList.join(", ") : "—" },
+    // an empty list means the display did not say
+    { kind: "info", label: "Colour depth", desc: formatColorDepths(h?.colorDepths ?? []), value: !h?.colorDepths.length ? "—" : h.colorDepths.some((c) => c.includes("12bit")) ? "Up to 12-bit" : h.colorDepths.some((c) => c.includes("10bit")) ? "Up to 10-bit" : "8-bit" },
+    { kind: "info", label: "HDMI audio", desc: h?.speakers.length ? t("Speakers: {list}", { list: h.speakers.join(", ") }) : "Audio formats accepted over HDMI.", value: audioList.length ? audioList.join(", ") : "—" },
   ];
 }
 
@@ -407,17 +408,18 @@ export function capabilityLine(s: State): string {
   const d = s.display ?? defaultDisplay;
   if (s.settingsPage === "video") {
     const modes = [d.dolbyVision && "Dolby Vision", d.hdr10 && "HDR10", d.hdr10Plus && "HDR10+", d.hlg && "HLG"].filter(Boolean);
-    return modes.length ? `The display supports ${modes.join(", ")}.` : "The display supports SDR only.";
+    return modes.length ? t("The display supports {modes}.", { modes: modes.join(", ") }) : t("The display supports SDR only.");
   }
   if (s.settingsPage === "audio") {
     const a = d.audio;
     const formats = [a.truehd && "TrueHD/Atmos", a.eac3 && "Dolby Digital Plus", a.ac3 && "Dolby Digital", a.dtsHd && "DTS-HD", a.dts && "DTS"].filter(Boolean);
-    return `The receiver takes PCM up to ${a.pcmChannels || 2} channels${formats.length ? ` and ${formats.join(", ")}` : ""}.`;
+    const n = a.pcmChannels || 2;
+    return formats.length ? t("The receiver takes PCM up to {n} channels and {formats}.", { n, formats: formats.join(", ") }) : t("The receiver takes PCM up to {n} channels.", { n });
   }
   if (s.settingsPage === "ratings") {
     if (s.notice) return s.notice;
     const r = s.ratings;
-    return r?.configured ? `Scores for ${r.fetched} of ${r.titles} titles so far.` : "Without a key the server's own scores are shown.";
+    return r?.configured ? t("Scores for {fetched} of {titles} titles so far.", { fetched: r.fetched, titles: r.titles }) : t("Without a key the server's own scores are shown.");
   }
   return s.notice;
 }
@@ -919,7 +921,7 @@ function AboutPage({ s }: { s: State }) {
   const facts: [string, string][] = [
     ["Version", s.about?.version ?? "…"],
     ["Library", s.about ? t("{n} titles", { n: s.about.items }) : "…"],
-    ["Jellyfin", s.account?.signedIn ? `${s.account.user ?? "?"} on ${s.account.url ?? "?"}` : "Not signed in"],
+    ["Jellyfin", s.account?.signedIn ? t("{user} on {url}", { user: s.account.user ?? "?", url: s.account.url ?? "?" }) : "Not signed in"],
     ["Player", "Hardware decoding on the Amlogic SoC, passthrough of Dolby and DTS sound"],
   ];
   return (
@@ -1004,7 +1006,7 @@ function SettingsDialog({ s }: { s: State }) {
                   {r.kind === "toggle" && <div className={cx("toggle", r.value && r.enabled && "on")}><i /></div>}
                   {r.kind === "number" && <div className="svalue">‹ {r.min < 0 && r.value > 0 ? "+" : ""}{r.value} {r.unit} ›</div>}
                   {r.kind === "text" && <div className="svalue">{r.secret ? "•".repeat(r.value.length) : r.value || "—"}</div>}
-                  {r.kind === "info" && <div className="svalue">{r.value}</div>}
+                  {r.kind === "info" && <div className="svalue">{t(r.value)}</div>}
                   {r.kind === "link" && r.value && <div className="svalue linkvalue">{r.value}</div>}
                   {r.kind === "link" && <div className="schev">›</div>}
                   {r.kind === "choice" && <div className="svalue">‹ {r.options.find((o) => o.value === r.value)?.label ?? r.value} ›</div>}
@@ -1014,8 +1016,8 @@ function SettingsDialog({ s }: { s: State }) {
             })}
           </div>
         </div>
-        <div className="sinfo">{capabilityLine(s)}</div>
-        <Scrollbar total={list.length} visible={visible} offset={first} top={140} track={viewHeight} right={16} />
+        <div className="sinfo">{t(capabilityLine(s))}</div>
+        <Scrollbar total={list.length} visible={visible} offset={first} top={140} track={viewHeight} />
       </div>
       {s.kb && <Keyboard kb={s.kb} />}
     </div>
@@ -1369,7 +1371,7 @@ function Player({ s }: { s: State }) {
           <div className={cx("menu", menuScrollable && "scrollable", kindClass(kind))} key={s.menu} style={{ height: 84 + menuViewHeight + 24 }}>
             {kind === "shell" && <LiquidGlass src="" video radius={36} tick={shownRows} />}
             <div className="head">{menuTitle(s.menu)}</div>
-            {menuList.length === 0 && <div className="empty">{s.menu === "chapters" ? "This file has no chapters." : "Nothing to show."}</div>}
+            {menuList.length === 0 && <div className="empty">{t(s.menu === "chapters" ? "This file has no chapters." : "Nothing to show.")}</div>}
             <div className="menu-view" style={{ top: 84, height: menuViewHeight }}>
               <div className="menu-list" style={{ transform: `translate3d(0, ${-menuFirst * menuPitch}px, 0)` }}>
                 {menuList.map((r, i) => (
@@ -1622,7 +1624,7 @@ export function App() {
         return;
       }
       const account = result as { ok: true; data: AccountData } | { ok: false; error: string };
-      if (account.ok) dispatch({ type: "set", patch: { account: account.data, notice: act === "logout" ? "Signed out." : `Signed in as ${account.data.user ?? "?"}.` } });
+      if (account.ok) dispatch({ type: "set", patch: { account: account.data, notice: act === "logout" ? t("Signed out.") : t("Signed in as {user}.", { user: account.data.user ?? "?" }) } });
       else dispatch({ type: "set", patch: { notice: account.error } });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

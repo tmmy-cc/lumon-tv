@@ -19,7 +19,7 @@ export function Keyboard({ kb }: { kb: KbState }) {
         <div className="entry-track" style={{ transform: `translate3d(${-(kb.index * ITEM + ITEM / 2)}px, 0, 0)` }}>
           {items.map((item, i) => (
             <div key={`${kb.set}-${i}`} className={["entry-item", i === kb.index ? "f" : "", i < ACTIONS.length ? "action" : "", long(item) ? "long" : ""].join(" ").trim()} style={{ left: i * ITEM }}>
-              {item}
+              {item === "Done" && i < ACTIONS.length ? t("Done") : item}
             </div>
           ))}
         </div>
@@ -27,7 +27,7 @@ export function Keyboard({ kb }: { kb: KbState }) {
       <div className="entry-sets">
         {setNames.map((name, i) => <span key={name} className={i === kb.set ? "on" : ""}>{name}</span>)}
       </div>
-      <div className="entry-hint">{focusedItem(kb) === "Done" ? t("Select to confirm") : "◀ ▶ choose    ▲ ▼ letters, capitals, digits, symbols    Select adds    Back deletes"}</div>
+      <div className="entry-hint">{focusedItem(kb) === "Done" ? t("Select to confirm") : t("◀ ▶ choose    ▲ ▼ letters, capitals, digits, symbols    Select adds    Back deletes")}</div>
     </div>
   );
 }

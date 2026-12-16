@@ -76,13 +76,13 @@ function menuRowsEn(kind: MenuKind, c: MenuContext): MenuRow[] {
   const live = c.live;
   if (kind === "audio") {
     if (live?.audioTracks?.length) {
-      return live.audioTracks.map((t) => ({
-        id: String(t.id),
-        label: [languageName(t.language), t.name && t.name !== languageName(t.language) ? t.name : ""].filter(Boolean).join(" · "),
-        detail: t.playable ? t.label : `${t.label} · not supported`,
-        check: t.id === live.audioTrack,
-        enabled: t.playable,
-        cmd: t.playable ? { type: "audio", id: t.id } : undefined,
+      return live.audioTracks.map((track) => ({
+        id: String(track.id),
+        label: [languageName(track.language), track.name && track.name !== languageName(track.language) ? track.name : ""].filter(Boolean).join(" · "),
+        detail: track.playable ? track.label : `${track.label} · ${t("not supported")}`,
+        check: track.id === live.audioTrack,
+        enabled: track.playable,
+        cmd: track.playable ? { type: "audio", id: track.id } : undefined,
       }));
     }
     // no session: what the file is said to hold (it cannot be switched)
@@ -113,8 +113,8 @@ function menuRowsEn(kind: MenuKind, c: MenuContext): MenuRow[] {
     const left = live?.sleepInMs;
     return sleepChoices.map((m) => ({
       id: String(m),
-      label: m === 0 ? "Off" : `${m} minutes`,
-      detail: m === 0 ? (left ? `Stops in ${Math.ceil(left / 60000)} min` : "") : "",
+      label: m === 0 ? "Off" : t("{n} minutes", { n: m }),
+      detail: m === 0 ? (left ? t("Stops in {n} min", { n: Math.ceil(left / 60000) }) : "") : "",
       check: m === 0 ? !left : left !== undefined && Math.abs(Math.ceil(left / 60000) - m) <= 1,
       enabled: true,
       cmd: { type: "sleep", minutes: m } as PlayerCmd,
@@ -128,15 +128,16 @@ function menuRowsEn(kind: MenuKind, c: MenuContext): MenuRow[] {
       rows.push(info("Resolution", [`${live.width}×${live.height}`, live.fps ? `${live.fps.toFixed(3).replace(/\.?0+$/, "")} fps` : "", v?.codec].filter(Boolean).join(" · ")));
       rows.push(info("Colour space", colourSpace(live)));
       const hdr = hdrFormat(live, c.item);
-      rows.push(info("HDR format", [hdr.format, hdr.detail].filter(Boolean).join(" · ")));
+      rows.push(info("HDR format", [hdr.format, t(hdr.detail)].filter(Boolean).join(" · ")));
     }
-    rows.push(info("Audio", live?.audio ?? "none"));
+    rows.push(info("Audio", live?.audio ?? t("none")));
     const sub = live?.subtitleTracks?.find((t) => t.id === live.subtitleTrack);
     rows.push(info("Subtitles", sub ? `${languageName(sub.language)}${sub.name ? ` · ${sub.name}` : ""}` : "Off"));
     const h = live?.hdr10;
     if (h && (h.maxLuminance || h.maxCll)) {
       const nits = (v: number | null | undefined) => (v == null ? "" : `${Math.round(v)} nits`);
-      if (h.maxLuminance) rows.push(info("Mastering display", `${nits(h.maxLuminance)} peak · ${(h.minLuminance ?? 0).toFixed(4).replace(/0+$/, "").replace(/\.$/, "")} nits black`));
+      const black = `${(h.minLuminance ?? 0).toFixed(4).replace(/0+$/, "").replace(/\.$/, "")} nits`;
+      if (h.maxLuminance) rows.push(info("Mastering display", t("{peak} peak · {black} black", { peak: nits(h.maxLuminance), black })));
       if (h.maxCll || h.maxFall) rows.push(info("Light levels", [h.maxCll ? `MaxCLL ${nits(h.maxCll)}` : "", h.maxFall ? `MaxFALL ${nits(h.maxFall)}` : ""].filter(Boolean).join(" · ")));
     }
     if (live?.wantedMode) rows.push(info("Display mode", live.wantedMode));

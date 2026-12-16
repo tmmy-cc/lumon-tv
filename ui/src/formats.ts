@@ -1,6 +1,7 @@
 /** What the picture and the sound are, as the info menu says it and as the marks at the bottom of the player show it. */
 
 import type { Item, PlayerStatus } from "./data";
+import { t } from "./locale.ts";
 
 export type HdrFormat = "Dolby Vision" | "HDR10+" | "HDR10" | "HLG" | "SDR";
 
@@ -10,12 +11,12 @@ export function hdrFormat(live: PlayerStatus | null, item: Item | undefined): { 
   const range = item?.media?.video?.range;
   if (live?.dolbyVision) {
     const profile = item?.media?.video?.dvProfile;
-    const detail = live.dolbyVisionConverted ? "profile 7 converted to 8.1" : live.dolbyVision === "layered" ? "profile 7, both layers" : profile ? `profile ${profile}` : "single layer";
+    const detail = live.dolbyVisionConverted ? t("profile 7 converted to 8.1") : live.dolbyVision === "layered" ? t("profile 7, both layers") : profile ? t("profile {n}", { n: profile }) : t("single layer");
     return { format: "Dolby Vision", detail };
   }
   if (live?.transfer === "pq") return range === "HDR10+" ? { format: "HDR10+", detail: "PQ with dynamic metadata" } : { format: "HDR10", detail: "PQ, static metadata" };
   if (live?.transfer === "hlg") return { format: "HLG", detail: "hybrid log-gamma" };
-  if (!live && range === "Dolby Vision") return { format: "Dolby Vision", detail: item?.media?.video?.dvProfile ? `profile ${item.media.video.dvProfile}` : "" };
+  if (!live && range === "Dolby Vision") return { format: "Dolby Vision", detail: item?.media?.video?.dvProfile ? t("profile {n}", { n: item.media.video.dvProfile }) : "" };
   if (!live && (range === "HDR10+" || range === "HDR10" || range === "HLG")) return { format: range, detail: "" };
   return { format: "SDR", detail: "" };
 }

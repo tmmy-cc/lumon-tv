@@ -46,8 +46,7 @@ export const de: Record<string, string> = {
   "Downmix to stereo": "Downmix auf Stereo", "Mix decoded multichannel audio down to two channels.": "Dekodierten Mehrkanalton auf zwei Kanäle mischen.",
   "Night mode": "Nachtmodus", "Compress the dynamic range of decoded audio, for quiet listening.": "Den Dynamikumfang dekodierten Tons für leises Hören verringern.",
   "Watched when this much is left": "Gesehen, wenn so viel übrig ist",
-  "A movie or an episode that stops with this share of its length or less left is marked as watched. 0 marks it only at the very end.": "Ein Film oder eine Folge, die mit diesem Anteil der Länge oder weniger Rest endet, gilt als gesehen. 0 markiert erst ganz am Ende.",
-  "OMDb key": "OMDb-Schlüssel", "A free key from omdbapi.com adds the IMDb, Rotten Tomatoes and Metacritic scores.": "Ein kostenloser Schlüssel von omdbapi.com ergänzt die Wertungen von IMDb, Rotten Tomatoes und Metacritic.",
+  "OMDb key": "OMDb-Schlüssel", "A free key from omdbapi.com adds the IMDb, Rotten Tomatoes and Metacritic scores.": "Ein Gratis-Schlüssel von omdbapi.com liefert IMDb-, Rotten-Tomatoes- und Metacritic-Wertungen.",
   "Save key": "Schlüssel speichern", "Forget key": "Schlüssel vergessen", "Checks the key and starts fetching the scores of your library.": "Prüft den Schlüssel und lädt die Wertungen deiner Bibliothek.",
   "Stops fetching scores. The ones fetched stay.": "Beendet das Laden der Wertungen. Bereits geladene bleiben.", "No key saved.": "Kein Schlüssel gespeichert.",
   "Without a key the server's own scores are shown.": "Ohne Schlüssel werden die Wertungen des Servers gezeigt.", "Key saved. The scores are being fetched.": "Schlüssel gespeichert. Die Wertungen werden geladen.", "Key forgotten.": "Schlüssel vergessen.",
@@ -83,4 +82,17 @@ export const de: Record<string, string> = {
   "A title counts as watched with {n}% or less left.": "Ein Titel gilt als gesehen, wenn {n}% oder weniger übrig sind.",
   "Forgets the token.": "Vergisst den Token.", "Signed in as {user}.": "Angemeldet als {user}.", "No titles match “{q}”.": "Keine Titel passen zu „{q}“.",
   "{n} episodes": "{n} Folgen", "Season {n}": "Staffel {n}",
+  // player menus with parts
+  "not supported": "nicht unterstützt", "{n} minutes": "{n} Minuten", "Stops in {n} min": "Endet in {n} Min.", "none": "keine",
+  "{peak} peak · {black} black": "{peak} Spitze · {black} Schwarz",
+  "profile 7 converted to 8.1": "Profil 7 in 8.1 umgewandelt", "profile 7, both layers": "Profil 7, beide Ebenen", "profile {n}": "Profil {n}", "single layer": "eine Ebene",
+  "PQ with dynamic metadata": "PQ mit dynamischen Metadaten", "PQ, static metadata": "PQ, statische Metadaten", "hybrid log-gamma": "Hybrid Log-Gamma",
+  // keyboard
+  "◀ ▶ choose    ▲ ▼ letters, capitals, digits, symbols    Select adds    Back deletes": "◀ ▶ wählen    ▲ ▼ Buchstaben, Großbuchstaben, Ziffern, Zeichen    Auswählen fügt hinzu    Zurück löscht",
+  // settings lines with parts
+  "The display supports {modes}.": "Das Display unterstützt {modes}.", "The display supports SDR only.": "Das Display unterstützt nur SDR.",
+  "The receiver takes PCM up to {n} channels.": "Der Receiver nimmt PCM bis {n} Kanäle.", "The receiver takes PCM up to {n} channels and {formats}.": "Der Receiver nimmt PCM bis {n} Kanäle und {formats}.",
+  "Scores for {fetched} of {titles} titles so far.": "Bisher Wertungen für {fetched} von {titles} Titeln.", "Speakers: {list}": "Lautsprecher: {list}", "{user} on {url}": "{user} auf {url}",
+  "Supported": "Unterstützt", "Not supported": "Nicht unterstützt", "SDR only": "Nur SDR", "Up to 12-bit": "Bis 12 Bit", "Up to 10-bit": "Bis 10 Bit", "8-bit": "8 Bit",
+  "Stopping with this share or less left marks a movie or an episode as watched; 0 only at the very end.": "Mit so viel Rest oder weniger gilt ein Film oder eine Folge als gesehen; 0 erst ganz am Ende.",
 };
