@@ -117,6 +117,15 @@ pub async fn item(State(app): State<App>, Path(id): Path<String>) -> Result<Json
                 }
             }
         }
+        // a series comes from the synced library, which has no cast; a movie or an episode was read again with it
+        if item.kind == "series" {
+            if let Some(client) = &client {
+                match client.people(&item.id) {
+                    Ok(people) => item.people = people,
+                    Err(error) => eprintln!("people of {}: {error}", item.id),
+                }
+            }
+        }
         if item.kind == "series" {
             ensure_series_ratings(&app_for_ratings, &item, &episodes);
         } else if let Some(imdb_id) = &item.imdb_id {
@@ -142,6 +151,8 @@ fn art_source(file: &str) -> Option<(&'static [&'static str], u32)> {
         "card.jpg" => (&["Thumb", "Backdrop", "Primary"], 828),
         "backdrop.jpg" => (&["Backdrop", "Primary"], 1920),
         "logo.png" => (&["Logo"], 720),
+        // the round picture of an actor or a director: shown at 150 px, 1.1 times when focused
+        "person.jpg" => (&["Primary"], 240),
         _ => return None,
     })
 }
@@ -490,6 +501,35 @@ mod tests {
         assert_eq!((status, body.as_slice()), (StatusCode::OK, PNG));
         assert_eq!(seen.join().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_person_picture_is_the_primary_image_at_a_small_size() {
+        let (url, seen) = serve(1, vec![("/Items/p1/Images/Primary", "200 OK", "image/png", PNG.to_vec())]);
+        let dir = temp_dir("art-person");
+        let mut state = fixture_app(None);
+        state.client = Arc::new(RwLock::new(Some(Client::new(&url, "tok", "user"))));
+        state.art_dir = Some(dir.clone());
+        let app = router(state, &std::env::temp_dir());
+        let (status, _, body) = get_bytes(app, "/art/p1/person.jpg").await;
+        assert_eq!((status, body.as_slice()), (StatusCode::OK, PNG));
+        assert_eq!(seen.join().unwrap(), ["GET /Items/p1/Images/Primary?maxWidth=240&quality=90 HTTP/1.1"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn the_details_of_a_series_carry_its_cast() {
+        let people = br#"{"Id":"S1","Type":"Series","Name":"Andor","People":[{"Id":"P1","Name":"Diego Luna","Role":"Cassian Andor","Type":"Actor","PrimaryImageTag":"t"}]}"#;
+        let (url, seen) = serve(2, vec![("/Shows/s1/Episodes", "200 OK", "application/json", br#"{"Items":[],"TotalRecordCount":0}"#.to_vec()), ("/Items/s1", "200 OK", "application/json", people.to_vec())]);
+        let series: Item = serde_json::from_value(json!({ "id": "s1", "kind": "series", "title": "Andor", "year": 2022, "rating": null, "runtimeMin": null, "genres": [], "plot": "", "badges": [] })).unwrap();
+        let mut state = fixture_app(None);
+        state.library = Arc::new(RwLock::new(Library::from_items(vec![series])));
+        state.client = Arc::new(RwLock::new(Some(Client::new(&url, "tok", "user"))));
+        let json = crate::tests::get_json(router(state, &std::env::temp_dir()), "/api/item/s1").await;
+        assert_eq!(json["item"]["people"][0]["name"], "Diego Luna");
+        assert_eq!(json["item"]["people"][0]["role"], "Cassian Andor");
+        assert_eq!(json["item"]["people"][0]["id"], "p1");
+        assert_eq!(seen.join().unwrap().len(), 2);
     }
 
     #[tokio::test]

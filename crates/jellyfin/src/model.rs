@@ -27,6 +27,64 @@ pub struct ApiItem {
     pub series_id: Option<String>,
     pub premiere_date: Option<String>,
     pub chapters: Option<Vec<ApiChapter>>,
+    /// Cast and crew; only the single-item endpoint sends them.
+    pub people: Option<Vec<ApiPerson>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ApiPerson {
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub role: Option<String>,
+    #[serde(rename = "Type")]
+    pub kind: Option<String>,
+    pub primary_image_tag: Option<String>,
+}
+
+/// One of the cast or the crew of a title: an actor with the character they play, a director or a producer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    /// The character of an actor, or the job of a producer (`Executive Producer`); empty when Jellyfin has none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    /// `actor`, `gueststar`, `director` or `producer`.
+    pub kind: String,
+    /// Jellyfin has a picture of the person.
+    #[serde(default)]
+    pub image: bool,
+}
+
+/// The longest cast list a details page shows.
+pub const MAX_PEOPLE: usize = 40;
+
+/// Actors and guest stars in Jellyfin's order (the billing), then the directors, then the producers.
+pub fn people(api: Vec<ApiPerson>) -> Vec<Person> {
+    let rank = |kind: &str| match kind {
+        "actor" | "gueststar" => Some(0),
+        "director" => Some(1),
+        "producer" => Some(2),
+        _ => None,
+    };
+    let mut out: Vec<(usize, Person)> = api
+        .into_iter()
+        .filter_map(|p| {
+            let kind = p.kind?.to_lowercase();
+            let rank = rank(&kind)?;
+            let id = p.id.filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))?.to_lowercase();
+            let name = p.name.filter(|n| !n.trim().is_empty())?.trim().to_string();
+            let role = p.role.unwrap_or_default().trim().to_string();
+            Some((rank, Person { id, name, role, kind, image: p.primary_image_tag.is_some_and(|t| !t.is_empty()) }))
+        })
+        .collect();
+    // a person listed twice in one group (a director credited twice) shows once
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|(rank, p)| seen.insert((*rank, p.id.clone())));
+    out.sort_by_key(|(rank, _)| *rank);
+    out.into_iter().map(|(_, p)| p).take(MAX_PEOPLE).collect()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,6 +193,9 @@ pub struct Item {
     /// ISO timestamp of when the user last played this item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_played: Option<String>,
+    /// Cast and crew, read with the details of the title (the library sync does not ask for them).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<Person>,
 }
 
 impl Item {
@@ -183,6 +244,7 @@ impl From<ApiItem> for Item {
             saved: api.date_last_saved,
             added: api.date_created,
             last_played: user.last_played_date,
+            people: people(api.people.unwrap_or_default()),
         }
     }
 }
@@ -420,6 +482,28 @@ mod tests {
     #[test]
     fn plain_hd_stereo_has_only_the_resolution_badge() {
         assert_eq!(badges(&[video(1920, "SDR"), audio(2, "AAC")]), ["HD"]);
+    }
+
+    #[test]
+    fn people_are_actors_then_directors_then_producers_and_others_are_left_out() {
+        let json = r#"{"Id":"A","Type":"Movie","Name":"Heat","People":[
+            {"Id":"d1","Name":"Michael Mann","Type":"Director","PrimaryImageTag":"x"},
+            {"Id":"a1","Name":"Al Pacino","Role":"Vincent Hanna","Type":"Actor","PrimaryImageTag":"y"},
+            {"Id":"w1","Name":"A Writer","Type":"Writer"},
+            {"Id":"p1","Name":"Art Linson","Role":"Producer","Type":"Producer"},
+            {"Id":"a2","Name":"Robert De Niro","Role":" Neil McCauley ","Type":"Actor"},
+            {"Id":"d1","Name":"Michael Mann","Type":"Director"},
+            {"Id":"","Name":"No Id","Type":"Actor"},
+            {"Id":"g1","Name":"Guest","Role":"Cop","Type":"GuestStar"}]}"#;
+        let item: Item = serde_json::from_str::<ApiItem>(json).unwrap().into();
+        let names: Vec<&str> = item.people.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Al Pacino", "Robert De Niro", "Guest", "Michael Mann", "Art Linson"]);
+        assert_eq!(item.people[1].role, "Neil McCauley");
+        assert!(item.people[0].image && !item.people[1].image);
+        assert_eq!(item.people[2].kind, "gueststar");
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["people"][0]["role"], "Vincent Hanna");
+        assert!(json["people"][3].get("role").is_none(), "an empty role is left out");
     }
 
     #[test]

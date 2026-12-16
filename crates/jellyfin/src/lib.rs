@@ -8,7 +8,7 @@ mod model;
 mod sync;
 mod ws;
 
-pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaSegment, MediaStream, SubtitleTrack, UserData, VideoTrack};
+pub use model::{badges, AudioTrack, Chapter, Item, Kind, MediaInfo, MediaSegment, MediaStream, Person, SubtitleTrack, UserData, VideoTrack};
 pub use sync::{Delta, Library};
 pub use ws::{UserDataUpdate, WsClient, WsEvent};
 
@@ -358,6 +358,11 @@ impl Client {
     pub fn item(&self, id: &str) -> Result<Item> {
         let item: ApiItem = self.get(&format!("/Users/{}/Items/{id}", self.user_id), &[]).call()?.into_json()?;
         Ok(item.into())
+    }
+
+    /// The cast and crew of an item (the single-item endpoint sends them with every answer).
+    pub fn people(&self, id: &str) -> Result<Vec<Person>> {
+        Ok(self.item(id)?.people)
     }
 
     /// Timed segments (such as `intro` and `outro`) from Jellyfin's MediaSegments API (`/MediaSegments/{id}`).
