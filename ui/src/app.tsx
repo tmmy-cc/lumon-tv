@@ -1165,7 +1165,7 @@ function UsersDialog({ s }: { s: State }) {
       <div className="dialog-scrim" />
       {kind === "shell" && <GlassCanvas layer="top" />}
       <div className={cx("dialog users", kindClass(kind))}>
-        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" radius={0} />}
+        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="users-title">{t("Who's watching?")}</div>
         <div className="users-row">
           {users.map((u, i) => (

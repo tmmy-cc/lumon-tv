@@ -223,10 +223,11 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* the user switch stands left of the power button */
 .power-btn.user-btn { right: 340px; }
 
-/* the user switch: the whole screen under glass, the users in a row of round pictures 200 px wide */
-.dialog.users { left: 0; top: 0; width: 1920px; height: 1080px; border-radius: 0; }
-.users-title { position: absolute; left: 0; right: 0; top: 250px; text-align: center; font: 700 64px/76px Inter; }
-.users-row { position: absolute; left: 110px; right: 110px; top: 420px; display: flex; flex-wrap: wrap; justify-content: center; gap: 56px 64px; }
+/* the user switch: a window of glass as large as the settings, with rounded corners like the other windows; the users
+   in a row of round pictures 200 px wide */
+.dialog.users { left: 190px; top: 70px; width: 1540px; height: 940px; }
+.users-title { position: absolute; left: 0; right: 0; top: 150px; text-align: center; font: 700 64px/76px Inter; }
+.users-row { position: absolute; left: 60px; right: 60px; top: 330px; display: flex; flex-wrap: wrap; justify-content: center; gap: 56px 64px; }
 .user { position: relative; width: 220px; height: 290px; }
 .user-face { position: absolute; left: 10px; top: 0; width: 200px; height: 200px; border-radius: 50%; overflow: hidden; background: rgba(255,255,255,0.12); box-shadow: inset 0 0 0 2px rgba(255,255,255,0.22); transition: transform 240ms var(--ease); }
 .user-face img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -238,7 +239,7 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .user.f .user-check { transform: translate3d(8px, 8px, 0); }
 .user-name { position: absolute; left: -20px; right: -20px; top: 228px; text-align: center; font: 500 32px/42px Inter; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: transform 240ms var(--ease); }
 .user.f .user-name { color: var(--text); font-weight: 600; transform: translate3d(0, 10px, 0); }
-.users-note { position: absolute; left: 0; right: 0; top: 860px; text-align: center; font: 500 30px/40px Inter; color: var(--text-dim); }
+.users-note { position: absolute; left: 0; right: 0; top: 790px; text-align: center; font: 500 30px/40px Inter; color: var(--text-dim); }
 
 /* the scores and the marks of the details page */
 .detail .meta.marks { top: 372px; height: 44px; gap: 18px; }
