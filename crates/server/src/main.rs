@@ -171,10 +171,16 @@ pub fn router(app: App, web: &Path) -> Router {
 /// browser would keep such a file for years by its age, and a check with that date would always say it is unchanged.
 /// So the date goes, the pages and the remote are checked on every load, and the bundles, whose names change with
 /// their content, are kept.
-pub(crate) async fn page_caching(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+pub(crate) async fn page_caching(mut request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     let path = request.uri().path().to_string();
-    let mut response = next.run(request).await;
     let file = !(path.starts_with("/api/") || path.starts_with("/art/") || path == "/telemetry");
+    if file {
+        // a browser that kept a file with the date of 1970 asks whether it changed since; it always would be "no"
+        let headers = request.headers_mut();
+        headers.remove(axum::http::header::IF_MODIFIED_SINCE);
+        headers.remove(axum::http::header::IF_NONE_MATCH);
+    }
+    let mut response = next.run(request).await;
     if file && response.status().is_success() {
         let headers = response.headers_mut();
         headers.remove(axum::http::header::LAST_MODIFIED);

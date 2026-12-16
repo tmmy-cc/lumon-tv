@@ -166,6 +166,9 @@ mod tests {
         let response = remote.oneshot(Request::get("/remote/remote.css").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.headers()["cache-control"], "no-cache");
         assert!(response.headers().get("last-modified").is_none(), "a date of 1970 would make a check always say unchanged");
+        let check = Request::get("/remote/remote.css").header("if-modified-since", "Thu, 01 Jan 1970 00:00:01 GMT").body(Body::empty()).unwrap();
+        let response = router(fixture_app(None), &web).oneshot(check).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "a copy kept from before is replaced, not confirmed");
         let main = crate::router(fixture_app(None), &web);
         let response = main.clone().oneshot(Request::get("/assets/index-1.js").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(response.headers()["cache-control"], "public, max-age=31536000, immutable");
