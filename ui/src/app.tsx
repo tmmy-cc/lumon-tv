@@ -1,4 +1,4 @@
-import { memo, useEffect, useReducer, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
@@ -1138,6 +1138,53 @@ function Home({ s }: { s: State }) {
   );
 }
 
+/** The season selector: the tabs of the main menu in one line. It scrolls only when the focused (else the chosen) tab would
+ * leave the line, and then by whole tabs; tabs cut by the right edge are hidden and an arrow says there are more. */
+function SeasonTabs({ labels, cur, focus, glass }: { labels: string[]; cur: number; focus: number | null; glass: string | null }) {
+  const track = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<{ x: number; shown: boolean[]; more: boolean }>({ x: 0, shown: labels.map(() => true), more: false });
+  const anchor = focus ?? cur;
+  const key = labels.join("|");
+  useLayoutEffect(() => {
+    const el = track.current;
+    if (!el?.parentElement) return;
+    const width = el.parentElement.clientWidth;
+    const tabs = Array.from(el.children) as HTMLElement[];
+    const edges = tabs.map((t) => [t.offsetLeft, t.offsetLeft + t.offsetWidth] as const);
+    const total = edges.length ? edges[edges.length - 1][1] : 0;
+    let x = total <= width ? 0 : view.x;
+    const [l, r] = edges[anchor] ?? [0, 0];
+    if (l < x) x = l;
+    // the first tab whose left edge lets the focused one end inside the line
+    if (r > x + width) x = edges.find(([left]) => left >= r - width)?.[0] ?? l;
+    const shown = edges.map(([left, right]) => left >= x && right <= x + width);
+    const more = edges.some(([, right]) => right > x + width);
+    if (x !== view.x || more !== view.more || shown.some((v, i) => v !== view.shown[i])) setView({ x, shown, more });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anchor, key]);
+  const kind = glassKind(glass);
+  return (
+    <>
+      {view.x > 0 && <div className="season-more left">‹</div>}
+      <div className="season-tabs">
+        <div ref={track} className="season-track" style={{ transform: `translate3d(${-view.x}px, 0, 0)` }}>
+          {labels.map((label, i) => {
+            const isCur = i === cur;
+            const isFocus = focus === i;
+            return (
+              <div key={label} className={cx("tab", isCur && "cur", isCur && kindClass(kind), isFocus && "focus", view.shown[i] === false && "clipped")}>
+                {isCur && !isFocus && kind === "shell" && <LiquidGlass src={glass!} radius={26} />}
+                {label}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {view.more && <div className="season-more right">›</div>}
+    </>
+  );
+}
+
 function Detail({ s }: { s: State }) {
   const glass = glassArt(s);
   useEffect(() => preloadGlassArt(glass), [glass]);
@@ -1149,7 +1196,6 @@ function Detail({ s }: { s: State }) {
   const hasSeasons = isSeries && choices.length > 1;
   const curSeason = activeSeason(s);
   const seasonFocus = clamp(s.seasonTab, 0, Math.max(0, choices.length - 1));
-  const seasonScroll = Math.max(0, seasonFocus - 5) * 165;
   const cards = episodeCards(s);
   // the episode the main button plays is picked over all seasons, whichever season is chosen
   const resumeEp = resumeItem(s);
@@ -1176,20 +1222,8 @@ function Detail({ s }: { s: State }) {
           {restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
         </div>
         {hasSeasons && (
-          <div className="season-tabs">
-            <div className="season-track" style={{ transform: `translate3d(${-seasonScroll}px, 0, 0)` }}>
-              {choices.map((c, i) => {
-                const isCur = curSeason === c;
-                const isFocus = s.detailZone === "seasons" && seasonFocus === i;
-                return (
-                  <div key={String(c)} className={cx("tab", isCur && "cur", isCur && kindClass(glassKind(glass)), isFocus && "focus")}>
-                    {isCur && !isFocus && glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={26} />}
-                    {c === "all" ? t("All seasons") : t("Season {n}", { n: c })}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          <SeasonTabs labels={choices.map((c) => (c === "all" ? t("All seasons") : t("Season {n}", { n: c })))} cur={Math.max(0, choices.indexOf(curSeason ?? "all"))}
+            focus={s.detailZone === "seasons" ? seasonFocus : null} glass={glass} />
         )}
         {isSeries && (
           <>

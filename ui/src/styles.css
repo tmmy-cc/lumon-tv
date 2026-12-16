@@ -319,7 +319,11 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 /* the season selector matches the main menu tabs: plain text, glass button for active season, white pill for focus */
 .season-tabs { position: absolute; left: 110px; right: 110px; top: 620px; height: 52px; overflow: hidden; }
 .season-track { display: flex; gap: 6px; transition: transform 280ms var(--ease); will-change: transform; }
-.season-tabs .tab { position: relative; flex: none; height: 52px; padding: 0 24px; border-radius: 26px; font: 500 24px/52px Inter; white-space: nowrap; }
+.season-tabs .tab { position: relative; flex: none; height: 52px; padding: 0 24px; border-radius: 26px; font: 500 24px/52px Inter; white-space: nowrap; transition: background-color 200ms, color 200ms, opacity 200ms; }
+.season-tabs .tab.clipped { opacity: 0; }
+.season-more { position: absolute; top: 620px; height: 52px; font: 400 44px/52px Inter; color: var(--text-dim); }
+.season-more.left { left: 70px; }
+.season-more.right { right: 70px; }
 
 /* One glass for every window: the translucent tint and the bright rim of the pill buttons, over what is behind. The
    renderer has no backdrop blur, so the tint is dark enough to keep the text readable on a bright picture. */
