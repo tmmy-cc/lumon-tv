@@ -247,6 +247,15 @@ in
       '';
     };
 
+    mdblistClientId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        Client id of an app registered at mdblist.com/developer. Offers the MDBList sign-in in the settings, which adds the
+        Rotten Tomatoes and Metacritic scores of TV shows. Null leaves it out.
+      '';
+    };
+
     defaultMode = lib.mkOption {
       type = lib.types.str;
       default = "1080p60hz";
@@ -476,6 +485,8 @@ in
         LUMON_SHELL_LOG = "/run/lumon/shell.log";
         XDG_CACHE_HOME = "/tmp/cache";
         ALSA_CONFIG_DIR = "${alsaConfDir}";
+      } // lib.optionalAttrs (cfg.mdblistClientId != null) {
+        LUMON_MDBLIST_CLIENT_ID = cfg.mdblistClientId;
       } // lib.optionalAttrs (cfg.remotePort != null) {
         # IPv6 and IPv4 on one socket: the name of the box has IPv6 addresses, which phones try first
         LUMON_REMOTE_BIND = "[::]:${toString cfg.remotePort}";
