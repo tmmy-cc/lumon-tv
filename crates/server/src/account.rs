@@ -5,7 +5,7 @@
 use crate::settings::Credentials;
 use crate::App;
 use axum::{extract::State, http::StatusCode, Json};
-use jellyfin::{Client, Library, Session};
+use jellyfin::{Library, Session};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -43,8 +43,9 @@ pub async fn status(State(app): State<App>) -> Json<Value> {
 fn adopt(app: &App, url: &str, session: Session) -> Result<(), StatusCode> {
     let url = jellyfin::normalize_url(url);
     let changed = app.credentials.read().unwrap().as_ref().map(|c| (c.url.as_str(), c.user_id.as_str()) != (url.as_str(), session.user_id.as_str())).unwrap_or(true);
-    *app.client.write().unwrap() = Some(Client::new(&url, &session.token, &session.user_id));
-    *app.credentials.write().unwrap() = Some(Credentials { url, token: session.token, user_id: session.user_id, user_name: session.user_name });
+    let credentials = Credentials { url, token: session.token, user_id: session.user_id, user_name: session.user_name, token_user: Some(session.token_user) };
+    *app.client.write().unwrap() = Some(credentials.client());
+    *app.credentials.write().unwrap() = Some(credentials);
     if changed {
         *app.library.write().unwrap() = Library::from_items(Vec::new());
     }

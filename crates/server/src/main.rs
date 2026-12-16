@@ -36,6 +36,7 @@ mod power;
 mod remote;
 mod rows;
 mod settings;
+mod users;
 mod shell;
 
 use axum::{
@@ -155,6 +156,9 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/jellyfin/login", post(account::login))
         .route("/api/jellyfin/token", post(account::token))
         .route("/api/jellyfin/logout", post(account::logout))
+        .route("/api/users", get(users::list))
+        .route("/api/users/switch", post(users::switch))
+        .route("/api/users/:id/avatar", get(users::avatar))
         .route("/api/input", get(input_stream))
         .route("/api/key", post(press_key))
         .route("/api/text", post(remote::text))
@@ -322,7 +326,7 @@ async fn main() {
     // the settings file holds the Jellyfin account; the environment is the fallback
     let stored = env("LUMON_SETTINGS").map(|p| settings::Stored::load(std::path::Path::new(&p))).unwrap_or_default();
     let client = match (&stored.jellyfin, env("JELLYFIN_URL"), env("JELLYFIN_TOKEN"), env("JELLYFIN_USER")) {
-        (Some(c), _, _, _) => Some(Client::new(&c.url, &c.token, &c.user_id)),
+        (Some(c), _, _, _) => Some(c.client()),
         (None, Some(url), Some(token), Some(user)) => Some(Client::new(&url, &token, &user)),
         _ => None,
     };
@@ -346,11 +350,15 @@ async fn main() {
             loop {
                 let current = client.read().unwrap().clone();
                 if let Some(current) = current {
-                    let (library, cache) = (library.clone(), cache.clone());
+                    let (library, cache, shared) = (library.clone(), cache.clone(), client.clone());
                     // the copy is synced without holding any lock; readers see the old library until the swap
                     let result = tokio::task::spawn_blocking(move || {
                         let mut working = library.read().unwrap().clone();
                         let delta = working.sync(&current)?;
+                        // a user switch meanwhile brought the library of the new user; this one is of the old
+                        if shared.read().unwrap().as_ref().map(|c| c.user_id()) != Some(current.user_id()) {
+                            return Err("the user changed during the sync".into());
+                        }
                         let _ = working.save(&cache);
                         *library.write().unwrap() = working;
                         Ok::<_, jellyfin::Error>(delta)
@@ -377,22 +385,25 @@ async fn main() {
     {
         let (client, library, cache, resync) = (client.clone(), library.clone(), cache.clone(), resync.clone());
         tokio::spawn(async move {
+            let acting = client.clone();
             let mut backoff = Duration::from_secs(2);
             loop {
                 let Some(current) = client.read().unwrap().clone() else {
                     tokio::time::sleep(Duration::from_secs(5)).await;
                     continue;
                 };
-                let (library, cache, resync_inner) = (library.clone(), cache.clone(), resync.clone());
+                let (library, cache, resync_inner, acting) = (library.clone(), cache.clone(), resync.clone(), acting.clone());
                 let res = tokio::task::spawn_blocking(move || -> jellyfin::Result<()> {
                     let mut ws = current.connect_websocket()?;
                     eprintln!("jellyfin ws: connected");
                     loop {
                         match ws.next_event()? {
                             Some(jellyfin::WsEvent::UserDataChanged(updates)) => {
+                                // the events of the token's own user, while the box acts as another one, are not this library's
+                                let user = acting.read().unwrap().as_ref().map(|c| jellyfin::plain_id(c.user_id())).unwrap_or_default();
                                 let mut lib = library.write().unwrap();
                                 let mut changed = false;
-                                for u in &updates {
+                                for u in updates.iter().filter(|u| u.user_id.is_empty() || u.user_id == user) {
                                     if lib.apply_user_data_update(u) {
                                         changed = true;
                                     }

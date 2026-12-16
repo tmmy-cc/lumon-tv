@@ -92,8 +92,21 @@ impl Default for Settings {
 pub struct Credentials {
     pub url: String,
     pub token: String,
+    /// The user the box acts as: the one signed in, or the one chosen in the user switch.
     pub user_id: String,
     pub user_name: String,
+    /// The user the token belongs to, empty for an API key; missing in files from before the user switch, which acted
+    /// as that user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_user: Option<String>,
+}
+
+impl Credentials {
+    /// The client of the account, acting as the chosen user.
+    pub fn client(&self) -> jellyfin::Client {
+        let token_user = self.token_user.as_deref().unwrap_or(&self.user_id);
+        jellyfin::Client::new(&self.url, &self.token, &self.user_id).for_user(&self.user_id, token_user)
+    }
 }
 
 // the token stays out of logs and debug output
@@ -255,7 +268,7 @@ mod tests {
 
     #[test]
     fn the_debug_text_of_the_account_hides_the_token() {
-        let c = Credentials { url: "u".into(), token: "SECRET".into(), user_id: "i".into(), user_name: "n".into() };
+        let c = Credentials { url: "u".into(), token: "SECRET".into(), user_id: "i".into(), user_name: "n".into(), token_user: None };
         assert!(!format!("{c:?}").contains("SECRET"));
     }
 
@@ -288,7 +301,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("lumon-settings-{}", std::process::id())).join("settings.json");
         let stored = Stored {
             settings: Settings { convert_dv_to_81: true, dolby_vision: false, ..Settings::default() },
-            jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into() }),
+            jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into(), token_user: Some("u".into()) }),
             omdb_key: Some(Secret("omdb".into())),
             mdblist: Some(ratings::mdblist::Tokens { access_token: "a".into(), refresh_token: "r".into(), expires_at: 1 }),
         };
