@@ -1191,21 +1191,22 @@ function PowerDialog({ s }: { s: State }) {
   const glass = glassArt(s);
   const kind = glassKind(glass, dialogOverVideo(s));
   const list = powerRows(s);
-  const cancel = list.length;
   const busy = s.powerChosen ? powerChoices.find((c) => c.id === s.powerChosen) : undefined;
+  // as tall as its rows (Back closes it)
+  const height = 140 + Math.max(1, list.length) * 104 - 12 + 48 + (busy || !list.length ? 60 : 0);
   const messages: Record<string, string> = { poweroff: t("Shutting down…"), reboot: t("Restarting…"), kodi: t("Starting Kodi…") };
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
       {kind === "shell" && <GlassCanvas layer="top" />}
-      <div className={cx("dialog power", kindClass(kind))}>
+      <div className={cx("dialog power", kindClass(kind))} style={{ height, top: Math.round((1080 - height) / 2) }}>
         {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
         <div className="stitle">{t("Power")}</div>
         {busy ? (
           <div className="pbusy">{messages[busy.id]}</div>
         ) : (
           <div className="plist">
-            {[...list.map((c) => ({ id: c.id as string, label: c.label, desc: c.desc })), { id: "cancel", label: "Cancel", desc: "Close this dialog." }].map((c) => ({ ...c, label: t(c.label), desc: t(c.desc) })).map((c, i) => (
+            {list.map((c) => ({ id: c.id as string, label: t(c.label), desc: t(c.desc) })).map((c, i) => (
               <div key={c.id} className={cx("srow", s.powerRow === i && "f")} style={{ top: i * 104 }}>
                 <div className="slabel">{c.label}</div>
                 <div className="sdesc">{c.desc}</div>
