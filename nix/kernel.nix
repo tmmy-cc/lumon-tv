@@ -1,4 +1,4 @@
-# CoreELEC Amlogic-no Linux 5.15.196 kernel (linux-amlogic + common_drivers) built with Clang/LLD.
+# Linux 6.12 kernel for Amlogic boxes (the linux-amlogic and common_drivers trees with the vendor drivers) built with Clang/LLD.
 # Produces:
 #   - out: Image.lzo, Image, in-tree modules, and all Amlogic device trees (*.dtb)
 #   - dev: prepared kbuild tree + Module.symvers for out-of-tree modules (media_modules-aml, gpu-aml, vframe_dmabuf, dovi)

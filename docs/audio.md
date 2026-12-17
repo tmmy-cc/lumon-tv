@@ -16,7 +16,7 @@ what the receiver or the settings refuse). A file with only such tracks plays wi
 
 ## The card
 
-Before the device opens, the mixer controls are set as Kodi's ALSA sink sets them on the S7D:
+Before the device opens, the mixer controls are set for the S7D as follows:
 `HDMITX Audio Source Select` (Spdif_b for Dolby Digital, Dolby Digital Plus and DTS; Tdm_B for TrueHD)
 and the codec of `Audio spdif_b format`, `Audio I2S to HDMITX Format` and `Audio spdif format`. The
 channel status comes from the device name (`AES0=0x06,AES1=0x82,AES2=0x00,AES3=0x02` for 48 kHz,
@@ -40,7 +40,7 @@ the timestamps is filled with silence.
 
 ## Sync
 
-The sound is the master, as for passed-through sound in CoreELEC's Kodi; the picture follows it (`avsync.rs`).
+The sound is the master, as usual for passed-through sound; the picture follows it (`avsync.rs`).
 
 - **Position of the sound.** After each burst: the timestamp of its end less `snd_pcm_delay`. The delay covers the
   buffer (200 ms) and the DMA FIFO, which the driver reports. It ends at the HDMI link; the decoding time of the

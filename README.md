@@ -11,7 +11,7 @@ hardware 4K playback with Dolby Vision, HDR10+ and Atmos, and a remote on the ph
 ![The home screen: the title in focus over its backdrop, Continue Watching below](docs/screenshots/home.jpg)
 
 Lumon TV turns an Amlogic box (developed on a Xiaomi TV Box S 3rd Gen, S905X5M with a Mali-G310 GPU)
-into a Jellyfin player that starts straight into its own interface instead of Kodi:
+into a Jellyfin player that starts straight into its own interface:
 
 - **The library from Jellyfin**: Continue Watching, Next Up, recently added movies and shows, favourites and search,
   with a local copy kept in sync so that the screens open at once. Watched state, resume points and favourites are
@@ -37,104 +37,76 @@ The screenshots show the UI with a real Jellyfin library; the artwork belongs to
 
 ## How it is built
 
-The repository is `lumon-tv`; the crates are `lumon-server`, `lumon-shell`, and `lumon-splash`, and the service is `lumon.service`.
-
-A Rust server and a React UI. The UI reproduces the Lumon skin and runs in WPE WebKit on the box's display plane,
-the video on the layer below it; the server keeps a local copy of the Jellyfin library in sync, serves the UI and
-its data, and drives the hardware decoder. Roadmap and open work: [PLAN.md](PLAN.md).
+A Rust server and a React UI. The UI reproduces the Lumon skin and runs in `lumon-shell`, a browser on a patched WPE WebKit,
+on the box's display plane, the video on the layer below it. The server (`lumon-server`) keeps a local copy of the Jellyfin
+library in sync, serves the UI and its data, starts and restarts the shell, and drives the hardware decoder through the
+kernel's own `/dev/amstream_*` interface. The box runs a read-only NixOS image with A/B root slots. Roadmap and open work: [PLAN.md](PLAN.md).
 
 ## Parts
 
 | Path | Content |
 |------|---------|
-| `crates/jellyfin` | Jellyfin client (`ureq`): sign-in, mapping of API items to the UI's data shape (tracks, Dolby Vision profile, Atmos, ids, episodes), images, and `Library::sync`: items saved since the last run (`MinDateLastSaved`) plus reconciliation of removals against the full id list |
-| `crates/ratings` | IMDb, Rotten Tomatoes and Metacritic scores from OMDb with a file cache |
-| `crates/server` | `lumon-server` (axum): serves the built UI, `/api/rows`, `/api/item/:id`, `/art/:id/:file` (artwork fetched from Jellyfin and cached), `/api/ratings`, `/api/power`, `/api/settings`, `/api/jellyfin`, `/api/player`, and the phone remote's `/remote/`, `/api/key`, `/api/text`, `/api/remote`; see [docs/library.md](docs/library.md) and [docs/remote.md](docs/remote.md) |
-| `crates/aml` | Amlogic hardware decoder through `libamcodec` (bindings generated from CoreELEC's headers, loaded with dlopen), the frame queue of `/dev/video10`, Matroska demuxing, display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
-| `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; settings and power dialogs; Apple TV style text entry; keyboard and controller navigation; glass controls, audio and subtitle menus, a glass progress bar; scores and Dolby Vision and Atmos marks on the details page |
-| `ui/public/remote/` | The phone remote: a buildless PWA with a swipe area, Back, Select and Options buttons and a text field that follows the TV's text entry; see [docs/remote.md](docs/remote.md) |
-| `crates/lumon-shell` | `lumon-shell`, the browser that shows the UI on the box: WPE WebKit's WPE Platform API, the page buffers on the display plane without a copy; see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
-| `tools/wpe/` | Root filesystems with WPE WebKit for the box, test sessions, frame-rate reports and the rendering checks (`check-render.sh`); see [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md) |
-| `tools/fetch-artwork.sh` | Downloads posters, cards, backdrops and logos of the fixture items from Jellyfin (they are not in git) |
-| `tools/aml-play-on-box.sh`, `tools/gen-aml-bindings.sh` | play a clip on the box; regenerate the libamcodec bindings |
+| `crates/jellyfin` | Jellyfin client (`ureq`): sign-in, mapping of API items to the UI's data shape (tracks, Dolby Vision profile, Atmos, ids, episodes, cast and crew, media segments), images, and `Library::sync`: items saved since the last run plus reconciliation of removals against the full id list |
+| `crates/ratings` | IMDb, Rotten Tomatoes and Metacritic scores from OMDb with a file cache; the scores of TV shows, which OMDb lacks, from MDBList after a sign-in with the phone |
+| `crates/server` | `lumon-server` (axum): serves the built UI, the library (`/api/rows`, `/api/item/:id`, `/art/:id/:file`), playback (`/api/play`, `/api/pause`, `/api/seek`, `/api/stop`, `/api/player`), the settings and what the display supports (`/api/settings`, `/api/display`, `/api/audio`), the Jellyfin and MDBList accounts, users, ratings, power, locale, and the phone remote's `/remote/`, `/api/key`, `/api/text`, `/api/remote`; HDMI-CEC volume and TV power over `/dev/aocec`; supervises `lumon-shell`; see [docs/library.md](docs/library.md), [docs/remote.md](docs/remote.md), [docs/input.md](docs/input.md) and [docs/locale.md](docs/locale.md) |
+| `crates/aml` | Amlogic hardware decoder through the kernel's `/dev/amstream_*` and `/dev/amvideo` interface, the frame queue of `/dev/video10`, demuxing (Matroska, MP4, AVI, MPEG-TS/PS, FLV, Ogg, ASF), display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
+| `crates/lumon-shell` | `lumon-shell`, the browser that shows the UI on the box: WPE WebKit's WPE Platform API, the page buffers on the display plane without a copy, and the glass layer over the video; see [docs/lumon-shell.md](docs/lumon-shell.md) |
+| `crates/lumon-splash` | the boot animation, drawn on `/dev/fb0` until the shell takes over |
+| `crates/vframe-cap`, `crates/vframe-gl` | the frame of the video layer read from user space and turned into a GL texture, for the glass over the video; see [tools/kernel/README.md](tools/kernel/README.md) |
+| `ui/` | React 19, TypeScript, Vite. Home, Detail and Player screens at 1920x1080, scaled to the window; settings, user switch and power dialogs; Apple TV style text entry; keyboard and controller navigation; liquid glass, audio and subtitle menus, skip intro and next episode prompts; scores and Dolby Vision and Atmos marks on the details page; German and English |
+| `ui/public/remote/` | The phone remote: a buildless PWA with a swipe area, Back, Select and Options buttons, volume, and a text field that follows the TV's text entry; see [docs/remote.md](docs/remote.md) |
+| `nix/` | The NixOS image and module (`nix/nixos`), the kernel, the Amlogic drivers, the Mali userspace and the patched WebKit; see [docs/nixos-image.md](docs/nixos-image.md) |
+| `tools/webkit/` | The WebKit patches for the glass (`patches/`) and the checks of the glass rendering; see [docs/webkit-glass.md](docs/webkit-glass.md) |
+| `tools/kernel/` | Out-of-tree kernel modules for the video layer capture and their notes |
+| `tools/wpe/` | Probes for the box: DRM properties, frame buffer and video layer capture, tile and frame-rate checks |
 | `tools/mock-services.py` | A mock Jellyfin and OMDb for trying the server and the UI on a development machine |
 | `tools/remote-check.py` | Drives the phone remote and the UI in WebKit against a running server |
-| `tools/shot.sh` | Screenshots the built UI at exactly 1920x1080 with headless Chrome |
 
 ## Design rules
 
 - Motion uses `transform` and `opacity` only. These are composited on the GPU without
   repainting, which is what holds the frame rate on the box.
-- Glass surfaces are baked textures (`ui/public/glass`, generated by
-  `~/Development/skin-lumon-local`), the same ones the Kodi skin uses.
+- Dialogs and menus are liquid glass drawn by a shader (WebGL in the page, or the shell's own glass pass over the video);
+  with the setting off, or without WebGL, a simple frosted look with baked textures (`ui/public/glass`) is used.
 - The UI runs on its own with the bundled fixture (`ui/fixtures/library.json`) and
   switches to `/api/rows` when the server answers.
 
 ## Develop
 
+Everything runs in the flake's dev shell:
+
 ```sh
-tools/fetch-artwork.sh                   # artwork for the fixture items
+nix develop                              # Rust, Node, Python and the tools of the repository
 cd ui && npm install && npm run dev      # UI on http://localhost:5173
 cd ui && npm run build                   # ui/dist
-cd ui && npx vite preview --port 4173 & tools/shot.sh home.png '{"row":1}'
+cargo test --workspace                   # Rust tests
+cd ui && npm test                        # UI tests
 ```
 
-Rust builds and tests run in the `rust:1` image, which is aarch64 on this Mac and
-produces the binary the box runs:
+`lumon-server` reads `LUMON_BIND`, `LUMON_REMOTE_BIND`, `LUMON_WEB`, `LUMON_CACHE`, `LUMON_SETTINGS`, `LUMON_ART`, `LUMON_RATINGS`,
+`LUMON_TELEMETRY`, `JELLYFIN_URL`, `JELLYFIN_TOKEN`, `JELLYFIN_USER`, `OMDB_KEY`, `LUMON_MDBLIST_CLIENT_ID`, the power commands
+`LUMON_POWER_OFF` and `LUMON_POWER_REBOOT` and, without Jellyfin, `LUMON_FIXTURES`. `tools/mock-services.py` stands in for Jellyfin
+and OMDb on a development machine. The full list is in the header of `crates/server/src/main.rs`.
+
+## The box
+
+The box runs the NixOS image of [docs/nixos-image.md](docs/nixos-image.md), built for the Xiaomi TV Box S 3rd Gen and 86 other Amlogic devices:
 
 ```sh
-docker run --rm -v "$PWD":/work -v lumon-cargo:/usr/local/cargo/registry -v lumon-target:/target \
-    -e CARGO_TARGET_DIR=/target -w /work rust:1 cargo test --workspace
-docker run --rm -v "$PWD":/work -v lumon-cargo:/usr/local/cargo/registry -v lumon-target:/target \
-    -e CARGO_TARGET_DIR=/target -w /work rust:1 \
-    sh -c 'cargo build --release -p lumon-server && mkdir -p build && cp /target/release/lumon-server build/'
+nix build .#packages.aarch64-linux.lumon-usb-image-s7d_s905x5m_xiaomi_3rd_gen   # a USB image to flash
 ```
 
-`lumon-server` reads `LUMON_BIND`, `LUMON_REMOTE_BIND`, `LUMON_WEB`, `LUMON_CACHE`, `LUMON_TELEMETRY`,
-`JELLYFIN_URL`, `JELLYFIN_TOKEN`, `JELLYFIN_USER` and, without Jellyfin,
-`LUMON_FIXTURES` (see the header of `crates/server/src/main.rs`).
-
-## Run on the box
-
-```sh
-tools/wpe/build-rootfs-next.sh           # once: Debian testing rootfs with WPE WebKit 2.54 in /storage/wpe-next
-LUMON_PLAY_FILE=/storage/videos/sync90.mkv LUMON_PLAY_FILE_FORCE=1 \
-    tools/wpe/session.sh ui/dist "index.html?demo=1&telemetry=1&video=1" 75 | tools/wpe/summarize.py
-tools/wpe/check-render.sh --parts tour,tiles,anim,overlay,inject,soak --runs 2   # rendering checks, report in tools/wpe/results
-```
-
-A session stops the player of the box, shows the page with `lumon-shell`, and starts the
-player again. `?video=1` makes the player page transparent so that the video layer shows through it, `?demo=1` drives the UI with
-a key press every 650 ms, and `?telemetry=1` reports the frame rate to the server.
-
-## Lumon TV as the box's player
-
-See [docs/box.md](docs/box.md): `tools/box/install.sh` makes Lumon TV start at boot instead of Kodi, `tools/box/uninstall.sh` undoes it.
-
-## Measured on the box (12 December 2026)
-
-`lumon-shell` on WPE WebKit 2.54 (Debian testing chroot) on CoreELEC 22, Mali-G310, a monitor at 1080p60, GPU rasterisation;
-the rendering checks are in [docs/wpe-on-coreelec.md](docs/wpe-on-coreelec.md).
-
-| Workload | Result |
-|----------|--------|
-| The UI under the scripted demo (a key press every 650 ms, transitions overlapping) | 57.8 fps on the display while the picture moves (97 of 2650 refreshes missed), home transitions 53 fps |
-| Damaged tiles, alpha holes | none in 282 resting pictures and three tours of every screen |
-| Start | first frame 550 to 620 ms after the start of `lumon-shell` |
-| Memory (PSS) | `lumon-shell` 30 MB, web process 240 to 380 MB, network process 38 MB, `lumon-server` 3 MB; no rising trend over 30 minutes |
-| Faults | a killed web process or a change of the display mode: the picture moves again after 0.6 to 5.3 s |
-| Hardware video: 3840x2160 HDR10 HEVC through `libamcodec`, UI on the plane at the same time | 385 frames in 16.0 s (24.02 fps), frames released 0.1 ms late at the median and 0.2 ms at worst, video layer 23 in, 23 out, 0 dropped per second |
-
-Sizes: `lumon-server` 2.3 MB (stripped aarch64), UI JavaScript 241 KB (77 KB gzip),
-CSS 10 KB, `lumon-shell` 0.5 MB, root filesystems 465 MB (`/storage/wpe`) and 490 MB (`/storage/wpe-next`) on disk.
+The image boots into `lumon-server` and `lumon-shell`. A later version goes onto the other root slot with `lumon-ota apply`
+and takes effect at the next reboot. The settings, the library copy and the artwork live on a data partition and survive updates.
+HDMI-CEC volume, switching the TV on at start and standby at power off are settings under Settings > HDMI control, all off by default.
 
 ## Tests
 
-`cargo test --workspace`: 173 Rust tests (aml 82, jellyfin 24, ratings 6, server 58, shell 3) and `npm test` in `ui/`:
-32 tests of the text entry, the details marks and the power dialog. They cover the IEC 61937
-packers against FFmpeg's output, the audio thread with a fake sound card, the clock and the frame release, the demuxer and the player's
-track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb client and
-cache (the key never in an error), the settings and account endpoints and the power actions.
+`cargo test --workspace` has 364 Rust tests (aml 132, jellyfin 34, server 91, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 68 tests of
+the text entry, the details marks, the player prompts, the keyboard and the power dialog. They cover the IEC 61937
+packers against FFmpeg's output, the audio thread with a fake sound card, the clock and the frame release, the demuxers and the player's
+track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb and MDBList clients (the key never in an error),
+the settings and account endpoints, the CEC frames and the power actions.
 
 ## License
 

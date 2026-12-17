@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads one frame of the video layer through /dev/amvideocap0 (the CoreELEC capture module) as BGR24 and writes a PPM.
+"""Reads one frame of the video layer through /dev/amvideocap0 (the Amlogic capture module) as BGR24 and writes a PPM.
 Usage: video-cap.py out.ppm [width height [device]]   (sizes are multiples of 32; the decoder must be showing a picture;
 the device is /dev/amvideocap_cpu for the module of tools/kernel, which also reads 10-bit HEVC)"""
 import fcntl, os, struct, sys, time

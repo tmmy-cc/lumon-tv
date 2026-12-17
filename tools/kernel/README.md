@@ -91,7 +91,7 @@ come from the offline build of the same sources.
 
 ## Why `/dev/amvideocap0` fails
 
-The kernel is CoreELEC 22.0-Piers_rc2 (`62b6b20120b06153d5b49fac1f4e95cbd7c0fd50`), 5.15.196:
+The kernel of this investigation was CoreELEC 22.0-Piers_rc2 (`62b6b20120b06153d5b49fac1f4e95cbd7c0fd50`), 5.15.196:
 
 | Part | Source | Commit |
 |------|--------|--------|

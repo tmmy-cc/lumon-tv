@@ -1,5 +1,5 @@
 /** A stand-in for the video layer on a development machine. The glass over the video is drawn on the box by the browser's GPU
- * layer, which reads the decoder's own buffer without a copy into user space (see docs/wpe-on-coreelec.md); the page never gets
+ * layer, which reads the decoder's own buffer without a copy into user space (see docs/lumon-shell.md); the page never gets
  * the frame. To tune the look in a desktop browser, `?videoframe=<image url>` (and `&videoaspect=3840x1606` for the picture's
  * real size) makes that image the frame the glass bends. Without the parameter the glass over the video is translucent. */
 

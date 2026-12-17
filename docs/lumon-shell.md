@@ -1,10 +1,10 @@
-# WPE WebKit on the CoreELEC box
+# lumon-shell: WPE WebKit on the box
 
-How the UI is shown on the box's display, and how it is checked.
+How the UI is shown on the box's display.
 
 ## Engine
 
-`lumon-shell` (`crates/lumon-shell`) is a Rust browser on WPE WebKit 2.54's WPE Platform API running from `/storage/wpe-next` (or directly in the NixOS image). The web process buffers go to the primary plane by atomic DRM commits without an intermediate copy.
+`lumon-shell` (`crates/lumon-shell`) is a Rust browser on WPE WebKit 2.54's WPE Platform API from the NixOS image (patched WPE WebKit, see [webkit-glass.md](webkit-glass.md)). `lumon-server` starts it and restarts it (`crates/server/src/shell.rs`). The web process buffers go to the primary plane by atomic DRM commits without an intermediate copy.
 
 ## lumon-shell
 
@@ -15,11 +15,11 @@ lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--gl
 - `--mode` sets the display mode before WebKit opens the display (the DRM platform of WPE keeps the mode it finds);
   `--alpha` makes the page background transparent, so that the video plane below shows through the player screen.
   The page buffers are `AR24` (ARGB8888) on plane `osd0`, whose pixel blend mode is Pre-multiplied.
-- `--glass` offers the page liquid glass over the video and over a snapshot of the page (the supervisor passes it unless `GLASS=0`;
+- `--glass` offers the page liquid glass over the video and over a snapshot of the page (the server passes it;
   `--glass-test` shows a procedural picture where the video would be); see "The glass layer of the shell" below.
 - No input: the page reads the keys of the remote and the controller from the server (`/api/input`).
 - A refused frame (WebKit logs `Failed to render frame` and stops presenting) makes the view again; six within a minute
-  end the shell with status 3, and the supervisor starts it again. A web process that ends is loaded again.
+  end the shell with status 3, and the server starts it again. A web process that ends is loaded again.
 - SIGHUP reloads the page; SIGTERM and SIGINT end the shell within half a second and leave the mode as it is.
 - Every two seconds of motion it logs `frames: flips=<n> missed=<n> longest_ms=<ms>`; at start the time to its first frame.
 - The WebKit, GLib and libdrm functions are loaded at run time (`crates/lumon-shell/src/wpe.rs`, signatures checked against
@@ -27,7 +27,7 @@ lumon-shell --url <url> [--mode 1080p60hz | --mode 1920x1080@60] [--alpha] [--gl
 - 0.5 MB (stripped aarch64), first frame 550 to 620 ms after the start, 30 MB PSS; the web process 240 to 380 MB, the
   network process 38 MB.
 
-The environment in `supervise.sh`: `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` (no bubblewrap in the chroot) and
+The server sets `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` (the image has no bubblewrap) and
 `WEBKIT_SKIA_ENABLE_CPU_RENDERING=0` (Skia rasterises on the GPU).
 
 ### The glass layer of the shell
@@ -81,72 +81,16 @@ Snapshot of the page, for dialogs and menus that open over the cards and rows of
 
 `tools/wpe/glass-test.html` is a reference page for both: `?dialog=1&auto=1` opens and closes a dialog over a grid of cards every
 4 s, key `d` toggles it; without `dialog` it shows three panels over the video (`?move=1` moves one, `?hide=1` sends an empty list).
-`LUMON_GLASS_DEBUG=1` (through `EXTRA_ENV`) logs each composed frame (time, first panel position and opacity), deferred page frames and
+`LUMON_GLASS_DEBUG=1` logs each composed frame (time, first panel position and opacity), deferred page frames and
 the end of extra commits; every two seconds of glass activity the shell logs a `glass:` line with the pictures, page frames, extra
 commits and the time of decode, glass layer and blit, how far the glass picture is behind the video layer and the time from a new
 picture to the flip that shows it.
 
 ## GPU stack
 
-The box's EGL, GLESv2 and GBM entry points are all in the Mali blob (`libMali.valhall.g310.so`, r44p0). `build-rootfs.sh` and
-`build-rootfs-next.sh` replace Debian's Mesa with symlinks to a copy of it and use the box's own libwayland 0.26, which the
-blob was built against (Debian's 0.23 crashed in the compositor thread). libepoxy prints `No provider of eglReleaseThread found`
+The box's EGL, GLESv2 and GBM entry points are all in the Mali blob (`libMali.valhall.g310.so`, r44p0), which `nix/mali.nix` takes
+from the vendor release; the image links WebKit against it. libepoxy prints `No provider of eglReleaseThread found`
 once at start-up with this blob; it has no effect.
-
-## Rendering checks
-
-`tools/wpe/check-render.sh [--parts ...] [--runs 2]` runs them against the box, one session per part,
-and writes `report.md`, `results.json` and the pictures to `tools/wpe/results/<time>-lumon-shell/` (git-ignored). Each session
-stops the player of the box and starts it again afterwards; the report notes the state of the box after each.
-
-| Part | What it does | What counts as a defect |
-|---|---|---|
-| `tour` | drives the UI by `POST /api/key` through every screen: the boot animation, the home rows, the context menu, the tabs (movies, TV shows, favourites, search with its text entry), the seven settings pages and the time zone list, the power dialog, the details of a movie and of a series with its episode row, the player with each of its six menus, the progress bar and without controls. The page reports its state (`?probe=1`); after each step the display plane is captured (`fb-dump.py`) and headless Chrome renders the same state (`?still=1&stateFrom=`) | per 32 x 32 tile: a mean difference above 6 levels against the nearest pixel of a 3 x 3 neighbourhood (flagged), a colour shift above 8, banding of a smooth gradient, pixels that are transparent where the reference is opaque (alpha holes); the clocks are masked |
-| `tiles` | `tools/wpe/tiles.html`: a closed round of keys through home and detail with five resting places, for 300 s | a resting picture that is none of the five (`tile-check.py`) |
-| `anim` | the scripted demo (`?demo=1`, a key every 650 ms) | missed refreshes while the picture moves, counted from the page flips in the kernel (`FLIP_TRACE=1`) |
-| `soak` | random keys for 30 minutes (no actions: no Enter in dialogs and menus) with a capture every minute | the page changed its state and no frame reached the display for 15 s; a memory trend; refused frames |
-| `overlay` | plays the test clip under the player screen, with and without the controls | opaque pixels in the middle of the screen, where the video shows |
-| `inject` | kills the web process, and changes the display mode under the browser | the time until the picture moves again |
-
-The monitor on the box offers 1080p modes only (`/sys/class/amhdmitx/amhdmitx0/disp_cap`), so the checks ran at 1080p60.
-
-## Results (12 December 2026, monitor at 1080p60)
-
-| | lumon-shell |
-|---|---|
-| tile damage (pictures at rest with defects) | 0 of 282 |
-| tour: alpha holes / colour-shifted tiles | 0 / 0 in each of 3 runs |
-| tour: flagged tiles | 189 in each run, all in downscaled artwork (see below) |
-| player over the video: opaque pixels in the middle | 0 |
-| demo: frames on the display while moving | 57.8 fps (97 of 2650 refreshes missed) |
-| demo: home transitions (page frames) | 53.0 fps |
-| web process killed | picture moves again after 0.6 to 2.2 s |
-| display mode changed under the browser | 2.6 to 5.3 s |
-| soak, 30 minutes (3 runs) | no frozen picture, 0 refused frames, PSS 296 to 374 MB without a rising trend |
-
-The flagged tiles of lumon-shell are artwork scaled down by about two (480-pixel posters in 210-pixel cards, logos): WebKit's
-Skia scales bitmaps bilinearly without mipmaps, Chrome smooths them, so the box shows the same pictures slightly sharper.
-The content of these tiles is complete. One "frozen" alarm in a soak came from keys that changed nothing; the check now
-counts a freeze only when the page reported new states.
-
-The page's layers: the scrims are drawn into the two crossfading backdrop layers, one backdrop serves home and detail, and
-a card renders again only when its focus changes. With lumon-shell that raised the demo from 56.8-57.1 to 57.8 fps on the
-display and the home transitions from 49.4-49.8 to 53.0 fps; Ultralight renders both versions alike (at most 2 pixels differ
-by 3 levels).
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `crates/lumon-shell` | the browser |
-| `tools/wpe/build-rootfs-next.sh` | builds `/storage/wpe-next` (Debian testing, WPE WebKit 2.54) and unpacks it on the box |
-| `tools/wpe/supervise.sh`, `session.sh` | the supervisor of the player and test sessions |
-| `tools/wpe/check-render.sh`, `render_check.py` | the rendering checks |
-| `tools/wpe/tiles.html`, `tile-check.py` | the tile damage test |
-| `tools/wpe/fb-dump.py`, `fb2png.py` | capture the display planes and convert them |
-| `tools/wpe/video-cap.py` | reads one frame of the video layer through `/dev/amvideocap0` |
-| `tools/wpe/summarize.py` | statistics of a session's frame reports |
-| `tools/wpe/drm-props.py`, `drm-crtc.py`, `drm-set.py` | DRM properties of the planes and the CRTC |
 
 ## Colour check over HDR video
 

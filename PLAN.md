@@ -1,15 +1,14 @@
 # Plan
 
-Open work toward replacing Kodi on the box. Status of the existing parts is in
-[README.md](README.md). Rules, box procedure and the current state of the glass and WebKit work
-are in [docs/handover.md](docs/handover.md).
+Open work on Lumon TV. Status of the existing parts is in
+[README.md](README.md).
 
 ## 1. UI over the video layer
 
 The output plane carries alpha and blends pre-multiplied, and the player page is transparent
 (see the README). What is still open is seeing it over a playing video: that needs the
 playback of item 2, and a check that the colours of the UI stay right on top of HDR and
-Dolby Vision video (Kodi renders its GUI into a buffer and converts it before compositing).
+Dolby Vision video.
 
 ## 2. Video playback
 
@@ -19,11 +18,10 @@ Open:
 - Demux real files with libavformat instead of a pre-cut elementary stream, including
   Annex-B conversion and the delimiters the splitter needs.
 - Dolby Vision: `dv_enable`, profile 7 to 8 conversion (the `dolby_vision` crate), the
-  `dec_mode` stream path for FEL, profile 7 FEL seeking, and the DRM/sysfs policy properties Kodi sets.
-- HDR10 static metadata (the `config` string of `codec_para_t`) and HDR10+ through
-  `codec_checkin_hdr10p_data`; without them the TV is not told the picture is HDR.
-- All video formats and container decoders Kodi supports on this SoC. HEVC, H.264 and MPEG-1/2 in Matroska are done;
-  open are VP9, AV1, VC-1, MPEG-4 part 2 (Xvid, DivX), plus every container Kodi demuxes (MP4/MOV, AVI, MPEG-TS/PS,
+  `dec_mode` stream path for FEL, profile 7 FEL seeking, and the DRM/sysfs policy properties.
+- HDR10 static metadata and HDR10+ through the check-in ioctl for HDR10+ data (`checkin_hdr10p`); without them the TV is not told the picture is HDR.
+- All video formats and container decoders this SoC supports. HEVC, H.264 and MPEG-1/2 in Matroska are done;
+  open are VP9, AV1, VC-1, MPEG-4 part 2 (Xvid, DivX), plus every other common container (MP4/MOV, AVI, MPEG-TS/PS,
   FLV, WebM, Ogg, ASF/WMV, Blu-ray folders and ISO, DVD/VOB), 3D (H.264 MVC) and interlaced material.
 - 3D video: side-by-side and top-bottom (the decoder plays the packed frame and the display is told the
   3D format through the HDMI vendor infoframe), and frame-packed Blu-ray 3D (H.264 MVC, `VFORMAT_H264MVC`
@@ -71,8 +69,7 @@ instead of CSS masks, trimming the DOM of off-screen cards.
 
 ## 7. Packaging
 
-A systemd unit that starts `lumon-server` and the browser at boot instead of Kodi,
-a smaller root filesystem (465 MB today), and a one-command switch back to Kodi.
+The NixOS image with A/B slots is the packaging (see [docs/nixos-image.md](docs/nixos-image.md)).
 The browser's web process exited once at start-up in one of seven runs of the UI; the
 runner should restart it.
 
@@ -113,7 +110,7 @@ provides EGL, GLESv2 and GBM, with libwayland 0.26.
 ## Naming and a system of its own
 
 - A minimal NixOS image that can be flashed onto a USB stick and booted directly on the Amlogic box:
-  kernel and device trees supplied by CoreELEC, the Amlogic video and audio drivers, the Mali userspace,
-  libamcodec, `lumon-server` and the UI engine as services, with no Kodi or CoreELEC. The boot animation
+  the Linux 6.12 kernel and device trees, the Amlogic video and audio drivers, the Mali userspace,
+  `lumon-server` and the UI engine as services (done: see [docs/nixos-image.md](docs/nixos-image.md)). The boot animation
   of the UI is the first thing after the kernel.
 

@@ -25,5 +25,5 @@ original authors and licenses are preserved and acknowledged below:
 - The visual design takes inspiration from the GPL-2.0-only Lumon Kodi skin.
 
 ## Proprietary / vendor components (NOT distributed in this repository)
-- CoreELEC Amlogic-no release (`nix/coreelec-vendor.nix`, `nix/mali.nix`, `license = unfree`): fetched directly from CoreELEC's official GitHub release tarball at build time; not distributed in this repository.
+- Mali GPU userspace libraries and wireless firmware (`nix/coreelec-vendor.nix`, `nix/mali.nix`, `license = unfree`): fetched at build time from the CoreELEC (`opengl-meson`, `brcmfmac_sdio-firmware-aml`) and LibreELEC (`wlan-firmware`) repositories; not distributed in this repository.
 - Trademarked format logos (`ui/public/logos/`): not distributed; the UI renders built-in fallback marks.

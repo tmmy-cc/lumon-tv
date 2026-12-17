@@ -22,7 +22,7 @@
 <div id="c" class="panel" style="left:80px;top:700px;width:260px;height:260px">Small</div>
 <div id="status"></div>
 <script>
-// The protocol of the shell (docs/wpe-on-coreelec.md, "The glass layer of the shell"): panels as {"v":1,...}, a snapshot of the page as
+// The protocol of the shell (docs/lumon-shell.md, "The glass layer of the shell"): panels as {"v":1,...}, a snapshot of the page as
 // {"v":1,"op":"snapshot","id":N}, answers in window.lumonGlass = {active, reason, snapshot} and the event "lumonglass".
 const query = new URLSearchParams(location.search);
 const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.glass;

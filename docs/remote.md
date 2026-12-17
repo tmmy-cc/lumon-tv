@@ -4,7 +4,7 @@ A page that turns an iPhone (or any phone browser) into a remote for Lumon TV: a
 
 ## Install on the phone
 
-Open `http://<box>:8100/remote/` in Safari, choose Share, Add to Home Screen. The page then starts full-screen as "Lumon". The address needs an IP or a name the phone resolves (`coreelec.local` works through mDNS).
+Open `http://<box>:8100/remote/` in Safari, choose Share, Add to Home Screen. The page then starts full-screen as "Lumon". The address needs an IP or a name the phone resolves (`lumon-tv.local` works through mDNS).
 
 ## Controls
 
@@ -44,7 +44,7 @@ in. Only `https` addresses are opened.
 
 ## Network
 
-`LUMON_BIND` stays on the loopback address and carries the whole API, which has no sign-in. `LUMON_REMOTE_BIND` (for example `[::]:8100`, IPv6 and IPv4 on one socket) opens a second listener that serves only `/remote/`, `/api/key`, `/api/text` and `/api/remote`. Settings, the Jellyfin account, playback and power are not reachable there, and a page of another site cannot press keys (a POST that names an origin must come from the listener's own address). Anyone on the network can press keys and type into an open entry, as with any network remote. `tools/box/lumon.service` sets `[::]:8100`; the NixOS module has `services.lumon.remotePort` (null by default). The listener takes IPv6 as well, because a phone tries the IPv6 addresses of the box's name first.
+`LUMON_BIND` stays on the loopback address and carries the whole API, which has no sign-in. `LUMON_REMOTE_BIND` (for example `[::]:8100`, IPv6 and IPv4 on one socket) opens a second listener that serves only `/remote/`, `/api/key`, `/api/text` and `/api/remote`. Settings, the Jellyfin account, playback and power are not reachable there, and a page of another site cannot press keys (a POST that names an origin must come from the listener's own address). Anyone on the network can press keys and type into an open entry, as with any network remote. The NixOS module has `services.lumon.remotePort` (null by default). The listener takes IPv6 as well, because a phone tries the IPv6 addresses of the box's name first.
 
 ## Checks
 

@@ -1,6 +1,6 @@
 # Library, artwork, scores and power
 
-The server does not use Kodi's database or its Jellyfin add-on. It talks to Jellyfin itself.
+The server talks to Jellyfin itself.
 
 ## Account
 
@@ -100,10 +100,9 @@ Jellyfin clients see them.
 
 ## Power
 
-The power button at the right of the home header opens a dialog with Power off, Restart and Exit to
-Kodi. `POST /api/power {"action": "poweroff" | "reboot" | "kodi"}` runs the command of
-`LUMON_POWER_OFF` (default `systemctl poweroff`), `LUMON_POWER_REBOOT` (`systemctl reboot`) or
-`LUMON_POWER_KODI` (`systemctl start kodi`; on the box `exit-to-kodi.sh`, see [box.md](box.md)) a moment after the answer. A running playback is
+The power button at the right of the home header opens a dialog with Power off and Restart.
+`POST /api/power {"action": "poweroff" | "reboot"}` runs the command of
+`LUMON_POWER_OFF` (default `systemctl poweroff`) or `LUMON_POWER_REBOOT` (`systemctl reboot`) a moment after the answer. A running playback is
 stopped first. An empty command removes the action from the dialog.
 
 ## Running the server and the UI without Jellyfin

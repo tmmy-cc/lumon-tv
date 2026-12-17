@@ -458,7 +458,7 @@ class Layer {
   }
 }
 
-/** The shell of the box draws the glass over the video itself, under the page (docs/wpe-on-coreelec.md, "The glass layer of the
+/** The shell of the box draws the glass over the video itself, under the page (docs/lumon-shell.md, "The glass layer of the
  * shell"): it offers a script message handler `glass`, receives the rectangles of the panels over the video and answers with
  * `window.lumonGlass = {active, reason}` and the event `lumonglass`. While it is active the page does not draw those panels. */
 type NativeHandler = { postMessage(message: string): void };
@@ -520,7 +520,7 @@ function send(handler: NativeHandler, text: string): void {
   }
 }
 
-/** The snapshot of the screen beneath a dialog, taken by the shell (docs/wpe-on-coreelec.md, "The glass layer of the shell"). The
+/** The snapshot of the screen beneath a dialog, taken by the shell (docs/lumon-shell.md, "The glass layer of the shell"). The
  * page renders one frame without the dialog, asks for the snapshot, waits for the answer and only then shows the dialog; the shell
  * draws the glass of the dialog from the snapshot under the page, so the screen beneath the dialog is cut out of the page where the
  * glass is (the hole), and the scrim of the dialog too. `art`: the shell did not answer, the dialog uses the artwork glass. */
