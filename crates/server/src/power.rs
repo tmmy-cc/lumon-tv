@@ -1,5 +1,5 @@
-//! The shutdown dialog: power off, restart, or leave for Kodi. Each action runs a command of the system, which
-//! the environment can replace (LUMON_POWER_OFF, LUMON_POWER_REBOOT, LUMON_POWER_KODI).
+//! The shutdown dialog: power off or restart. Each action runs a command of the system, which
+//! the environment can replace (LUMON_POWER_OFF, LUMON_POWER_REBOOT).
 
 use crate::App;
 use axum::{extract::State, http::StatusCode, Json};
@@ -11,12 +11,11 @@ use serde_json::{json, Value};
 pub struct Commands {
     pub off: String,
     pub reboot: String,
-    pub kodi: String,
 }
 
 impl Default for Commands {
     fn default() -> Commands {
-        Commands { off: String::new(), reboot: String::new(), kodi: String::new() }
+        Commands { off: String::new(), reboot: String::new() }
     }
 }
 
@@ -26,7 +25,6 @@ impl Commands {
         Commands {
             off: var("LUMON_POWER_OFF", "systemctl poweroff"),
             reboot: var("LUMON_POWER_REBOOT", "systemctl reboot"),
-            kodi: var("LUMON_POWER_KODI", "systemctl start kodi"),
         }
     }
 
@@ -34,7 +32,6 @@ impl Commands {
         let command = match action {
             "poweroff" => &self.off,
             "reboot" => &self.reboot,
-            "kodi" => &self.kodi,
             _ => return None,
         };
         (!command.is_empty()).then_some(command.as_str())
@@ -48,7 +45,7 @@ pub struct Request {
 
 /// The actions the dialog offers.
 pub async fn get(State(app): State<App>) -> Json<Value> {
-    let offered: Vec<&str> = ["poweroff", "reboot", "kodi"].into_iter().filter(|a| app.power.command(a).is_some()).collect();
+    let offered: Vec<&str> = ["poweroff", "reboot"].into_iter().filter(|a| app.power.command(a).is_some()).collect();
     Json(json!({ "actions": offered }))
 }
 
@@ -80,23 +77,23 @@ mod tests {
     use crate::{power::Commands, router};
     use axum::http::StatusCode;
 
-    fn app_with(off: &str, reboot: &str, kodi: &str) -> axum::Router {
+    fn app_with(off: &str, reboot: &str) -> axum::Router {
         let mut state = fixture_app(None);
-        state.power = Commands { off: off.into(), reboot: reboot.into(), kodi: kodi.into() };
+        state.power = Commands { off: off.into(), reboot: reboot.into() };
         router(state, &std::env::temp_dir())
     }
 
     #[tokio::test]
     async fn the_dialog_offers_the_actions_that_have_a_command() {
-        let json = get_json(app_with("x", "", "y"), "/api/power").await;
-        assert_eq!(json["actions"], serde_json::json!(["poweroff", "kodi"]));
+        let json = get_json(app_with("x", ""), "/api/power").await;
+        assert_eq!(json["actions"], serde_json::json!(["poweroff"]));
     }
 
     #[tokio::test]
     async fn an_action_runs_its_command_after_the_answer() {
         let marker = std::env::temp_dir().join(format!("lumon-power-{}", std::process::id()));
         let _ = std::fs::remove_file(&marker);
-        let app = app_with(&format!("echo off > {}", marker.display()), "", "");
+        let app = app_with(&format!("echo off > {}", marker.display()), "");
         let (status, json) = post_json(app, "/api/power", r#"{"action":"poweroff"}"#).await;
         assert_eq!((status, json["ok"].clone()), (StatusCode::OK, true.into()));
         assert!(!marker.exists(), "the answer comes first");
@@ -107,9 +104,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_or_unconfigured_action_is_not_found_and_runs_nothing() {
-        let (status, _) = post_json(app_with("x", "x", "x"), "/api/power", r#"{"action":"format"}"#).await;
+        let (status, _) = post_json(app_with("x", "x"), "/api/power", r#"{"action":"format"}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
-        let (status, _) = post_json(app_with("x", "", "x"), "/api/power", r#"{"action":"reboot"}"#).await;
+        let (status, _) = post_json(app_with("x", ""), "/api/power", r#"{"action":"reboot"}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 }

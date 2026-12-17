@@ -9,7 +9,6 @@
 //!   LUMON_TELEMETRY file the UI's frame-rate reports are appended to (default: stderr)
 //!   JELLYFIN_URL, JELLYFIN_TOKEN, JELLYFIN_USER   enable the Jellyfin sync
 //!   LUMON_FIXTURES  library JSON used when Jellyfin is not configured
-//!   LUMON_MODE_REQUEST  file the display owner watches; the server writes the mode a file needs and the page to show
 //!   LUMON_DEFAULT_MODE  mode restored after playback (default 1080p60hz)
 //!   LUMON_KEYBOARDS 0 when the browser reads keyboards itself (the WPE engine)
 //!   LUMON_PAD_LAYOUT    nintendo (default: right button confirms) or xbox (bottom button confirms)
@@ -18,7 +17,7 @@
 //!   LUMON_RATINGS   file the IMDb, Rotten Tomatoes and Metacritic scores are kept in
 //!   OMDB_KEY        OMDb key for those scores (the settings file takes precedence)
 //!   LUMON_MDBLIST_CLIENT_ID   the app as registered with MDBList: offers the sign-in for the scores of TV shows
-//!   LUMON_POWER_OFF, LUMON_POWER_REBOOT, LUMON_POWER_KODI   commands of the shutdown dialog
+//!   LUMON_POWER_OFF, LUMON_POWER_REBOOT   commands of the shutdown dialog
 //!   LUMON_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 //!   LUMON_PLAY_FILE_FORCE   play that file even when Jellyfin is configured
 
@@ -83,9 +82,7 @@ pub struct App {
     pub play_file: Option<PathBuf>,
     /// Play that file even when Jellyfin is configured (LUMON_PLAY_FILE_FORCE).
     pub force_play_file: bool,
-    /// File the display owner watches for mode requests (LUMON_MODE_REQUEST); without it the display mode is left alone.
-    pub mode_request: Option<PathBuf>,
-    /// Direct `lumon-shell` child supervisor (LUMON_SHELL_BIN), replacing `supervise.sh`.
+    /// The `lumon-shell` supervisor (LUMON_SHELL_BIN).
     pub shell: Option<shell::ShellHandle>,
     /// Mode restored when playback ends (LUMON_DEFAULT_MODE).
     pub default_mode: String,
@@ -449,7 +446,6 @@ async fn main() {
                 .unwrap_or_default();
             let (handle, thread) = shell::start(shell::ShellConfig {
                 bin: PathBuf::from(bin),
-                chroot: env("LUMON_SHELL_CHROOT").map(PathBuf::from),
                 bind: bind.clone(),
                 initial_page: env("LUMON_INITIAL_PAGE").unwrap_or_else(|| "index.html?video=1&cssglass=1".to_string()),
                 default_mode: default_mode.clone(),
@@ -486,7 +482,6 @@ async fn main() {
         lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         play_file: env("LUMON_PLAY_FILE").map(PathBuf::from),
         force_play_file: env("LUMON_PLAY_FILE_FORCE").is_some(),
-        mode_request: env("LUMON_MODE_REQUEST").map(PathBuf::from),
         shell: shell_handle.clone(),
         default_mode,
         last_played: Arc::new(Mutex::new(String::new())),
@@ -580,7 +575,6 @@ pub(crate) mod tests {
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             play_file: None,
             force_play_file: false,
-            mode_request: None,
             shell: None,
             default_mode: "1080p60hz".to_string(),
             last_played: Arc::new(Mutex::new(String::new())),

@@ -1,6 +1,6 @@
-//! Direct `lumon-shell` child process supervision, replacing `supervise.sh`.
+//! Supervision of the `lumon-shell` child process.
 //!
-//! Enabled when `LUMON_SHELL_BIN` is set (optionally inside `LUMON_SHELL_CHROOT` on CoreELEC).
+//! Enabled when `LUMON_SHELL_BIN` is set.
 //! Handles initial startup, instant mode/DV switches via `drm::apply_dv` / `drm::wait_dv_off`,
 //! crash restarts, log rotation, and clean shutdown back to `default_mode`.
 
@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone)]
 pub struct ShellConfig {
     pub bin: PathBuf,
-    pub chroot: Option<PathBuf>,
     pub bind: String,
     pub initial_page: String,
     pub default_mode: String,
@@ -68,13 +67,10 @@ impl ShellHandle {
     }
 }
 
-const CTRL_SOCKET_INNER: &str = "/tmp/lumon-shell-ctrl.sock";
+const CTRL_SOCKET: &str = "/tmp/lumon-shell-ctrl.sock";
 
 pub fn start(config: ShellConfig) -> (ShellHandle, JoinHandle<()>) {
-    let ctrl_socket = match &config.chroot {
-        Some(root) => root.join(CTRL_SOCKET_INNER.trim_start_matches('/')),
-        None => PathBuf::from(CTRL_SOCKET_INNER),
-    };
+    let ctrl_socket = PathBuf::from(CTRL_SOCKET);
     let (tx, rx) = mpsc::channel();
     let thread = thread::spawn(move || run_supervisor(config, rx));
     (ShellHandle { tx, ctrl_socket }, thread)
@@ -82,31 +78,13 @@ pub fn start(config: ShellConfig) -> (ShellHandle, JoinHandle<()>) {
 
 fn spawn_shell(cfg: &ShellConfig, mode: &str, page: &str) -> Option<Child> {
     let url = format!("http://{}/{}", cfg.bind, page.trim_start_matches('/'));
-    let mut cmd = if let Some(root) = &cfg.chroot {
-        let mut c = Command::new("chroot");
-        c.arg(root)
-            .arg("/usr/bin/env")
-            .arg("HOME=/tmp")
-            .arg("XDG_RUNTIME_DIR=/tmp")
-            .arg("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1")
-            .arg("WEBKIT_SKIA_ENABLE_CPU_RENDERING=0")
-            .arg(format!("LUMON_CONTROL_SOCKET={CTRL_SOCKET_INNER}"));
-        for key in ["LUMON_NATIVE_4K_OSD", "LUMON_NO_AFBC"] {
-            if let Ok(val) = std::env::var(key) {
-                if !val.is_empty() {
-                    c.arg(format!("{key}={val}"));
-                }
-            }
-        }
-        c.arg(&cfg.bin);
-        c
-    } else {
+    let mut cmd = {
         let mut c = Command::new(&cfg.bin);
         c.env("HOME", "/tmp")
             .env("XDG_RUNTIME_DIR", "/tmp")
             .env("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1")
             .env("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "0")
-            .env("LUMON_CONTROL_SOCKET", CTRL_SOCKET_INNER);
+            .env("LUMON_CONTROL_SOCKET", CTRL_SOCKET);
         c
     };
     cmd.args(["--url", &url, "--mode", mode, "--alpha"]);

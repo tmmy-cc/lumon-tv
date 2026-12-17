@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { choicesFor, powerStep } from "./power-logic.ts";
 
-const all = ["poweroff", "reboot", "kodi"];
+const all = ["poweroff", "reboot"];
 
 test("the dialog lists power off and restart as far as the server offers them, both before it has answered", () => {
   assert.deepEqual(choicesFor(null).map((c) => c.id), ["poweroff", "reboot"]);
-  assert.deepEqual(choicesFor(all).map((c) => c.id), ["poweroff", "reboot"], "Exit to Kodi is not offered");
+  assert.deepEqual(choicesFor(all).map((c) => c.id), ["poweroff", "reboot"]);
   assert.deepEqual(choicesFor(["reboot"]).map((c) => c.id), ["reboot"]);
 });
 

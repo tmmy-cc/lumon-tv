@@ -34,7 +34,7 @@ const KEY_CONTEXT_MENU: u16 = 438;
 const KEY_OK: u16 = 0x160;
 const BTN_SOUTH: u16 = 0x130;
 const BTN_EAST: u16 = 0x131;
-/// The top and left face buttons open the context menu of an item (the key `c`, as in Kodi).
+/// The top and left face buttons open the context menu of an item (the key `c`).
 const BTN_NORTH: u16 = 0x133;
 const BTN_WEST: u16 = 0x134;
 const BTN_SELECT: u16 = 0x13a;

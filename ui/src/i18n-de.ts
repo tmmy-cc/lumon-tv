@@ -13,8 +13,8 @@ export const de: Record<string, string> = {
   "Forgets where you stopped.": "Vergisst, wo du aufgehört hast.", "Shows the title as unwatched again.": "Zeigt den Titel wieder als ungesehen.",
   "Shows the title as watched and drops its resume point.": "Zeigt den Titel als gesehen und löscht die Fortsetzungsposition.",
   // power
-  "Power": "Ein/Aus", "Power off": "Ausschalten", "Restart": "Neu starten", "Exit to Kodi": "Zu Kodi wechseln", "Switch the box off.": "Die Box ausschalten.", "Restart the box.": "Die Box neu starten.",
-  "Leave Lumon TV and start Kodi.": "Lumon TV verlassen und Kodi starten.", "Close this dialog.": "Diesen Dialog schließen.", "Shutting down…": "Fährt herunter…", "Restarting…": "Startet neu…", "Starting Kodi…": "Kodi startet…",
+  "Power": "Ein/Aus", "Power off": "Ausschalten", "Restart": "Neu starten", "Switch the box off.": "Die Box ausschalten.", "Restart the box.": "Die Box neu starten.",
+  "Close this dialog.": "Diesen Dialog schließen.", "Shutting down…": "Fährt herunter…", "Restarting…": "Startet neu…",
   "The server offers no power actions.": "Der Server bietet keine Energie-Aktionen an.",
   // player menus
   "Audio": "Ton", "Subtitles": "Untertitel", "Chapters": "Kapitel", "Information": "Informationen", "Sleep timer": "Einschlaf-Timer", "Player settings": "Player-Einstellungen",

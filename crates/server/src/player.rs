@@ -123,15 +123,6 @@ pub fn page_for(route: &str, id: &str, play_id: &str) -> String {
     format!("index.html?video=1&state={}", url_encode(&state.to_string()))
 }
 
-/// Asks the display owner for a mode: the file holds the mode on the first line, the page to load on the
-/// second, the Dolby Vision state ("", "rpu" or "layered") on the third and whether HDR10+ is output (0 or 1) on the fourth.
-pub fn write_mode_request(path: &std::path::Path, mode: &str, page: &str, dv: &str, hdr10_plus: bool) {
-    let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, format!("{mode}\n{page}\n{dv}\n{}\n", hdr10_plus as u8)).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
-}
-
 /// Whether a profile 7 file is converted to profile 8.1: when the user chose it, and always when the display does not support Dolby
 /// Vision. Keeping both layers needs the Dolby Vision engine on a display that takes it; on one that does not the decoder
 /// stops draining after the first frames and the picture goes black.
@@ -148,7 +139,6 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
     let lifecycle = app.lifecycle.clone();
     let _one_at_a_time = lifecycle.lock().await;
     let player = app.player.clone();
-    let mode_request = app.mode_request.clone();
     let shell = app.shell.clone();
     let dv_state = app.dv_state.clone();
     let default_mode = app.default_mode.clone();
@@ -214,17 +204,7 @@ pub async fn play(State(app): State<App>, Json(request): Json<PlayRequest>) -> R
             });
             Some(aml::ModeControl { current_dv, request })
         } else {
-            mode_request.map(|path| {
-                let page = page_for("player", &id, &play_id);
-                let state = dv_state.clone();
-                let current_dv = dv_state.lock().unwrap().clone();
-                let request: aml::ModeRequest = Box::new(move |mode: &str, dv: &str| {
-                    *state.lock().unwrap() = dv.to_string();
-                    write_mode_request(&path, mode, &page, dv, hdr10_plus);
-                    false
-                });
-                aml::ModeControl { current_dv, request }
-            })
+            None
         };
         *slot = Some(aml::Player::start(source, on_mode, options));
         status_json(&slot)
@@ -245,7 +225,7 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
     let _one_at_a_time = lifecycle.lock().await;
     *app.sleep_at.lock().unwrap() = None;
     let player = app.player.clone();
-    let (mode_request, shell, default_mode, dv_state) = (app.mode_request.clone(), app.shell.clone(), app.default_mode.clone(), app.dv_state.clone());
+    let (shell, default_mode, dv_state) = (app.shell.clone(), app.default_mode.clone(), app.dv_state.clone());
     let id = app.last_played.lock().unwrap().clone();
     let hdr10_plus = app.settings.read().unwrap().hdr10_plus;
     let state = app.clone();
@@ -259,7 +239,7 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
         if let Some(mut old) = old {
             old.stop();
         }
-        if shell.is_some() || mode_request.is_some() {
+        if shell.is_some() {
             let current = std::fs::read_to_string("/sys/class/display/mode").unwrap_or_default();
             let current = current.trim();
             let mut dv = dv_state.lock().unwrap();
@@ -273,8 +253,6 @@ pub async fn stop_playback(app: &App) -> Result<(), StatusCode> {
                     if !shell.switch_live(&default_mode, "", hdr10_plus) {
                         shell.request_mode(&default_mode, &page, "", hdr10_plus);
                     }
-                } else if let Some(path) = mode_request {
-                    write_mode_request(&path, &default_mode, &page, "", hdr10_plus);
                 }
                 dv.clear();
             }
@@ -451,9 +429,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_episode_that_is_not_in_the_library_plays_when_jellyfin_is_configured() {
-        let mut app = crate::tests::fixture_app(None);
+        let app = crate::tests::fixture_app(None);
         *app.client.write().unwrap() = Some(jellyfin::Client::new("http://127.0.0.1:9", "tok", "user"));
-        app.mode_request = None;
         let router = crate::router(app.clone(), &std::env::temp_dir());
         let (status, json) = crate::tests::post_json(router.clone(), "/api/play", r#"{"id":"episode-1","detailId":"series-1"}"#).await;
         assert_eq!(status, StatusCode::OK);
@@ -469,15 +446,6 @@ mod tests {
         assert!(page.contains("%22route%22%3A%22player%22") && page.contains("%22playId%22%3A%22ep1%22"), "{page}");
         assert!(!page.contains(' ') && !page.contains('"'));
         assert!(page_for("detail", "abc", "").contains("%22route%22%3A%22detail%22"));
-    }
-
-    #[test]
-    fn a_mode_request_holds_the_mode_and_the_page_and_replaces_the_file_whole() {
-        let path = std::env::temp_dir().join(format!("lumon-mode-{}", std::process::id()));
-        write_mode_request(&path, "2160p24hz", "index.html?x=1", "layered", false);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2160p24hz\nindex.html?x=1\nlayered\n0\n");
-        assert!(!path.with_extension("tmp").exists());
-        let _ = std::fs::remove_file(path);
     }
 }
 

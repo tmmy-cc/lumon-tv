@@ -1186,7 +1186,7 @@ function UsersDialog({ s }: { s: State }) {
   );
 }
 
-/** Power off, restart or leave for Kodi. */
+/** Power off or restart. */
 function PowerDialog({ s }: { s: State }) {
   const glass = glassArt(s);
   const kind = glassKind(glass, dialogOverVideo(s));
@@ -1194,7 +1194,7 @@ function PowerDialog({ s }: { s: State }) {
   const busy = s.powerChosen ? powerChoices.find((c) => c.id === s.powerChosen) : undefined;
   // as tall as its rows (Back closes it)
   const height = 140 + Math.max(1, list.length) * 104 - 12 + 48 + (busy || !list.length ? 60 : 0);
-  const messages: Record<string, string> = { poweroff: t("Shutting down…"), reboot: t("Restarting…"), kodi: t("Starting Kodi…") };
+  const messages: Record<string, string> = { poweroff: t("Shutting down…"), reboot: t("Restarting…") };
   return (
     <div className="dialog-layer">
       <div className="dialog-scrim" />
