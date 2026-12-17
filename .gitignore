@@ -13,3 +13,6 @@ result
 
 # the pictures and reports of tools/wpe/check-render.sh
 tools/wpe/results/
+
+# Python bytecode of the tools
+__pycache__/
