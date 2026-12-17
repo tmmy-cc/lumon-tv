@@ -600,7 +600,7 @@ const SND_PCM_FORMAT_S16_LE: c_int = 2;
 const SND_PCM_ACCESS_RW_INTERLEAVED: c_int = 3;
 const SND_PCM_STATE_PREPARED: c_int = 2;
 const SND_PCM_STATE_RUNNING: c_int = 3;
-/// The buffer of the card in microseconds, as in Kodi's ALSA sink.
+/// The buffer of the card in microseconds.
 const BUFFER_US: c_uint = 200_000;
 
 /// IEC 958 channel status code of a sampling rate (AES3 byte), as the "hdmi" device takes it.
@@ -693,7 +693,7 @@ impl Api {
         }
     }
 
-    /// Sets enumerated controls of the card (name and item number), as the Kodi sink does before it opens the
+    /// Sets enumerated controls of the card (name and item number), before the sink opens the
     /// device. A control that is not there is skipped.
     fn set_controls(&self, card: &str, controls: &[(&str, u32)]) -> Result<()> {
         unsafe {
@@ -776,7 +776,7 @@ impl Alsa {
         }
         let rate = kind.link_rate();
         let device = match kind {
-            // the eight-channel link of the card, the device that Kodi's "surround71" leads to
+            // the eight-channel link of the card, the device the "surround71" ALSA name leads to
             AudioKind::TrueHd { .. } | AudioKind::DtsHd { .. } => std::env::var("LUMON_ALSA_TDM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
             AudioKind::Pcm { .. } | AudioKind::Decoded { .. } => std::env::var("LUMON_ALSA_PCM").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "hw:CARD=AMLAUGESOUND,DEV=3".to_string()),
             _ => passthrough_device(rate),

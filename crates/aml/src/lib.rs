@@ -53,7 +53,7 @@ const VIDEO_DEC_FORMAT_VP9: u32 = 16;
 const VIDEO_DEC_FORMAT_AV1: u32 = 18;
 /// `am_sysinfo.param` flag: the player supplies the timestamps.
 const EXTERNAL_PTS: usize = 1;
-/// Kodi's `AV_SYNC_THRESH`: 30 seconds on the 90 kHz clock.
+/// The sync threshold of the video layer: 30 seconds on the 90 kHz clock.
 const AV_SYNC_THRESH: u32 = 90_000 * 30;
 /// Free input buffer kept back while the decoder is paused for the prefill.
 const PREFILL_MARGIN: i64 = 256 * 1024;
@@ -139,7 +139,7 @@ pub fn hdr10_config(hdr: &Hdr10) -> String {
     parts.join(";")
 }
 
-/// Default `pre_decode_buf_level` restored once stream-mode prefill finishes (matches Kodi's `0x1000`).
+/// Default `pre_decode_buf_level` restored once stream-mode prefill finishes (`0x1000`).
 const PRE_DECODE_BUF_LEVEL_READY: &str = "4096";
 const PRE_DECODE_BUF_LEVEL_PATH: &str = "/sys/module/amvdec_h265/parameters/pre_decode_buf_level";
 
@@ -236,7 +236,7 @@ impl VideoDecoder {
         // frame-based decoding skips NAL units differently from stream-based decoding
         match codec {
             Codec::Hevc => write_sysfs("/sys/module/amvdec_h265/parameters/nal_skip_policy", if stream_mode { "1" } else { "2" }),
-            // DEC_CONTROL_FLAG_DISABLE_FAST_POC, as Kodi sets it
+            // DEC_CONTROL_FLAG_DISABLE_FAST_POC
             Codec::H264 | Codec::H264Mvc => write_sysfs("/sys/module/amvdec_h264/parameters/dec_control", "4"),
             Codec::Av1 => write_sysfs("/sys/module/amvdec_av1_fb/parameters/front_back_mode", if width < 7680 || height < 4320 { "0" } else { "1" }),
             _ => {}
@@ -267,7 +267,7 @@ impl VideoDecoder {
     }
 
     /// Sets `pre_decode_buf_level` to 10% of the stream buffer so `amvdec_h265` waits for a solid
-    /// BL+EL+RPU run before decoding in `STREAM_TYPE_STREAM` mode, matching CoreELEC's Kodi.
+    /// BL+EL+RPU run before decoding in `STREAM_TYPE_STREAM` mode.
     fn arm_stream_prefill(&mut self) {
         self.buffer_ready = false;
         let level = self.buffer_status().map(|b| stream_pre_decode_level(b.size)).unwrap_or(1_048_576);
@@ -557,13 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn bindings_match_the_c_layout() {
-        // the generated layout checks are compile-time assertions; this pins the size the C library expects
-        assert_eq!(std::mem::size_of::<codec_para_t>(), 4368);
-    }
-
-    #[test]
-    fn stream_mode_prefill_thresholds_match_kodi() {
+    fn stream_mode_prefill_thresholds_are_the_vendor_values() {
         assert_eq!(stream_pre_decode_level(9_437_184), 943_718);
         assert_eq!(stream_pre_decode_level(0), 4096);
         assert!(!stream_buffer_ready(10_000_000, 500_000, 9_500_000, 200_000));

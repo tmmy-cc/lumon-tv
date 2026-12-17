@@ -553,7 +553,7 @@ fn display_size(mode: &str) -> (u32, u32) {
 
 /// Sysfs settings changed for the length of a playback and put back afterwards.
 ///
-/// - `blackout_policy` 0 leaves the last frame on screen while the decoder is closed, as Kodi does around a reset.
+/// - `blackout_policy` 0 leaves the last frame on screen while the decoder is closed, around a reset.
 /// - `hdr_mute_frame` 0 stops the HDMI transmitter from muting the whole output (overlay included) for 20 frames
 ///   whenever the stream restarts, as a seek does. It is changed only once playback runs, so the mute still hides
 ///   the change of the HDR signalling at the start and, after `restore`, at the end.

@@ -3,7 +3,7 @@ name = "aml"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Amlogic hardware video decoder for CoreELEC"
+description = "Amlogic hardware video decoder"
 
 [dependencies]
 libloading = "0.8"

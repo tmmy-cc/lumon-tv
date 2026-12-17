@@ -5,13 +5,13 @@
 //! - [`Presenter`] chooses the refresh of the display at which a frame is handed to the video layer, so that the
 //!   frame is on the HDMI link when its sound is heard.
 //!
-//! This is the scheme of CoreELEC's Kodi for passed-through sound: the sound is never altered once it is heard and
+//! The sound is the master for passed-through sound: the sound is never altered once it is heard and
 //! the picture follows it.
 
 use std::time::{Duration, Instant};
 
 /// Refreshes from the release of a frame until it is scanned out: the video layer takes it at the next refresh and
-/// shows it one later (`PLANE_PRESENT_VSYNCS` in Kodi's RendererAML.cpp).
+/// shows it one later (`PLANE_PRESENT_VSYNCS`).
 const PRESENT_REFRESHES: f64 = 2.0;
 /// A cadence that is off by more than this many refreshes is corrected. The part above one half keeps timestamps
 /// that fall between two refreshes from alternating between them.
