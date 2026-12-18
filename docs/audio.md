@@ -11,8 +11,9 @@ the position of the card, which the picture follows.
 | DTS core | one frame per burst of 2048, 4096 or 8192 bytes; a DTS-HD extension is left out | stereo, sample rate | same |
 | Dolby TrueHD, Atmos in it | MAT frames of 61424 bytes with timing codes and padding, burst of 61440 bytes | eight channels, 192 kHz | same |
 
-Not done: DTS-HD MA and DTS:X (the core plays), sound that is not passed through (AAC, FLAC, PCM and
-what the receiver or the settings refuse). A file with only such tracks plays without sound.
+Decoded sound (AAC, FLAC, PCM and the formats the receiver or the settings refuse) goes through `lavc_audio.rs`, with downmix and night mode.
+
+DTS-HD MA and DTS:X have a packer (`pack_dtshd`: IEC 61937-5 type 4, a 32768-byte burst at 192 kHz, eight channels). It is not checked against FFmpeg's output, as the other packers are, and a track is taken as DTS-HD only when its name contains "hd" or "dts:x"; any other track plays as the DTS core.
 
 ## The card
 
@@ -55,12 +56,8 @@ The sound is the master, as usual for passed-through sound; the picture follows 
 - **Receiver delay.** Per format, in milliseconds (Settings > Audio): how much later than on the link the sound is heard,
   less the delay of the display. A plus shows the picture later.
 
-| Format | Default | Comes from |
-|--------|---------|------------|
-| Dolby Digital | 250 ms | in step by eye with the test clip |
-| Dolby Digital Plus | 250 ms | same as Dolby Digital |
-| DTS | -50 ms | by eye with the test clip |
-| Dolby TrueHD | 100 ms | by ear |
+The delay of every format is 0 by default. Earlier builds shipped values set by eye and by ear (Dolby Digital 250 ms, DTS -50 ms,
+TrueHD 100 ms); none of them was measured, and the receiver of the developer cannot report its latency.
 
 The EDID of the receiver (DENON-AVRHD) has no latency fields: bits 7 and 6 of byte 8 of the HDMI block are 0 and
 `lipsync_cap` reads `0, 0`, so the delays cannot be read from it.
