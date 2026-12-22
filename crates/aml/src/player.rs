@@ -138,22 +138,15 @@ impl AudioOptions {
     }
 }
 
-/// Whether a DTS track is DTS-HD, and then whether it is the High Resolution kind (`Some(true)`) or Master Audio and DTS:X
-/// (`Some(false)`). `None` for the plain DTS core.
-fn dts_hd_of(t: &AudioInfo) -> Option<bool> {
+/// Whether a DTS track is DTS-HD (Master Audio, DTS:X or High Resolution): what its packets say (`probe_dts`), else, for a
+/// track that was not probed, what its name says.
+fn is_dts_hd(t: &AudioInfo) -> bool {
     match t.dts_ext {
-        DtsExtension::Lossless => return Some(false),
-        DtsExtension::HighRes => return Some(true),
-        DtsExtension::None => {}
-    }
-    // not probed: the name of the track
-    let name = t.name.as_deref()?.to_lowercase();
-    if name.contains("hra") || name.contains("high res") {
-        Some(true)
-    } else if name.contains("hd") || name.contains("dts:x") {
-        Some(false)
-    } else {
-        None
+        DtsExtension::Lossless | DtsExtension::HighRes => true,
+        DtsExtension::None => t.name.as_deref().is_some_and(|n| {
+            let n = n.to_lowercase();
+            n.contains("hd") || n.contains("dts:x") || n.contains("hra")
+        }),
     }
 }
 
@@ -193,7 +186,7 @@ pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
         "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
         "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
         // DTS-HD is what the packets say (`probe_dts`); the name of the track is the guess where they were not looked at
-        "A_DTS" if options.dts_hd && dts_hd_of(t).is_some() => Some(AudioKind::DtsHd { sample_rate: t.sample_rate, high_res: dts_hd_of(t) == Some(true) }),
+        "A_DTS" if options.dts_hd && is_dts_hd(t) => Some(AudioKind::DtsHd { sample_rate: t.sample_rate }),
         "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
         "A_TRUEHD" if options.truehd => Some(AudioKind::TrueHd { sample_rate: t.sample_rate }),
         codec => {
@@ -1227,20 +1220,20 @@ mod tests {
     fn a_dts_track_is_dts_hd_when_its_packets_say_so_whatever_its_name() {
         let all = AudioOptions { dts: true, dts_hd: true, ..AudioOptions::default() };
         let dts = |name: Option<&str>, ext: DtsExtension| AudioInfo { name: name.map(str::to_string), dts_ext: ext, ..track(1, "A_DTS", 8, true) };
+        let hd = AudioKind::DtsHd { sample_rate: 48000 };
+        let core = AudioKind::Dts { sample_rate: 48000 };
         let kind = |t: &AudioInfo| audio_kind(t, all);
-        assert_eq!(kind(&dts(None, DtsExtension::Lossless)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: false }), "MA and DTS:X without a name");
-        assert_eq!(kind(&dts(None, DtsExtension::HighRes)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: true }), "High Resolution without a name");
-        assert_eq!(kind(&dts(None, DtsExtension::None)), Some(AudioKind::Dts { sample_rate: 48000 }), "the core");
-        // the packets win over a name that says otherwise
-        assert_eq!(kind(&dts(Some("DTS-HD MA 7.1"), DtsExtension::HighRes)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: true }));
+        assert_eq!(kind(&dts(None, DtsExtension::Lossless)), Some(hd), "MA and DTS:X without a name");
+        assert_eq!(kind(&dts(None, DtsExtension::HighRes)), Some(hd), "High Resolution without a name");
+        assert_eq!(kind(&dts(None, DtsExtension::None)), Some(core), "the core");
         // a track that was not probed keeps the guess by name
-        assert_eq!(kind(&dts(Some("DTS-HD MA 5.1 @ 2082 kbps"), DtsExtension::None)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: false }));
-        assert_eq!(kind(&dts(Some("DTS:X"), DtsExtension::None)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: false }));
-        assert_eq!(kind(&dts(Some("DTS-HD HRA 7.1"), DtsExtension::None)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: true }));
-        assert_eq!(kind(&dts(Some("Surround"), DtsExtension::None)), Some(AudioKind::Dts { sample_rate: 48000 }));
+        assert_eq!(kind(&dts(Some("DTS-HD MA 5.1 @ 2082 kbps"), DtsExtension::None)), Some(hd));
+        assert_eq!(kind(&dts(Some("DTS:X"), DtsExtension::None)), Some(hd));
+        assert_eq!(kind(&dts(Some("DTS-HD HRA 7.1"), DtsExtension::None)), Some(hd));
+        assert_eq!(kind(&dts(Some("Surround"), DtsExtension::None)), Some(core));
         // the setting that keeps DTS-HD away from the receiver
         let no_hd = AudioOptions { dts: true, dts_hd: false, ..AudioOptions::default() };
-        assert_eq!(audio_kind(&dts(None, DtsExtension::Lossless), no_hd), Some(AudioKind::Dts { sample_rate: 48000 }));
+        assert_eq!(audio_kind(&dts(None, DtsExtension::Lossless), no_hd), Some(core));
     }
 
     fn track(n: u64, codec: &str, channels: u32, default: bool) -> AudioInfo {

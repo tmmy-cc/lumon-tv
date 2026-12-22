@@ -21,7 +21,7 @@ Whether a DTS track is DTS-HD is read from its packets, not from its name (`prob
 
 Before the device opens, the mixer controls are set for the S7D as follows:
 `HDMITX Audio Source Select` (Spdif_b for Dolby Digital, Dolby Digital Plus and DTS; Tdm_B for TrueHD)
-and the codec of `Audio spdif_b format`, `Audio I2S to HDMITX Format` and `Audio spdif format` (item 2 Dolby Digital, 3 DTS, 4 Dolby Digital Plus, 7 Dolby TrueHD, 8 DTS-HD MA; item 5 is the high-resolution DTS-HD, which a receiver does not accept for DTS-HD MA). The
+and the codec of `Audio spdif_b format`, `Audio I2S to HDMITX Format` and `Audio spdif format` (item 2 Dolby Digital, 3 DTS, 4 Dolby Digital Plus, 7 Dolby TrueHD, 8 DTS-HD MA; item 5, which the kernel names DTS-HD, gives no sound from a receiver for DTS-HD MA, DTS:X or High Resolution: all three take 8). The
 channel status comes from the device name (`AES0=0x06,AES1=0x82,AES2=0x00,AES3=0x02` for 48 kHz,
 `0x0e` for 192 kHz). TrueHD opens `hw:CARD=AMLAUGESOUND,DEV=3` (TDM-B). When the playback ends the controls are set back
 to stereo PCM on Spdif_b.
