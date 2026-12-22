@@ -46,7 +46,7 @@ kernel's own `/dev/amstream_*` interface. The box runs a read-only NixOS image w
 
 | Path | Content |
 |------|---------|
-| `crates/jellyfin` | Jellyfin client (`ureq`): sign-in, mapping of API items to the UI's data shape (tracks, Dolby Vision profile, Atmos, ids, episodes, cast and crew, media segments), images, and `Library::sync`: items saved since the last run plus reconciliation of removals against the full id list |
+| `crates/jellyfin` | Jellyfin client (`ureq`, checked against Jellyfin 12.4.0; the token goes in the `Authorization` header, the only place Jellyfin 12 accepts it): sign-in, mapping of API items to the UI's data shape (tracks, Dolby Vision profile, Atmos, ids, episodes, cast and crew, media segments), images, and `Library::sync`: items saved since the last run plus reconciliation of removals against the full id list |
 | `crates/ratings` | IMDb, Rotten Tomatoes and Metacritic scores from OMDb with a file cache; the scores of TV shows, which OMDb lacks, from MDBList after a sign-in with the phone |
 | `crates/server` | `lumon-server` (axum): serves the built UI, the library (`/api/rows`, `/api/item/:id`, `/art/:id/:file`), playback (`/api/play`, `/api/pause`, `/api/seek`, `/api/stop`, `/api/player`), the settings and what the display supports (`/api/settings`, `/api/display`, `/api/audio`), the Jellyfin and MDBList accounts, users, ratings, power, locale, and the phone remote's `/remote/`, `/api/key`, `/api/text`, `/api/remote`; HDMI-CEC volume and TV power over `/dev/aocec`; supervises `lumon-shell`; see [docs/library.md](docs/library.md), [docs/remote.md](docs/remote.md), [docs/input.md](docs/input.md) and [docs/locale.md](docs/locale.md) |
 | `crates/aml` | Amlogic hardware decoder through the kernel's `/dev/amstream_*` and `/dev/amvideo` interface, the frame queue of `/dev/video10`, demuxing (Matroska, MP4, AVI, MPEG-TS/PS, FLV, Ogg, ASF), display mode, HDR and Dolby Vision signalling, seeking, passthrough of Dolby Digital, Dolby Digital Plus, DTS and Dolby TrueHD, and `aml-play`; see [docs/aml-playback.md](docs/aml-playback.md) and [docs/audio.md](docs/audio.md) |
@@ -102,7 +102,7 @@ HDMI-CEC volume, switching the TV on at start and standby at power off are setti
 
 ## Tests
 
-`cargo test --workspace` has 364 Rust tests (aml 132, jellyfin 34, server 91, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 68 tests of
+`cargo test --workspace` has 365 Rust tests (aml 133, jellyfin 34, server 91, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 68 tests of
 the text entry, the details marks, the player prompts, the keyboard and the power dialog. They cover the IEC 61937
 packers against FFmpeg's output, the audio thread with a fake sound card, the clock and the frame release, the demuxers and the player's
 track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb and MDBList clients (the key never in an error),
