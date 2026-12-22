@@ -107,8 +107,15 @@ pub fn pack_dtshd(frame: &[u8]) -> Option<Vec<u8>> {
     payload.extend_from_slice(&DTSHD_HDR);
     payload.extend_from_slice(&(frame.len() as u16).to_be_bytes());
     payload.extend_from_slice(frame);
-    // IEC 61937-5 specifies Pd (length_code) in BYTES for DTS-HD (unlike AC-3/DTS core which use bits).
-    burst(DTSHD_BURST, TYPE_DTSHD_4, payload.len() as u16, &payload)
+    burst(DTSHD_BURST, TYPE_DTSHD_4, dtshd_length_code(payload.len())?, &payload)
+}
+
+/// Pd of a DTS-HD burst, in BYTES (unlike AC-3 and the DTS core, which count bits): the payload, padded so that the
+/// preamble and the payload together are a multiple of 16 bytes. FFmpeg's spdif muxer, which receivers are tested
+/// with, writes exactly this: a 2080-byte access unit gives 2104, not 2092. The padding itself is the zero fill.
+fn dtshd_length_code(payload_len: usize) -> Option<u16> {
+    let length = (payload_len + 8).next_multiple_of(16) - 8;
+    (length + 8 <= DTSHD_BURST).then_some(length as u16)
 }
 
 /// Size of one burst of a MAT frame, in bytes.
@@ -541,6 +548,23 @@ mod tests {
         let burst = pack_dtshd(&frame).expect("valid DTS-HD HBR burst");
         assert_eq!(burst.len(), DTSHD_BURST);
         let words: Vec<u16> = burst[..8].chunks(2).map(|w| u16::from_le_bytes([w[0], w[1]])).collect();
-        assert_eq!(words, [SYNC_PA, SYNC_PB, TYPE_DTSHD_4, (12 + frame.len()) as u16]);
+        // 12 bytes of header and the 14-byte unit make 26; with the 8-byte preamble 34, padded to 48: Pd = 40
+        assert_eq!(words, [SYNC_PA, SYNC_PB, TYPE_DTSHD_4, 40]);
+    }
+
+    /// Lengths measured on the German track of a DTS-HD MA 5.1 film with `ffmpeg -c copy -dtshd_rate 768000 -f spdif`:
+    /// the access unit size and the Pd that FFmpeg wrote for it. They were the only bytes in which 400 bursts of this
+    /// packer differed from FFmpeg's.
+    #[test]
+    fn dtshd_length_code_is_what_ffmpeg_writes() {
+        for (unit, pd) in [(2080, 2104), (2740, 2760), (2744, 2760), (2752, 2776), (2756, 2776), (2760, 2776), (2768, 2792), (2776, 2792), (2784, 2808), (2792, 2808)] {
+            let frame = vec![0x7F; unit];
+            let burst = pack_dtshd(&frame).expect("valid DTS-HD HBR burst");
+            assert_eq!(u16::from_le_bytes([burst[6], burst[7]]), pd, "unit of {unit} bytes");
+            assert_eq!((pd as usize + 8) % 16, 0);
+        }
+        // the largest unit that still fits a burst, and one that does not
+        assert!(pack_dtshd(&vec![0x7F; DTSHD_BURST - 8 - 12 - 8]).is_some());
+        assert!(pack_dtshd(&vec![0x7F; DTSHD_BURST - 8 - 12 + 1]).is_none());
     }
 }

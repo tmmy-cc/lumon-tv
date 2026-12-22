@@ -13,7 +13,7 @@ the position of the card, which the picture follows.
 
 Decoded sound (AAC, FLAC, PCM and the formats the receiver or the settings refuse) goes through `lavc_audio.rs`, with downmix and night mode.
 
-DTS-HD MA and DTS:X have a packer (`pack_dtshd`: IEC 61937-5 type 4, a 32768-byte burst at 192 kHz, eight channels). It is not checked against FFmpeg's output, as the other packers are, and a track is taken as DTS-HD only when its name contains "hd" or "dts:x"; any other track plays as the DTS core.
+DTS-HD MA and DTS:X have a packer (`pack_dtshd`: IEC 61937-5 type 4, a 32768-byte burst at 192 kHz, eight channels). It is checked against FFmpeg's output (`-dtshd_rate 768000 -f spdif`) on 400 bursts of a DTS-HD MA 5.1 track, byte for byte, but only in that one respect: whether a receiver plays it is not tested on every model. A track is taken as DTS-HD only when its name contains "hd" or "dts:x"; any other track plays as the DTS core.
 
 ## The card
 
