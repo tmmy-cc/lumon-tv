@@ -102,7 +102,7 @@ HDMI-CEC volume, switching the TV on at start and standby at power off are setti
 
 ## Tests
 
-`cargo test --workspace` has 366 Rust tests (aml 134, jellyfin 34, server 91, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 68 tests of
+`cargo test --workspace` has 368 Rust tests (aml 136, jellyfin 34, server 91, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 68 tests of
 the text entry, the details marks, the player prompts, the keyboard and the power dialog. They cover the IEC 61937
 packers against FFmpeg's output, the audio thread with a fake sound card, the clock and the frame release, the demuxers and the player's
 track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb and MDBList clients (the key never in an error),
