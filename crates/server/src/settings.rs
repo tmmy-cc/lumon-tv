@@ -307,7 +307,7 @@ mod tests {
             jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into(), token_user: Some("u".into()) }),
             omdb_key: Some(Secret("omdb".into())),
             mdblist: Some(ratings::mdblist::Tokens { access_token: "a".into(), refresh_token: "r".into(), expires_at: 1 }),
-            seerr: Some(crate::seerr::Account { url: "https://s".into(), key: Secret("k".into()), user_id: Some(2) }),
+            seerr: Some(crate::seerr::Account { url: "https://s".into(), key: Secret("k".into()), user_id: Some(2), users: Default::default() }),
         };
         stored.save(&path).unwrap();
         assert_eq!(Stored::load(&path), stored);

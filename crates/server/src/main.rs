@@ -146,6 +146,10 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/seerr/title/:kind/:id", get(seerr::title))
         .route("/api/seerr/requests", get(seerr::requests))
         .route("/api/seerr/request", post(seerr::create_request))
+        .route("/api/seerr/request/:id/cancel", post(seerr::cancel_request))
+        .route("/api/seerr/request/:id/retry", post(seerr::retry_request))
+        .route("/api/seerr/targets", get(seerr::targets))
+        .route("/api/seerr/test", post(seerr::test))
         .route("/api/seerr/img/:size/:file", get(seerr::image))
         .route("/api/power", get(power::get).post(power::post))
         .route("/api/play", post(player::play))
@@ -485,7 +489,7 @@ async fn main() {
         power: power::Commands::from_env(),
         cec: cec_handle,
         mdblist: mdblist::State::new(env("LUMON_MDBLIST_CLIENT_ID"), env("LUMON_MDBLIST_BASE"), stored.mdblist.clone()),
-        seerr: seerr::State::new(stored.seerr.clone().or_else(|| Some(seerr::Account { url: seerr::normalize_url(&env("SEERR_URL")?)?, key: settings::Secret(env("SEERR_KEY")?), user_id: None })), env("LUMON_TMDB_IMAGE_BASE")),
+        seerr: seerr::State::new(stored.seerr.clone().or_else(|| Some(seerr::Account { url: seerr::normalize_url(&env("SEERR_URL")?)?, key: settings::Secret(env("SEERR_KEY")?), user_id: None, users: Default::default() })), env("LUMON_TMDB_IMAGE_BASE")),
         library,
         client,
         credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
