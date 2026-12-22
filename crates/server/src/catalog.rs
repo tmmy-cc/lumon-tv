@@ -220,9 +220,10 @@ fn from_jellyfin(client: &Client, id: &str, kinds: &[&'static str], width: u32) 
     Ok(None)
 }
 
-/// How many bytes the art folders may take together. The data partition of the box is 230 MB and also holds the
-/// library copy, the ratings and the settings.
-const ART_BUDGET: u64 = 128 * 1024 * 1024;
+/// How many bytes the art folders may take together. The data partition of the box (8 GiB, grown from the 256 MiB of the
+/// image at the first start, see docs/nixos-image.md) also holds the library copy, the ratings and the settings, together
+/// under a megabyte. The art of the 200 titles of a library is about 230 MB.
+const ART_BUDGET: u64 = 1024 * 1024 * 1024;
 
 /// Removes the folders of other items, the oldest first, until the art takes at most `keep` bytes.
 fn trim_art(dir: &FsPath, except: &str, keep: u64) {

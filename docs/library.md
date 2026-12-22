@@ -34,7 +34,7 @@ live).
 fetched from Jellyfin on first use (`Primary`; `Thumb`, else `Backdrop`, else `Primary`;
 `Backdrop`, else `Primary`; `Logo`) into `LUMON_ART/<id>/` and served from there afterwards. When the
 item changes on the server its folder is emptied. An image the server does not have is not asked for
-again for a day, and the art that comes with the UI (`ui/public/art`) stands in for it. The folders keep to 128 MiB
+again for a day, and the art that comes with the UI (`ui/public/art`) stands in for it. The folders keep to 1 GiB
 together: before a new image is written the folders of the items unused for longest are removed, and an image that
 cannot be written is served without being kept. Without
 `LUMON_ART` or without an account only the bundled art is served.
