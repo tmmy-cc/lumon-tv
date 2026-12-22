@@ -591,6 +591,7 @@ dependencies = [
  "tokio-stream",
  "tower",
  "tower-http",
+ "ureq",
 ]
 
 [[package]]

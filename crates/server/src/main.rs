@@ -17,6 +17,7 @@
 //!   LUMON_RATINGS   file the IMDb, Rotten Tomatoes and Metacritic scores are kept in
 //!   OMDB_KEY        OMDb key for those scores (the settings file takes precedence)
 //!   LUMON_MDBLIST_CLIENT_ID   the app as registered with MDBList: offers the sign-in for the scores of TV shows
+//!   SEERR_URL, SEERR_KEY   the Seerr address and API key (the settings file takes precedence); LUMON_TMDB_IMAGE_BASE replaces image.tmdb.org in tests
 //!   LUMON_POWER_OFF, LUMON_POWER_REBOOT   commands of the shutdown dialog
 //!   LUMON_PLAY_FILE file the Play action plays for every item when Jellyfin is not configured
 //!   LUMON_PLAY_FILE_FORCE   play that file even when Jellyfin is configured
@@ -34,6 +35,7 @@ mod progress;
 mod power;
 mod remote;
 mod rows;
+mod seerr;
 mod settings;
 mod users;
 mod shell;
@@ -56,7 +58,7 @@ impl App {
     /// Writes the settings and the Jellyfin account to the settings file, if there is one.
     pub fn persist(&self) -> std::io::Result<()> {
         match &self.settings_path {
-            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone(), omdb_key: self.omdb_key.read().unwrap().clone(), mdblist: self.mdblist.tokens.read().unwrap().clone() }.save(path),
+            Some(path) => settings::Stored { settings: self.settings.read().unwrap().clone(), jellyfin: self.credentials.read().unwrap().clone(), omdb_key: self.omdb_key.read().unwrap().clone(), mdblist: self.mdblist.tokens.read().unwrap().clone(), seerr: self.seerr.account.read().unwrap().clone() }.save(path),
             None => Ok(()),
         }
     }
@@ -118,6 +120,8 @@ pub struct App {
     pub cec: cec::CecHandle,
     /// The MDBList account and a sign-in that waits for the user.
     pub mdblist: mdblist::State,
+    /// The Seerr account and what is kept of its answers.
+    pub seerr: seerr::State,
 }
 
 pub fn router(app: App, web: &Path) -> Router {
@@ -134,6 +138,15 @@ pub fn router(app: App, web: &Path) -> Router {
         .route("/api/mdblist/cancel", post(mdblist::cancel))
         .route("/api/mdblist/logout", post(mdblist::logout))
         .route("/api/mdblist/qr.svg", get(mdblist::qr))
+        .route("/api/seerr", get(seerr::status))
+        .route("/api/seerr/key", post(seerr::set_key))
+        .route("/api/seerr/forget", post(seerr::forget))
+        .route("/api/seerr/discover", get(seerr::discover))
+        .route("/api/seerr/search", get(seerr::search))
+        .route("/api/seerr/title/:kind/:id", get(seerr::title))
+        .route("/api/seerr/requests", get(seerr::requests))
+        .route("/api/seerr/request", post(seerr::create_request))
+        .route("/api/seerr/img/:size/:file", get(seerr::image))
         .route("/api/power", get(power::get).post(power::post))
         .route("/api/play", post(player::play))
         .route("/api/pause", post(player::pause))
@@ -472,6 +485,7 @@ async fn main() {
         power: power::Commands::from_env(),
         cec: cec_handle,
         mdblist: mdblist::State::new(env("LUMON_MDBLIST_CLIENT_ID"), env("LUMON_MDBLIST_BASE"), stored.mdblist.clone()),
+        seerr: seerr::State::new(stored.seerr.clone().or_else(|| Some(seerr::Account { url: seerr::normalize_url(&env("SEERR_URL")?)?, key: settings::Secret(env("SEERR_KEY")?), user_id: None })), env("LUMON_TMDB_IMAGE_BASE")),
         library,
         client,
         credentials: Arc::new(RwLock::new(stored.jellyfin.clone())),
@@ -595,6 +609,7 @@ pub(crate) mod tests {
             power: power::Commands::default(),
             cec: cec::CecHandle::noop(),
             mdblist: mdblist::State::new(None, None, None),
+            seerr: seerr::State::new(None, None),
         }
     }
 

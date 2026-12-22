@@ -140,6 +140,9 @@ pub struct Stored {
     /// The tokens of the MDBList account the Rotten Tomatoes and Metacritic scores of TV shows are fetched with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mdblist: Option<ratings::mdblist::Tokens>,
+    /// The Seerr address and API key the Requests screens use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seerr: Option<crate::seerr::Account>,
 }
 
 /// Marks a file whose receiver delays count from the sound card's position.
@@ -304,6 +307,7 @@ mod tests {
             jellyfin: Some(Credentials { url: "http://jf".into(), token: "tok".into(), user_id: "u".into(), user_name: "n".into(), token_user: Some("u".into()) }),
             omdb_key: Some(Secret("omdb".into())),
             mdblist: Some(ratings::mdblist::Tokens { access_token: "a".into(), refresh_token: "r".into(), expires_at: 1 }),
+            seerr: Some(crate::seerr::Account { url: "https://s".into(), key: Secret("k".into()), user_id: Some(2) }),
         };
         stored.save(&path).unwrap();
         assert_eq!(Stored::load(&path), stored);
