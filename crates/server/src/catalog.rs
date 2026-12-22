@@ -202,6 +202,7 @@ fn fetch_art(dir: &FsPath, client: &Client, saved: Option<&str>, id: &str, file:
         let _ = std::fs::write(&missing, b"");
         return Ok(None);
     };
+    trim_art(dir, id, ART_BUDGET.saturating_sub(bytes.len() as u64));
     let tmp = path.with_extension("part");
     if std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -217,6 +218,34 @@ fn from_jellyfin(client: &Client, id: &str, kinds: &[&'static str], width: u32) 
         }
     }
     Ok(None)
+}
+
+/// How many bytes the art folders may take together. The data partition of the box is 230 MB and also holds the
+/// library copy, the ratings and the settings.
+const ART_BUDGET: u64 = 128 * 1024 * 1024;
+
+/// Removes the folders of other items, the oldest first, until the art takes at most `keep` bytes.
+fn trim_art(dir: &FsPath, except: &str, keep: u64) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut folders = Vec::new();
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(files) = std::fs::read_dir(entry.path()) else { continue };
+        let size: u64 = files.flatten().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+        total += size;
+        if entry.file_name() != except {
+            folders.push((entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH), size, entry.path()));
+        }
+    }
+    folders.sort();
+    for (_, size, path) in folders {
+        if total <= keep {
+            break;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            total -= size;
+        }
+    }
 }
 
 fn image_response(bytes: Vec<u8>) -> Response {
@@ -585,6 +614,24 @@ mod tests {
         state.art_dir = Some(dir.clone());
         let (status, _, body) = get_bytes(router(state, &std::env::temp_dir()), "/art/a1/poster.jpg").await;
         assert_eq!((status, body.as_slice()), (StatusCode::OK, PNG));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_art_of_the_longest_unused_items_makes_room_and_the_item_in_hand_stays() {
+        let dir = temp_dir("art-trim");
+        let hour = Duration::from_secs(3600);
+        for (name, age) in [("old", 5), ("middle", 3), ("new", 1), ("busy", 9)] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("card.jpg"), [0u8; 100]).unwrap();
+            std::fs::File::open(dir.join(name)).unwrap().set_modified(SystemTime::now() - hour * age).unwrap();
+        }
+        trim_art(&dir, "busy", 250);
+        let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["busy", "new"], "old and middle go first; busy is the one being filled and stays");
+        trim_art(&dir, "busy", 1000);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "nothing goes while the art fits");
         let _ = std::fs::remove_dir_all(dir);
     }
 
