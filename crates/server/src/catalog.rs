@@ -177,7 +177,8 @@ fn sniff(bytes: &[u8]) -> &'static str {
 const MISSING_FOR: Duration = Duration::from_secs(24 * 3600);
 
 /// The image from the cache, or from Jellyfin into the cache. `Ok(None)` when the item has none.
-/// A change of the item on the server (its save time) empties its folder first.
+/// A change of the item on the server (its save time) empties its folder first. The cache is a
+/// convenience: an image that cannot be kept (a full disk) is served all the same.
 fn fetch_art(dir: &FsPath, client: &Client, saved: Option<&str>, id: &str, file: &str) -> Result<Option<Vec<u8>>, jellyfin::Error> {
     let Some((kinds, width)) = art_source(file) else { return Ok(None) };
     let folder = dir.join(id);
@@ -185,8 +186,9 @@ fn fetch_art(dir: &FsPath, client: &Client, saved: Option<&str>, id: &str, file:
     let current = saved.unwrap_or("");
     if std::fs::read_to_string(&stamp).map(|s| s != current).unwrap_or(true) {
         let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder)?;
-        std::fs::write(&stamp, current)?;
+        if std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&stamp, current)).is_err() {
+            return Ok(from_jellyfin(client, id, kinds, width)?.map(|(_, bytes)| bytes));
+        }
     }
     let path = folder.join(file);
     if let Ok(bytes) = std::fs::read(&path) {
@@ -196,15 +198,24 @@ fn fetch_art(dir: &FsPath, client: &Client, saved: Option<&str>, id: &str, file:
     if std::fs::metadata(&missing).and_then(|m| m.modified()).ok().and_then(|t| SystemTime::now().duration_since(t).ok()).is_some_and(|age| age < MISSING_FOR) {
         return Ok(None);
     }
+    let Some((_, bytes)) = from_jellyfin(client, id, kinds, width)? else {
+        let _ = std::fs::write(&missing, b"");
+        return Ok(None);
+    };
+    let tmp = path.with_extension("part");
+    if std::fs::write(&tmp, &bytes).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(Some(bytes))
+}
+
+/// The first of the image kinds that Jellyfin has, with the kind.
+fn from_jellyfin(client: &Client, id: &str, kinds: &[&'static str], width: u32) -> Result<Option<(&'static str, Vec<u8>)>, jellyfin::Error> {
     for kind in kinds {
         if let Some((bytes, _)) = client.image(id, kind, width)? {
-            let tmp = path.with_extension("part");
-            std::fs::write(&tmp, &bytes)?;
-            std::fs::rename(&tmp, &path)?;
-            return Ok(Some(bytes));
+            return Ok(Some((kind, bytes)));
         }
     }
-    std::fs::write(&missing, b"")?;
     Ok(None)
 }
 
@@ -560,6 +571,21 @@ mod tests {
         let (status, _, _) = get_bytes(app, "/art/a1/..%2Fsecret").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(web));
+    }
+
+    #[tokio::test]
+    async fn an_image_that_cannot_be_kept_on_disk_is_still_served() {
+        let (url, _) = serve(1, vec![("/Items/a1/Images/Primary", "200 OK", "image/png", PNG.to_vec())]);
+        let dir = temp_dir("art-full");
+        // a file where the folder of the item belongs: nothing can be written there, as on a full disk
+        std::fs::write(dir.join("a1"), b"in the way").unwrap();
+        let mut state = fixture_app(None);
+        state.library = Arc::new(RwLock::new(Library::from_items(vec![movie("a1", None, "t1")])));
+        state.client = Arc::new(RwLock::new(Some(Client::new(&url, "tok", "user"))));
+        state.art_dir = Some(dir.clone());
+        let (status, _, body) = get_bytes(router(state, &std::env::temp_dir()), "/art/a1/poster.jpg").await;
+        assert_eq!((status, body.as_slice()), (StatusCode::OK, PNG));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
