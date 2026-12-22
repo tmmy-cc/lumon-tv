@@ -1,6 +1,6 @@
 //! Minimal RFC 6455 WebSocket client for Jellyfin push notifications (`UserDataChanged`, `LibraryChanged`).
 //!
-//! Connects to `/socket?api_key=<token>&deviceId=<device_id>` over `ws://` or `wss://` using the
+//! Connects to `/socket?deviceId=<device_id>` (the token in the `Authorization` header) over `ws://` or `wss://` using the
 //! workspace's existing `rustls` + `webpki-roots` stack so remote watched/resume/library changes
 //! from other Jellyfin clients reach the box immediately without waiting for the next polling round.
 
@@ -129,11 +129,13 @@ impl WsClient {
         } else {
             format!("{host}:{port}")
         };
-        let path = format!("{base_path}/socket?api_key={token}&deviceId={device_id}");
+        let path = format!("{base_path}/socket?deviceId={device_id}");
+        let authorization = crate::token_header(token);
         // Fixed RFC 6455 base64 key (16 bytes -> 24 base64 chars); server echoes SHA-1(key + GUID) in 101 response.
         let request = format!(
             "GET {path} HTTP/1.1\r\n\
              Host: {host_header}\r\n\
+             Authorization: {authorization}\r\n\
              Upgrade: websocket\r\n\
              Connection: Upgrade\r\n\
              Sec-WebSocket-Key: bHVtb24tdHYtd3Mta2V5MQ==\r\n\
@@ -405,7 +407,9 @@ mod tests {
             let mut buf = [0u8; 1024];
             let n = sock.read(&mut buf).unwrap();
             let req = String::from_utf8_lossy(&buf[..n]);
-            assert!(req.contains("GET /socket?api_key=tok&deviceId=dev1 HTTP/1.1"), "{req}");
+            assert!(req.contains("GET /socket?deviceId=dev1 HTTP/1.1"), "{req}");
+            assert!(req.contains("Authorization: MediaBrowser ") && req.contains("Token=\"tok\""), "{req}");
+            assert!(!req.contains("api_key"), "{req}");
             sock.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n").unwrap();
 
             let send_text = |s: &mut TcpStream, msg: &str| {

@@ -99,8 +99,14 @@ struct AuthResult {
     user: ApiUser,
 }
 
-/// The `X-Emby-Authorization` header names this client to the server.
+/// The `Authorization` header names this client to the server.
 const AUTH_HEADER: &str = "MediaBrowser Client=\"Lumon TV\", Device=\"Lumon TV box\", DeviceId=\"lumon-coreelec\", Version=\"0.1.0\"";
+
+/// The `Authorization` header of a signed-in request. Jellyfin 12 no longer accepts the token in `X-Emby-Token`,
+/// `X-Emby-Authorization` or `api_key` on its API, only here.
+pub(crate) fn token_header(token: &str) -> String {
+    format!("{AUTH_HEADER}, Token=\"{token}\"")
+}
 
 /// Adds `http://` to an address typed without a scheme and drops a trailing slash.
 pub fn normalize_url(address: &str) -> String {
@@ -129,7 +135,7 @@ pub fn authenticate(address: &str, username: &str, password: &str) -> Result<Ses
     let base = normalize_url(address);
     let response = agent()
         .post(&format!("{base}/Users/AuthenticateByName"))
-        .set("X-Emby-Authorization", AUTH_HEADER)
+        .set("Authorization", AUTH_HEADER)
         .send_json(serde_json::json!({ "Username": username, "Pw": password }))
         .map_err(describe)?;
     let result: AuthResult = response.into_json()?;
@@ -140,7 +146,7 @@ pub fn authenticate(address: &str, username: &str, password: &str) -> Result<Ses
 /// dashboard belongs to none: the user is then the one called `username`, else the first administrator.
 pub fn identify(address: &str, token: &str, username: Option<&str>) -> Result<Session> {
     let base = normalize_url(address);
-    match agent().get(&format!("{base}/Users/Me")).set("X-Emby-Token", token).call() {
+    match agent().get(&format!("{base}/Users/Me")).set("Authorization", &token_header(token)).call() {
         Ok(response) => {
             let user: ApiUser = response.into_json()?;
             return Ok(Session { token: token.to_string(), token_user: user.id.clone(), user_id: user.id, user_name: user.name });
@@ -148,7 +154,7 @@ pub fn identify(address: &str, token: &str, username: Option<&str>) -> Result<Se
         Err(error @ ureq::Error::Transport(_)) => return Err(describe(error)),
         Err(_) => {}
     }
-    let users: Vec<ApiUser> = agent().get(&format!("{base}/Users")).set("X-Emby-Token", token).call().map_err(describe)?.into_json()?;
+    let users: Vec<ApiUser> = agent().get(&format!("{base}/Users")).set("Authorization", &token_header(token)).call().map_err(describe)?.into_json()?;
     let wanted = username.map(str::trim).filter(|n| !n.is_empty());
     let user = match wanted {
         Some(name) => users.into_iter().find(|u| u.name.eq_ignore_ascii_case(name)).ok_or("the server has no user of that name")?,
@@ -223,7 +229,7 @@ impl Client {
         let mut request = self
             .agent
             .get(&format!("{}{}", self.base, path))
-            .set("X-Emby-Token", &self.token);
+            .set("Authorization", &token_header(&self.token));
         for (key, value) in query {
             request = request.query(key, value);
         }
@@ -334,7 +340,7 @@ impl Client {
         };
         self.agent
             .post(&format!("{}/UserItems/{id}/UserData", self.base))
-            .set("X-Emby-Token", &self.token)
+            .set("Authorization", &token_header(&self.token))
             .query("userId", &self.user_id)
             .send_json(body)?;
         Ok(())
@@ -344,7 +350,7 @@ impl Client {
     pub fn set_played(&self, id: &str, played: bool) -> Result<()> {
         let url = format!("{}/UserPlayedItems/{id}", self.base);
         let request = if played { self.agent.post(&url) } else { self.agent.delete(&url) };
-        request.set("X-Emby-Token", &self.token).query("userId", &self.user_id).call()?;
+        request.set("Authorization", &token_header(&self.token)).query("userId", &self.user_id).call()?;
         Ok(())
     }
 
@@ -356,8 +362,7 @@ impl Client {
         let ticks = position_ms.saturating_mul(10_000);
         self.agent
             .post(&format!("{}/Sessions/Playing", self.base))
-            .set("X-Emby-Authorization", AUTH_HEADER)
-            .set("X-Emby-Token", &self.token)
+            .set("Authorization", &token_header(&self.token))
             .send_json(serde_json::json!({
                 "ItemId": id,
                 "PositionTicks": ticks,
@@ -376,8 +381,7 @@ impl Client {
         let ticks = position_ms.saturating_mul(10_000);
         self.agent
             .post(&format!("{}/Sessions/Playing/Progress", self.base))
-            .set("X-Emby-Authorization", AUTH_HEADER)
-            .set("X-Emby-Token", &self.token)
+            .set("Authorization", &token_header(&self.token))
             .send_json(serde_json::json!({
                 "ItemId": id,
                 "PositionTicks": ticks,
@@ -396,8 +400,7 @@ impl Client {
         let ticks = position_ms.saturating_mul(10_000);
         self.agent
             .post(&format!("{}/Sessions/Playing/Stopped", self.base))
-            .set("X-Emby-Authorization", AUTH_HEADER)
-            .set("X-Emby-Token", &self.token)
+            .set("Authorization", &token_header(&self.token))
             .send_json(serde_json::json!({
                 "ItemId": id,
                 "PositionTicks": ticks,
@@ -576,7 +579,8 @@ mod tests {
         assert_eq!(session, Session { token: "tok123".into(), user_id: "u1".into(), user_name: "thomas".into(), token_user: "u1".into() });
         let request = request.join().unwrap();
         assert!(request.starts_with("POST /Users/AuthenticateByName"), "{request}");
-        assert!(request.to_lowercase().contains("x-emby-authorization: mediabrowser client=\"lumon tv\""));
+        assert!(request.to_lowercase().contains("authorization: mediabrowser client=\"lumon tv\""));
+        assert!(!request.to_lowercase().contains("x-emby"), "{request}");
         assert!(request.contains(r#""Username":"thomas""#) && request.contains(r#""Pw":"s3cret""#));
     }
 
@@ -594,7 +598,8 @@ mod tests {
         let session = identify(&url, "apikey", None).unwrap();
         assert_eq!((session.user_id.as_str(), session.user_name.as_str(), session.token.as_str()), ("u9", "kodi", "apikey"));
         let request = request.join().unwrap();
-        assert!(request.starts_with("GET /Users/Me") && request.to_lowercase().contains("x-emby-token: apikey"), "{request}");
+        assert!(request.starts_with("GET /Users/Me") && request.to_lowercase().contains("authorization: mediabrowser ") && request.contains("Token=\"apikey\""), "{request}");
+        assert!(!request.to_lowercase().contains("x-emby"), "{request}");
     }
 
     #[test]
