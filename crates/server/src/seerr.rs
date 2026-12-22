@@ -420,6 +420,8 @@ pub struct Detail {
     pub download4k: Option<Download>,
     pub people: Vec<Person>,
     pub imdb_id: Option<String>,
+    /// Seerr says available, the library does not have the title yet.
+    pub syncing: bool,
 }
 
 pub fn detail(v: &Value, kind: &str) -> Option<Detail> {
@@ -455,6 +457,7 @@ pub fn detail(v: &Value, kind: &str) -> Option<Detail> {
         download: v.pointer("/mediaInfo/downloadStatus").and_then(download),
         download4k: v.pointer("/mediaInfo/downloadStatus4k").and_then(download),
         people: people(v),
+        syncing: false,
         imdb_id: v.pointer("/externalIds/imdbId").and_then(Value::as_str).or_else(|| v.get("imdbId").and_then(Value::as_str)).filter(|s| !s.is_empty()).map(str::to_string),
     })
 }
@@ -469,6 +472,7 @@ impl Detail {
         }
         if self.card.library_id.is_none() && self.card.state == "available" {
             self.card.state = "processing";
+            self.syncing = true;
         }
     }
 }
@@ -1207,7 +1211,7 @@ mod tests {
         assert_eq!((d.card.library_id.as_deref(), d.card.state), (Some("lib9"), "available"));
         let mut d = detail(&raw, "movie").unwrap();
         d.resolve(&|_| false, &|_| None);
-        assert_eq!((d.card.library_id, d.card.state), (None, "processing"), "Seerr says available, Jellyfin has not got it");
+        assert_eq!((d.card.library_id, d.card.state, d.syncing), (None, "processing", true), "Seerr says available, Jellyfin has not got it");
     }
 
     #[test]
