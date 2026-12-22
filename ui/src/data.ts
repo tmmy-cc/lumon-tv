@@ -1,5 +1,6 @@
 import { formatRuntime, type DateFormat, type Language, type TimeFormat } from "./locale";
 import raw from "../fixtures/library.json";
+import type { SeerrDetail, SeerrList, SeerrPage, SeerrRequestInfo, SeerrRequests, SeerrStatus } from "./seerr";
 
 export type Ratings = { imdb?: number; rottenTomatoes?: number; metacritic?: number };
 export type AudioTrackInfo = { language: string; format: string; channels: number; atmos: boolean; dtsx: boolean; auro3d?: boolean; default: boolean };
@@ -370,6 +371,17 @@ const getJson = async <T,>(path: string): Promise<T | null> => {
 
 export type Outcome<T> = { ok: true; data: T } | { ok: false; error: string };
 
+/** GETs JSON; a refusal carries the server's reason, as `postJson` does. */
+const getOutcome = async <T,>(path: string): Promise<Outcome<T>> => {
+  try {
+    const response = await fetch(url(path));
+    const json = await response.json().catch(() => ({}));
+    return response.ok ? { ok: true, data: json as T } : { ok: false, error: json.error ?? `error ${response.status}` };
+  } catch {
+    return { ok: false, error: "the server does not answer" };
+  }
+};
+
 /** POSTs JSON; a refusal carries the server's reason (which never contains a password or a token). */
 const postJson = async <T,>(path: string, body?: unknown): Promise<Outcome<T>> => {
   try {
@@ -398,4 +410,17 @@ export const accountApi = {
   login: (address: string, username: string, password: string) => postJson<AccountData>("api/jellyfin/login", { url: address, username, password }),
   token: (address: string, token: string, username: string) => postJson<AccountData>("api/jellyfin/token", { url: address, token, username }),
   logout: () => postJson<AccountData>("api/jellyfin/logout"),
+};
+
+/** Seerr through the server (`/api/seerr/...`); the API key stays on the box. A refusal carries the server's reason. */
+export const seerrApi = {
+  status: () => getJson<SeerrStatus>("api/seerr"),
+  setKey: (address: string, key: string, userId?: number) => postJson<SeerrStatus>("api/seerr/key", { url: address, key, userId }),
+  forget: () => postJson<SeerrStatus>("api/seerr/forget"),
+  discover: (list: SeerrList, page = 1) => getOutcome<SeerrPage>(`api/seerr/discover?list=${list}&page=${page}`),
+  search: (query: string, page = 1) => getOutcome<SeerrPage>(`api/seerr/search?q=${encodeURIComponent(query)}&page=${page}`),
+  title: (kind: "movie" | "show", tmdbId: number) => getOutcome<SeerrDetail>(`api/seerr/title/${kind}/${tmdbId}`),
+  requests: (filter = "all", skip = 0) => getOutcome<SeerrRequests>(`api/seerr/requests?filter=${filter}&skip=${skip}`),
+  request: (body: { kind: "movie" | "show"; tmdbId: number; seasons?: number[]; is4k?: boolean }) => postJson<SeerrRequestInfo>("api/seerr/request", body),
+  image: (size: string, path: string) => `${import.meta.env.BASE_URL}api/seerr/img/${size}/${path.replace(/^\/+/, "")}`,
 };
