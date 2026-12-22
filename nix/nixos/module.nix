@@ -262,6 +262,15 @@ in
       description = "Default HDMI display mode for the UI.";
     };
 
+    dataGrowMiB = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 8192;
+      description = ''
+        Size in MiB to which the data partition grows at the start when the stick has room after it (the image has 256 MiB,
+        the stick it is written to is many times larger); 0 leaves it as it is. See `grow-data.sh`.
+      '';
+    };
+
     dataDir = lib.mkOption {
       type = lib.types.path;
       default = "/var/lib/lumon";
@@ -469,6 +478,26 @@ in
           echo 3 > /sys/module/amvdec_h265/parameters/double_write_mode || true
         fi
       '';
+    };
+
+    # The image has a 256 MiB data partition; grow it into the free room of the stick, so that the art cache has space.
+    # It only orders itself before the server: a failure leaves the partition as it was and does not stop the boot.
+    systemd.services.lumon-grow-data = lib.mkIf (cfg.dataGrowMiB > 0) {
+      description = "Grow the data partition into the free room of the stick";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "lumon-server.service" ];
+      after = [ "local-fs.target" ];
+      unitConfig.RequiresMountsFor = toString cfg.dataDir;
+      path = [ pkgs.util-linux pkgs.e2fsprogs pkgs.coreutils ];
+      environment = {
+        LUMON_DATA_MIB = toString cfg.dataGrowMiB;
+        LUMON_DATA_MOUNT = toString cfg.dataDir;
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${pkgs.bash}/bin/bash ${./grow-data.sh}";
+      };
     };
 
     systemd.services.lumon-server = {

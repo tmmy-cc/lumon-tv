@@ -4,7 +4,8 @@
 #     Android boot.img kernel.img (Nix-built kernel + static BusyBox stage-1 initrd), dtb.img,
 #     A/B zstd-compressed read-only SquashFS rootfs slots (rootfs-a.sqsh / rootfs-b.sqsh +
 #     active-slot), and any extraBootFiles supplied by downstream callers.
-#   - Partition 2 (LUMONDATA, 256 MiB ext4): persistent /var/lib/lumon (settings, art, SSH keys).
+#   - Partition 2 (LUMONDATA, 256 MiB ext4): persistent /var/lib/lumon (settings, art, SSH keys). The system grows it
+#     to 8 GiB at the first start when the stick has room (grow-data.sh).
 { lib
 , pkgs
 , toplevel

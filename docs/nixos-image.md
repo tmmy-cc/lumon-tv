@@ -7,7 +7,9 @@ Lumon TV builds pure Nix flake USB image closures (`packages.aarch64-linux.lumon
 | Partition | Label | Filesystem | Contents |
 |---|---|---|---|
 | 1 (bootable, auto-sized) | `LUMONBOOT` | FAT32 (`ro`) | U-Boot `aml_autoscript`, `cfgload`, repacked `kernel.img` (Linux 6.12 kernel + BusyBox stage-1 initrd), device-specific `dtb.img`, `rootfs-a.sqsh` and `rootfs-b.sqsh` (zstd-compressed read-only SquashFS roots, one per slot) with the file `active-slot` naming the one that boots, and any `extraBootFiles` |
-| 2 (256 MiB) | `LUMONDATA` | ext4 (`noatime,nodiratime,commit=60`) | Persistent `/var/lib/lumon` (`settings.json`, `ratings.json`, `library-cache.json`, `art/`, `ssh/` host keys) |
+| 2 (256 MiB in the image, 8 GiB after the first start) | `LUMONDATA` | ext4 (`noatime,nodiratime,commit=60`) | Persistent `/var/lib/lumon` (`settings.json`, `ratings.json`, `library-cache.json`, `art/`, `ssh/` host keys) |
+
+The image keeps the data partition small, so that flashing is quick. At every start `lumon-grow-data.service` (`nix/nixos/grow-data.sh`, option `services.lumon.dataGrowMiB`, default 8192, 0 turns it off) grows partition 2 up to that size when the stick has room behind it, and grows the mounted file system to fit. It only touches a plain MBR table in which the data partition is the last one, changes the table only after a dry run of the same change, and does nothing once the partition has its size. The artwork cache lives there and keeps to 1 GiB (see [library.md](library.md)); with the 256 MiB partition of the image, and before the first start grew it, a full disk stopped every image that was not cached yet.
 
 All logs (`journald` `Storage=volatile`, `lumon-shell` in `/run/lumon/`), `/tmp`, and caches (`XDG_CACHE_HOME=/tmp/cache`) stay in RAM to minimize USB flash wear.
 
