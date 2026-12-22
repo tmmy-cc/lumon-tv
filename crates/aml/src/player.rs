@@ -92,6 +92,8 @@ pub struct AudioTrackStatus {
     pub default: bool,
     /// The track can be played: its format is passed through and the setting and the receiver allow it.
     pub playable: bool,
+    /// What the receiver gets of a DTS track, for the mark on the screen: see `audio_profile`.
+    pub profile: Option<&'static str>,
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +245,18 @@ fn subtitle_status(t: &SubtitleInfo) -> SubtitleTrackStatus {
         forced: t.forced,
         hearing_impaired: t.hearing_impaired,
         playable: t.is_playable(),
+    }
+}
+
+/// What the receiver gets of a DTS track, for the mark on the screen: `dts` (the core), `dts-hd-ma` (Master Audio, and DTS:X,
+/// which the track information of the server tells apart) or `dts-hd-hra` (High Resolution). It follows what is sent, so a
+/// DTS-HD track with the setting off is the core. `None` for the other formats, whose marks the label tells.
+pub fn audio_profile(track: &AudioInfo, options: AudioOptions) -> Option<&'static str> {
+    match audio_kind(track, options)? {
+        AudioKind::Dts { .. } => Some("dts"),
+        AudioKind::DtsHd { .. } if track.dts_ext == DtsExtension::HighRes || (track.dts_ext == DtsExtension::None && track.name.as_deref().is_some_and(|n| n.to_lowercase().contains("hra"))) => Some("dts-hd-hra"),
+        AudioKind::DtsHd { .. } => Some("dts-hd-ma"),
+        _ => None,
     }
 }
 
@@ -704,7 +718,7 @@ fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: P
         status.audio_tracks = info
             .audio
             .iter()
-            .map(|t| AudioTrackStatus { id: t.track, label: audio_label(t), language: t.language.clone(), name: t.name.clone(), default: t.default, playable: audio_kind(t, audio_options).is_some() })
+            .map(|t| AudioTrackStatus { id: t.track, label: audio_label(t), language: t.language.clone(), name: t.name.clone(), default: t.default, playable: audio_kind(t, audio_options).is_some(), profile: audio_profile(t, audio_options) })
             .collect();
         status.subtitle_tracks = info.subtitles.iter().map(subtitle_status).collect();
         status.hdr10 = parse_hdr10_sei(&first.data);
@@ -1176,7 +1190,7 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_kind, audio_label, choose_audio, display_size, pick_mode, start_clock, AudioOptions};
+    use super::{audio_kind, audio_label, audio_profile, choose_audio, display_size, pick_mode, start_clock, AudioOptions};
     use crate::{AudioInfo, AudioKind, AudioOut, AudioPacket, DtsExtension, Result, Sink};
     use std::time::{Duration, Instant};
 
@@ -1213,6 +1227,23 @@ mod tests {
     fn a_mode_the_display_does_not_advertise_is_not_chosen() {
         assert_eq!(pick_mode(3840, 2160, 24, 1, "1080p60hz*\n1080p24hz\n"), None);
         assert_eq!(pick_mode(1920, 1080, 25, 1, CAP), None);
+    }
+
+    #[test]
+    fn the_profile_of_a_dts_track_is_what_the_receiver_gets() {
+        let all = AudioOptions { dts: true, dts_hd: true, ..AudioOptions::default() };
+        let dts = |name: Option<&str>, ext: DtsExtension| AudioInfo { name: name.map(str::to_string), dts_ext: ext, ..track(1, "A_DTS", 8, true) };
+        assert_eq!(audio_profile(&dts(None, DtsExtension::None), all), Some("dts"));
+        assert_eq!(audio_profile(&dts(None, DtsExtension::Lossless), all), Some("dts-hd-ma"));
+        assert_eq!(audio_profile(&dts(None, DtsExtension::HighRes), all), Some("dts-hd-hra"));
+        assert_eq!(audio_profile(&dts(Some("DTS-HD HRA 7.1"), DtsExtension::None), all), Some("dts-hd-hra"), "not probed: the name");
+        assert_eq!(audio_profile(&dts(Some("DTS-HD MA 5.1"), DtsExtension::None), all), Some("dts-hd-ma"));
+        // DTS-HD turned off in the settings: the receiver gets the core
+        let core_only = AudioOptions { dts: true, dts_hd: false, ..AudioOptions::default() };
+        assert_eq!(audio_profile(&dts(None, DtsExtension::Lossless), core_only), Some("dts"));
+        // nothing is passed through: no profile; other formats have none
+        assert_eq!(audio_profile(&dts(None, DtsExtension::Lossless), AudioOptions::default()), None);
+        assert_eq!(audio_profile(&track(2, "A_EAC3", 6, false), all), None);
     }
 
     /// A DTS track that the container gives no name, as most demo files do: the packets decide.

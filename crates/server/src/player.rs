@@ -78,7 +78,7 @@ pub fn status_json(player: &Option<aml::Player>) -> Value {
             "canvasH": img.canvas_h,
         })),
         "audioTracks": s.audio_tracks.iter().map(|t| json!({
-            "id": t.id, "label": t.label, "language": t.language, "name": t.name, "default": t.default, "playable": t.playable,
+            "id": t.id, "label": t.label, "language": t.language, "name": t.name, "default": t.default, "playable": t.playable, "profile": t.profile,
         })).collect::<Vec<_>>(),
         "subtitleTracks": s.subtitle_tracks.iter().map(|t| json!({
             "id": t.id, "codec": t.codec, "language": t.language, "name": t.name, "default": t.default, "forced": t.forced,
