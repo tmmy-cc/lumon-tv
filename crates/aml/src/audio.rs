@@ -30,8 +30,9 @@ pub enum AudioKind {
     Eac3 { sample_rate: u32 },
     /// The core of DTS: a burst per frame of 512, 1024 or 2048 samples, sent as stereo at the sample rate.
     Dts { sample_rate: u32 },
-    /// DTS-HD MA and DTS:X: 32768-byte HBR bursts sent as eight channels at 192 kHz (or 176.4 kHz).
-    DtsHd { sample_rate: u32 },
+    /// DTS-HD MA and DTS:X, and DTS-HD High Resolution (`high_res`): 32768-byte HBR bursts sent as eight channels at 192 kHz
+    /// (or 176.4 kHz).
+    DtsHd { sample_rate: u32, high_res: bool },
     /// Dolby TrueHD (and Atmos): a burst per MAT frame of 20 ms, sent as eight channels at 192 kHz.
     TrueHd { sample_rate: u32 },
     /// Decoded linear PCM (with optional stereo downmix and Night Mode DRC).
@@ -50,7 +51,7 @@ impl AudioKind {
             | AudioKind::Decoded { sample_rate, .. } => sample_rate,
             AudioKind::Eac3 { sample_rate } => sample_rate * 4,
             // HBR links (TrueHD / DTS-HD) run at 192 kHz (or 176.4 kHz for 44.1 kHz family)
-            AudioKind::TrueHd { sample_rate } | AudioKind::DtsHd { sample_rate } => if sample_rate % 11025 == 0 { 176400 } else { 192000 },
+            AudioKind::TrueHd { sample_rate } | AudioKind::DtsHd { sample_rate, .. } => if sample_rate % 11025 == 0 { 176400 } else { 192000 },
         }
     }
 
@@ -75,7 +76,7 @@ impl AudioKind {
         match self {
             AudioKind::Ac3 { sample_rate } | AudioKind::Eac3 { sample_rate } => 1536 * 1_000_000 / sample_rate as u64,
             // the shortest frame: an older packet is dropped only when it surely ends before the position
-            AudioKind::Dts { sample_rate } | AudioKind::DtsHd { sample_rate } => 512 * 1_000_000 / sample_rate as u64,
+            AudioKind::Dts { sample_rate } | AudioKind::DtsHd { sample_rate, .. } => 512 * 1_000_000 / sample_rate as u64,
             // one access unit of 40 samples
             AudioKind::TrueHd { sample_rate } => 40 * 1_000_000 / sample_rate as u64,
             AudioKind::Pcm { sample_rate, .. } => 256 * 1_000_000 / sample_rate.max(1) as u64,
@@ -732,8 +733,8 @@ impl Api {
 /// The values of the Amlogic "IEC958 mode codec" controls, which tell the HDMI transmitter what the stream is. The kernel
 /// (CoreELEC 5.15, read from the box with `amixer cget`) lists them as: 0 Stereo PCM, 1 DTS RAW Mode, 2 Dolby Digital,
 /// 3 DTS, 4 Dolby Digital Plus, 5 DTS-HD, 6 Multi-channel LPCM, 7 Dolby TrueHD, 8 DTS-HD MA, 9 HIGH SR Stereo LPCM,
-/// 10 Dolby Digital(Layout B), 11 One Bit Audio. DTS-HD MA and DTS:X are 8: item 5 is the high-resolution variant, with
-/// which the receiver does not accept the stream.
+/// 10 Dolby Digital(Layout B), 11 One Bit Audio. DTS-HD MA and DTS:X are 8: with item 5, the high-resolution variant, a
+/// receiver does not accept them. DTS-HD High Resolution is item 5.
 fn codec_item(kind: AudioKind) -> u32 {
     match kind {
         AudioKind::Pcm { channels, downmix_stereo, .. } | AudioKind::Decoded { channels, downmix_stereo, .. } => {
@@ -742,6 +743,7 @@ fn codec_item(kind: AudioKind) -> u32 {
         AudioKind::Ac3 { .. } => 2,
         AudioKind::Dts { .. } => 3,
         AudioKind::Eac3 { .. } => 4,
+        AudioKind::DtsHd { high_res: true, .. } => 5,
         AudioKind::DtsHd { .. } => 8,
         AudioKind::TrueHd { .. } => 7,
     }
@@ -880,10 +882,11 @@ mod tests {
         assert_eq!(codec_item(AudioKind::Dts { sample_rate: 48000 }), 3, "DTS");
         assert_eq!(codec_item(AudioKind::Eac3 { sample_rate: 48000 }), 4, "Dolby Digital Plus");
         assert_eq!(codec_item(AudioKind::TrueHd { sample_rate: 48000 }), 7, "Dolby TrueHD");
-        assert_eq!(codec_item(AudioKind::DtsHd { sample_rate: 48000 }), 8, "DTS-HD MA, not item 5, the high-resolution DTS-HD");
+        assert_eq!(codec_item(AudioKind::DtsHd { sample_rate: 48000, high_res: false }), 8, "DTS-HD MA, not item 5, the high-resolution DTS-HD");
+        assert_eq!(codec_item(AudioKind::DtsHd { sample_rate: 96000, high_res: true }), 5, "DTS-HD High Resolution");
         // DTS-HD and TrueHD are sent over TDM-B (3), the others over SPDIF-B (1)
         let source = |kind| route_controls(kind).iter().find(|(name, _)| *name == "HDMITX Audio Source Select").map(|(_, value)| *value);
-        assert_eq!(source(AudioKind::DtsHd { sample_rate: 48000 }), Some(3));
+        assert_eq!(source(AudioKind::DtsHd { sample_rate: 48000, high_res: false }), Some(3));
         assert_eq!(source(AudioKind::Dts { sample_rate: 48000 }), Some(1));
     }
 

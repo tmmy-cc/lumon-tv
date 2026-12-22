@@ -64,7 +64,7 @@ impl<R: Read + Seek> OggDemuxer<R> {
                         language: None,
                         name: None,
                         default: audio_tracks.is_empty(),
-                        codec_private: extra,
+                        dts_ext: Default::default(), codec_private: extra,
                     });
                 }
             } else if let Some(hdrs) = vorbis_headers.get_mut(&page.serial) {

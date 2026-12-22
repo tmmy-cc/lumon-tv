@@ -127,7 +127,7 @@ impl<R: Read + Seek> PsDemuxer<R> {
                 language: None,
                 name: None,
                 default: idx == 0,
-                codec_private: Vec::new(),
+                dts_ext: Default::default(), codec_private: Vec::new(),
             })
             .collect();
 

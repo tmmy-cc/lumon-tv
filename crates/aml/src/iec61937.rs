@@ -97,6 +97,23 @@ pub fn has_dtshd_extension(frame: &[u8]) -> bool {
     frame.windows(4).any(|w| w == DTSHD_SYNC)
 }
 
+/// DTS-HD extension substream of the lossless part (XLL, `0x41A29547`): present in DTS-HD Master Audio and DTS:X, absent in
+/// DTS-HD High Resolution, whose extension substream carries the XBR/X96/XXCH parts instead.
+const DTSHD_XLL_SYNC: [u8; 4] = [0x41, 0xA2, 0x95, 0x47];
+
+/// What a DTS packet carries beyond the core. Measured on the demo clips of the Kodi wiki and on a film: every packet of
+/// a DTS-HD MA or DTS:X track has the extension substream and the lossless part, every packet of a High Resolution
+/// track the extension substream only.
+pub fn dts_extension(frame: &[u8]) -> crate::DtsExtension {
+    if !has_dtshd_extension(frame) {
+        crate::DtsExtension::None
+    } else if frame.windows(4).any(|w| w == DTSHD_XLL_SYNC) {
+        crate::DtsExtension::Lossless
+    } else {
+        crate::DtsExtension::HighRes
+    }
+}
+
 /// Packs a DTS-HD MA / DTS:X access unit into a 32768-byte IEC 61937-5 HBR burst (type 0x0411).
 pub fn pack_dtshd(frame: &[u8]) -> Option<Vec<u8>> {
     let payload_len = DTSHD_HDR.len() + 2 + frame.len();
@@ -537,6 +554,23 @@ mod tests {
         packer.push(&unit);
         packer.reset();
         assert!(packer.push(&unit).is_none());
+    }
+
+    #[test]
+    fn the_extension_of_a_dts_packet_tells_lossless_from_high_resolution() {
+        use crate::DtsExtension::*;
+        let core = [0x7F, 0xFE, 0x80, 0x01, 0, 0, 0, 0];
+        assert_eq!(dts_extension(&core), None);
+        let mut high_res = core.to_vec();
+        high_res.extend_from_slice(&[0x64, 0x58, 0x20, 0x25, 0x1D, 0x95, 0xF2, 0x62]); // extension substream, X96
+        assert_eq!(dts_extension(&high_res), HighRes);
+        let mut lossless = core.to_vec();
+        lossless.extend_from_slice(&[0x64, 0x58, 0x20, 0x25, 0xAA, 0x41, 0xA2, 0x95, 0x47]); // extension substream, XLL
+        assert_eq!(dts_extension(&lossless), Lossless);
+        // the lossless marker outside an extension substream is not taken for one
+        let mut stray = core.to_vec();
+        stray.extend_from_slice(&[0x41, 0xA2, 0x95, 0x47]);
+        assert_eq!(dts_extension(&stray), None);
     }
 
     #[test]

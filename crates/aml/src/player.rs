@@ -8,7 +8,7 @@
 
 use crate::avsync::{shift, AvClock, Position, Presenter};
 use crate::vblank::Vblanks;
-use crate::{parse_hdr10_sei, parse_hdr10p_sei, set_3d_mode, write_sysfs, AudioInfo, AudioKind, AudioOut, Codec, DvHandling, Stereo3d, SubtitleCue, SubtitleImageMeta, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
+use crate::{parse_hdr10_sei, parse_hdr10p_sei, set_3d_mode, write_sysfs, AudioInfo, AudioKind, AudioOut, Codec, DtsExtension, DvHandling, Stereo3d, SubtitleCue, SubtitleImageMeta, SubtitleInfo, DvMode, Demuxer, Hdr10, VideoDecoder, Result, Source, Transfer, VideoOutput};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -138,6 +138,52 @@ impl AudioOptions {
     }
 }
 
+/// Whether a DTS track is DTS-HD, and then whether it is the High Resolution kind (`Some(true)`) or Master Audio and DTS:X
+/// (`Some(false)`). `None` for the plain DTS core.
+fn dts_hd_of(t: &AudioInfo) -> Option<bool> {
+    match t.dts_ext {
+        DtsExtension::Lossless => return Some(false),
+        DtsExtension::HighRes => return Some(true),
+        DtsExtension::None => {}
+    }
+    // not probed: the name of the track
+    let name = t.name.as_deref()?.to_lowercase();
+    if name.contains("hra") || name.contains("high res") {
+        Some(true)
+    } else if name.contains("hd") || name.contains("dts:x") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// What the packets of a DTS track carry beyond the core, from its first packets: the container does not say, and many
+/// files give the track no name. `None` when nothing could be read.
+fn probe_dts(source: &Source, track: u64) -> DtsExtension {
+    let Ok(reader) = source.open() else { return DtsExtension::None };
+    let Ok((mut demuxer, _)) = Demuxer::open(reader, DvHandling::Drop) else { return DtsExtension::None };
+    demuxer.select_audio(Some(track));
+    let (mut seen, mut found) = (0, DtsExtension::None);
+    // the audio packets arrive with the video; a few seconds of film hold hundreds of them
+    for _ in 0..240 {
+        if !matches!(demuxer.next_access_unit(), Ok(Some(_))) {
+            break;
+        }
+        for packet in demuxer.take_audio() {
+            match crate::dts_extension(&packet.data) {
+                DtsExtension::Lossless => return DtsExtension::Lossless,
+                DtsExtension::HighRes => found = DtsExtension::HighRes,
+                DtsExtension::None => {}
+            }
+            seen += 1;
+        }
+        if seen >= 8 {
+            break;
+        }
+    }
+    found
+}
+
 /// How a track is played: passed through as compressed IEC 61937 bursts or decoded to linear PCM.
 pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
     if t.sample_rate == 0 {
@@ -146,9 +192,8 @@ pub fn audio_kind(t: &AudioInfo, options: AudioOptions) -> Option<AudioKind> {
     match t.codec.as_str() {
         "A_AC3" if options.ac3 => Some(AudioKind::Ac3 { sample_rate: t.sample_rate }),
         "A_EAC3" if options.eac3 => Some(AudioKind::Eac3 { sample_rate: t.sample_rate }),
-        "A_DTS" if options.dts_hd && t.name.as_deref().is_some_and(|n| n.to_lowercase().contains("hd") || n.to_lowercase().contains("dts:x")) => {
-            Some(AudioKind::DtsHd { sample_rate: t.sample_rate })
-        }
+        // DTS-HD is what the packets say (`probe_dts`); the name of the track is the guess where they were not looked at
+        "A_DTS" if options.dts_hd && dts_hd_of(t).is_some() => Some(AudioKind::DtsHd { sample_rate: t.sample_rate, high_res: dts_hd_of(t) == Some(true) }),
         "A_DTS" if options.dts => Some(AudioKind::Dts { sample_rate: t.sample_rate }),
         "A_TRUEHD" if options.truehd => Some(AudioKind::TrueHd { sample_rate: t.sample_rate }),
         codec => {
@@ -622,7 +667,12 @@ fn set_state(shared: &Shared, state: State) {
 }
 
 fn run(shared: &Shared, source: Source, on_mode: Option<ModeControl>, options: PlayOptions) -> Result<()> {
-    let (mut demuxer, info) = Demuxer::open(source.open()?, DvHandling::Drop)?;
+    let (mut demuxer, mut info) = Demuxer::open(source.open()?, DvHandling::Drop)?;
+    if options.audio.dts_hd {
+        for t in info.audio.iter_mut().filter(|t| t.codec == "A_DTS") {
+            t.dts_ext = probe_dts(&source, t.track);
+        }
+    }
     let mut first = demuxer.next_access_unit()?.ok_or("the file has no video")?;
     // What happens to the Dolby Vision data: a file with an enhancement layer (profile 7) keeps both layers and
     // uses the stream path, or, when the user chose it, is converted to profile 8.1 and plays on the single-layer
@@ -1133,8 +1183,8 @@ fn display_loop(shared: &Shared, output: &VideoOutput, audio: Option<&AudioOut>,
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_label, choose_audio, display_size, pick_mode, start_clock, AudioOptions};
-    use crate::{AudioInfo, AudioKind, AudioOut, AudioPacket, Result, Sink};
+    use super::{audio_kind, audio_label, choose_audio, display_size, pick_mode, start_clock, AudioOptions};
+    use crate::{AudioInfo, AudioKind, AudioOut, AudioPacket, DtsExtension, Result, Sink};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -1172,8 +1222,29 @@ mod tests {
         assert_eq!(pick_mode(1920, 1080, 25, 1, CAP), None);
     }
 
+    /// A DTS track that the container gives no name, as most demo files do: the packets decide.
+    #[test]
+    fn a_dts_track_is_dts_hd_when_its_packets_say_so_whatever_its_name() {
+        let all = AudioOptions { dts: true, dts_hd: true, ..AudioOptions::default() };
+        let dts = |name: Option<&str>, ext: DtsExtension| AudioInfo { name: name.map(str::to_string), dts_ext: ext, ..track(1, "A_DTS", 8, true) };
+        let kind = |t: &AudioInfo| audio_kind(t, all);
+        assert_eq!(kind(&dts(None, DtsExtension::Lossless)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: false }), "MA and DTS:X without a name");
+        assert_eq!(kind(&dts(None, DtsExtension::HighRes)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: true }), "High Resolution without a name");
+        assert_eq!(kind(&dts(None, DtsExtension::None)), Some(AudioKind::Dts { sample_rate: 48000 }), "the core");
+        // the packets win over a name that says otherwise
+        assert_eq!(kind(&dts(Some("DTS-HD MA 7.1"), DtsExtension::HighRes)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: true }));
+        // a track that was not probed keeps the guess by name
+        assert_eq!(kind(&dts(Some("DTS-HD MA 5.1 @ 2082 kbps"), DtsExtension::None)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: false }));
+        assert_eq!(kind(&dts(Some("DTS:X"), DtsExtension::None)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: false }));
+        assert_eq!(kind(&dts(Some("DTS-HD HRA 7.1"), DtsExtension::None)), Some(AudioKind::DtsHd { sample_rate: 48000, high_res: true }));
+        assert_eq!(kind(&dts(Some("Surround"), DtsExtension::None)), Some(AudioKind::Dts { sample_rate: 48000 }));
+        // the setting that keeps DTS-HD away from the receiver
+        let no_hd = AudioOptions { dts: true, dts_hd: false, ..AudioOptions::default() };
+        assert_eq!(audio_kind(&dts(None, DtsExtension::Lossless), no_hd), Some(AudioKind::Dts { sample_rate: 48000 }));
+    }
+
     fn track(n: u64, codec: &str, channels: u32, default: bool) -> AudioInfo {
-        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, name: None, default, codec_private: Vec::new() }
+        AudioInfo { track: n, codec: codec.to_string(), channels, sample_rate: 48000, language: None, name: None, default, dts_ext: Default::default(), codec_private: Vec::new() }
     }
 
     const BOTH: AudioOptions = AudioOptions { ac3: true, eac3: true, dts: false, dts_hd: false, truehd: false, downmix_stereo: false, night_mode: false, delay_ac3_ms: 0, delay_eac3_ms: 0, delay_dts_ms: 0, delay_truehd_ms: 0 };

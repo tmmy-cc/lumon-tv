@@ -394,7 +394,7 @@ impl<R: Read + Seek> Mp4Demuxer<R> {
             if let Some(c) = sniffed[i] {
                 channels = c;
             }
-            audio.push(AudioInfo { track: t.id as u64, codec: audio_codec(&t.entry), channels, sample_rate, language: t.language.clone().or(Some("und".to_string())), name: None, default: audio.is_empty(), codec_private: audio_extra_data(t) });
+            audio.push(AudioInfo { track: t.id as u64, codec: audio_codec(&t.entry), channels, sample_rate, language: t.language.clone().or(Some("und".to_string())), name: None, default: audio.is_empty(), dts_ext: Default::default(), codec_private: audio_extra_data(t) });
         }
         let mut subtitles = Vec::new();
         for t in tracks.iter().filter(|t| (&t.handler == b"sbtl" || &t.handler == b"text") && (&t.entry == b"tx3g" || &t.entry == b"text")) {

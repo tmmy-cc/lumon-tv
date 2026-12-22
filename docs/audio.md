@@ -13,7 +13,9 @@ the position of the card, which the picture follows.
 
 Decoded sound (AAC, FLAC, PCM and the formats the receiver or the settings refuse) goes through `lavc_audio.rs`, with downmix and night mode.
 
-DTS-HD MA and DTS:X have a packer (`pack_dtshd`: IEC 61937-5 type 4, a 32768-byte burst at 192 kHz, eight channels). It is checked against FFmpeg's output (`-dtshd_rate 768000 -f spdif`) on 400 bursts of a DTS-HD MA 5.1 track, byte for byte, but only in that one respect: whether a receiver plays it is not tested on every model. A track is taken as DTS-HD only when its name contains "hd" or "dts:x"; any other track plays as the DTS core.
+DTS-HD MA, DTS:X and DTS-HD High Resolution have a packer (`pack_dtshd`: IEC 61937-5 type 4, a 32768-byte burst at 192 kHz, eight channels). It is checked against FFmpeg's output (`-dtshd_rate 768000 -f spdif`), byte for byte, on a DTS-HD MA film, a DTS:X clip and a High Resolution clip; a receiver plays DTS-HD MA with it.
+
+Whether a DTS track is DTS-HD is read from its packets, not from its name (`probe_dts` looks at the first ones when the file is opened): a packet with an extension substream (`0x64582025`) is DTS-HD, and the lossless marker in it (XLL, `0x41A29547`) makes it Master Audio or DTS:X; without it the track is High Resolution. DTS:X cannot be told from Master Audio by these markers, and does not need to be: both go the same way. Only a track that could not be probed falls back to its name ("hra" or "high res": High Resolution; "hd" or "dts:x": Master Audio). The demo clips of the Kodi wiki have no track names at all, and before this change played as the DTS core.
 
 ## The card
 
