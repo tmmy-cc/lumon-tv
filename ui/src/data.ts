@@ -220,7 +220,9 @@ export type PlayerStatus = {
   /** The audio track that plays, such as `EAC3 5.1`. */
   audio?: string | null;
   audioTrack?: number | null;
-  audioTracks?: { id: number; label: string; language: string | null; name: string | null; default: boolean; playable: boolean }[];
+  audioTracks?: { id: number; label: string; language: string | null; name: string | null; default: boolean; playable: boolean;
+    /** For a DTS track: what the receiver gets, `dts` (the core), `dts-hd-ma` (Master Audio and DTS:X) or `dts-hd-hra` (High Resolution). */
+    profile?: "dts" | "dts-hd-ma" | "dts-hd-hra" | null }[];
   subtitleTrack?: number | null;
   subtitleTracks?: { id: number; codec: string; language: string | null; name: string | null; default: boolean; forced: boolean; hearingImpaired: boolean; playable: boolean }[];
   /** The stream: bits per channel, chroma subsampling and the colour primaries the file flags (`Bt2020`). */

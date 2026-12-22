@@ -345,6 +345,12 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .brand-img[alt="Dolby Vision"], .brand-img[alt="Dolby Atmos"] { height: 34px; width: auto; }
 .detail .meta.marks .brand-img[alt="Dolby Vision"], .detail .meta.marks .brand-img[alt="Dolby Atmos"] { height: 34px; }
 
+/* the official DTS artwork has light lettering for a dark screen: DTS and DTS:X as tall as the Dolby marks, Master Audio taller for
+   its second line */
+.brand-img[alt="DTS"], .brand-img[alt="DTS:X"] { height: 34px; width: auto; }
+.brand-img[alt="DTS-HD Master Audio"] { height: 44px; width: auto; }
+.detail .meta.marks .brand-img[alt="DTS"], .detail .meta.marks .brand-img[alt="DTS:X"] { height: 34px; }
+
 /* a watched title carries a check in the corner of its card */
 .seen { position: absolute; right: 10px; top: 10px; width: 40px; height: 40px; border-radius: 20px; background: rgba(255,255,255,0.9); color: #000; font: 700 24px/40px Inter; text-align: center; }
 

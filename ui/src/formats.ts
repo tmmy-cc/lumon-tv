@@ -32,12 +32,20 @@ export function colourSpace(live: PlayerStatus | null): string {
 
 export type Mark =
   | { kind: "text"; label: string }
-  | { kind: "dolby-vision" | "hdr10" | "hdr10-plus" | "hlg" | "dolby-digital" | "dolby-digital-plus" | "dolby-truehd" | "dolby-atmos" | "dts" | "auro-3d" };
+  | { kind: "dolby-vision" | "hdr10" | "hdr10-plus" | "hlg" | "dolby-digital" | "dolby-digital-plus" | "dolby-truehd" | "dolby-atmos" | "dts" | "dts-hd-ma" | "dts-hd-hra" | "dts-x" | "auro-3d" };
 
 /** Which audio track of the file plays, by position: the session lists the tracks in file order, like the server's media information. */
 function playingTrack(live: PlayerStatus | null, item: Item | undefined) {
   const index = live?.audioTracks?.findIndex((t) => t.id === live.audioTrack) ?? -1;
   return index >= 0 ? item?.media?.audio[index] : undefined;
+}
+
+/** The mark of a DTS track by what the receiver gets of it: the core, High Resolution, or Master Audio, which is DTS:X when the
+ * server's track information says so. Without the profile of the session it is the core. */
+function dtsMark(profile: string | null | undefined, dtsx: boolean): Mark["kind"] {
+  if (profile === "dts-hd-ma") return dtsx ? "dts-x" : "dts-hd-ma";
+  if (profile === "dts-hd-hra") return "dts-hd-hra";
+  return "dts";
 }
 
 /** The marks at the bottom of the player: the resolution, the HDR format and the sound, with the logos of the formats. */
@@ -53,7 +61,8 @@ export function playerMarks(live: PlayerStatus | null, item: Item | undefined, f
   const atmos = playingTrack(live, item)?.atmos === true;
   const auro = playingTrack(live, item)?.auro3d === true;
   const audio: Record<string, Mark["kind"]> = { AC3: "dolby-digital", EAC3: "dolby-digital-plus", TRUEHD: "dolby-truehd", DTS: "dts" };
-  const kind = audio[codec.toUpperCase()];
+  let kind = audio[codec.toUpperCase()];
+  if (kind === "dts") kind = dtsMark(live.audioTracks?.find((track) => track.id === live.audioTrack)?.profile, playingTrack(live, item)?.dtsx === true);
   if (kind) {
     marks.push({ kind } as Mark);
     if (atmos && (kind === "dolby-digital-plus" || kind === "dolby-truehd")) marks.push({ kind: "dolby-atmos" });

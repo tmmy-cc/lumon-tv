@@ -39,6 +39,21 @@ test("the marks at the bottom have logos for the trademarked formats and Atmos o
   assert.deepEqual(dts.map((m) => (m.kind === "text" ? m.label : m.kind)), ["4K", "hdr10-plus", "dts", "5.1"]);
 });
 
+test("a DTS track gets the mark of what the receiver gets: DTS, DTS-HD Master Audio, DTS-HD High Resolution, or DTS:X where the server says so", () => {
+  const withProfile = (profile: "dts" | "dts-hd-ma" | "dts-hd-hra" | null, extra: Partial<PlayerStatus> = {}) =>
+    live({ audio: "DTS 7.1", audioTrack: 5, transfer: "sdr", audioTracks: [{ id: 5, label: "DTS 7.1", language: "eng", name: null, default: true, playable: true, profile }], ...extra });
+  const dtsItem = (dtsx: boolean): Item => ({ ...item(video("SDR")), media: { video: video("SDR"), audio: [{ language: "x", format: "DTS", channels: 8, atmos: false, dtsx, default: true }], subtitles: [] } });
+  const kinds = (marks: ReturnType<typeof playerMarks>) => marks.map((m) => (m.kind === "text" ? m.label : m.kind));
+  assert.deepEqual(kinds(playerMarks(withProfile("dts"), dtsItem(false), [])), ["4K", "dts", "7.1"], "the core");
+  assert.deepEqual(kinds(playerMarks(withProfile("dts-hd-ma"), dtsItem(false), [])), ["4K", "dts-hd-ma", "7.1"], "Master Audio");
+  assert.deepEqual(kinds(playerMarks(withProfile("dts-hd-ma"), dtsItem(true), [])), ["4K", "dts-x", "7.1"], "Master Audio with DTS:X objects");
+  assert.deepEqual(kinds(playerMarks(withProfile("dts-hd-hra"), dtsItem(false), [])), ["4K", "dts-hd-hra", "7.1"], "High Resolution");
+  // DTS-HD that the setting turns into the core: the receiver gets the core, so DTS:X is not claimed
+  assert.deepEqual(kinds(playerMarks(withProfile("dts", {}), dtsItem(true), [])), ["4K", "dts", "7.1"]);
+  // a server without profiles (an older one): the core mark, as before
+  assert.deepEqual(kinds(playerMarks(withProfile(null), dtsItem(true), [])), ["4K", "dts", "7.1"]);
+});
+
 test("before a session runs the badges of the list are shown as text", () => {
   assert.deepEqual(playerMarks(null, undefined, ["4K", "HDR10"]), [{ kind: "text", label: "4K" }, { kind: "text", label: "HDR10" }]);
 });

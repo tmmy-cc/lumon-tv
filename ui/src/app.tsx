@@ -15,7 +15,7 @@ import { INFO_LINES, menuRows, menuStep, menuTitle, startIndex, type DelayKey, t
 import { activePlayerPrompt, type PlayerPrompt } from "./player-prompts";
 import { episodeCode, resumeIndex } from "./episodes";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
-import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
+import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsCoreLogo, DtsHdHighResolutionLogo, DtsHdMasterAudioLogo, DtsXLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
 
 /* ---------------------------------------------------------------- state */
@@ -842,7 +842,10 @@ function MarkView({ mark }: { mark: Mark }) {
     case "dolby-digital": return <DolbyDigitalLogo />;
     case "dolby-digital-plus": return <DolbyDigitalPlusLogo />;
     case "dolby-truehd": return <DolbyTrueHdLogo />;
-    case "dts": return <DtsLogo />;
+    case "dts": return <DtsCoreLogo />;
+    case "dts-hd-ma": return <DtsHdMasterAudioLogo />;
+    case "dts-hd-hra": return <DtsHdHighResolutionLogo />;
+    case "dts-x": return <DtsXLogo />;
     case "auro-3d": return <Auro3dLogo />;
     case "hdr10": return <HdrLogo label="HDR10" />;
     case "hdr10-plus": return <HdrLogo label="HDR10+" />;
