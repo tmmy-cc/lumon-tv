@@ -5,7 +5,8 @@ interface. Seerr (<https://github.com/seerr-team/seerr>, the successor of Overse
 Radarr and Sonarr; it decides, per user, what may be requested, passes approved requests to Radarr and Sonarr and learns from
 Jellyfin when a title arrives.
 
-Status: the server module and the UI's data layer exist (below); the screens do not, and wait for the decisions at the end.
+Status: the server proxy, the Search row, the title page, the request dialog, cancel and retry, and Settings > Seerr exist. The
+Requests tab and the discover rows are not built; everything below them is meant to be reused for them.
 
 ## What Seerr offers
 
@@ -37,7 +38,12 @@ user's own. The box therefore offers an optional Seerr user id; see the decision
 | Search | `GET /search?query=&page=&language=` | movies, shows and people mixed; people are dropped |
 | A title | `GET /movie/{tmdbId}`, `GET /tv/{tmdbId}` | adds runtime, genres, tagline, `seasons[]`, and `mediaInfo` with `status`, `status4k`, `requests[]` and per-season `seasons[].status` |
 | Requests | `GET /request?take=&skip=&filter=&sort=added&sortDirection=desc` | `filter`: `all`, `pending`, `approved`, `available`, `processing`, `unavailable`, `failed`, `deleted`, `completed`; an entry has `media.{mediaType,tmdbId,status}` but **no title**, so a title is looked up by TMDB id |
-| Request | `POST /request` `{mediaType: "movie"\|"tv", mediaId: <tmdbId>, seasons: [n,…]\|"all", is4k}` | `201` with the `MediaRequest`; duplicates are refused (`409`), a user without permission or over quota gets `403` with a message |
+| Request | `POST /request` `{mediaType: "movie"\|"tv", mediaId: <tmdbId>, seasons: [n,…]\|"all", is4k, serverId, profileId, rootFolder}` | `201` with the `MediaRequest`; duplicates are refused (`409`), a user without permission or over quota gets `403` with a message; `serverId`, `profileId` and `rootFolder` need `MANAGE_REQUESTS` (an administrator) |
+| Take back | `DELETE /request/{id}` | `204`; `MANAGE_REQUESTS` may remove any request, anyone else only their own pending one (`server/routes/request.ts`; the refusal is a `401`) |
+| Retry | `POST /request/{id}/retry` | `MANAGE_REQUESTS`; **failed requests only** (`409` "Only failed requests can be retried"): it sets the request back to approved and Seerr sends it to Radarr/Sonarr again. A declined request cannot be retried; it is requested anew |
+| Download progress | `mediaInfo.downloadStatus[]` and `downloadStatus4k[]` of `GET /movie/{id}`, `/tv/{id}` | per item `size`, `sizeLeft` (bytes), `timeLeft` (`HH:MM:SS`), `estimatedCompletionTime`, `status`, and for a show the `episode`; filled by Seerr's download tracker from the Radarr/Sonarr queue (`server/lib/downloadtracker.ts`, `server/entity/Media.ts`) |
+| The Jellyfin item | `mediaInfo.jellyfinMediaId` (and `jellyfinMediaId4k`) | the id in Jellyfin; null until Seerr's Jellyfin scan has seen the title |
+| Servers for 4K and profiles | `GET /service/radarr`, `/service/sonarr` and `GET /service/radarr/{id}` | `id`, `name`, `is4k`, `isDefault`, `activeProfileId`, `activeDirectory`; the second adds `profiles[{id,name}]` and `rootFolders`. These routes carry no API keys of the servers, unlike `/settings/radarr` |
 | Pictures | `https://image.tmdb.org/t/p/{size}{posterPath}` | TMDB's CDN, no key; sizes `w92`…`w1280`, `original` |
 
 Numbers: `MediaStatus` is 1 unknown, 2 pending, 3 processing, 4 partially available, 5 available, 6 blocklisted, 7 deleted (the
@@ -71,113 +77,145 @@ account prints `<hidden>`, errors are written from Seerr's status and message, n
 
 ### Where it lives
 
-A new tab **Requests / Anfragen** after Search, shown only when an account is set up (a box without Seerr looks as before),
-and **Search** gets a second row, "Not in your library" / "Nicht in deiner Mediathek", filled from `GET /api/seerr/search`
-when Seerr is set up. Both open the same title page.
+- **Search**: below the library's own results, a row **Not in your library / Nicht in deiner Mediathek** with what Seerr
+  finds (movies and shows, no people) that the library does not have. It shows only when an account is set up, and a
+  failure of Seerr never hides the library's results (the row is simply absent). A search is kept five minutes, so that the
+  half-minute refresh of the screen does not ask Seerr again.
+- **Not built yet**: the Requests tab with the discover rows (trending, popular, upcoming) and the list of requests. The code
+  below is made to be reused for them: `seerrItem` turns any card of Seerr's into an item, rows take items, the title page and
+  the dialog work for any id.
 
-Why both: browsing ("what is popular, what is coming") is the Requests tab; the moment of need ("I want X and it is not
-here") is the search, where an empty result is the natural place to offer a request.
+### One set of components
 
-### Screens
+A title of Seerr's is mapped to the `Item` the library screens draw (`seerrItem` in `ui/src/seerr.ts`): id `seerr:movie:603`,
+title, year, TMDB score as the star rating, overview, genres, runtime, tagline, cast and director, and `item.seerr`
+(`{kind, tmdbId, state, libraryId}`), the flag that says "not in the library". The posters, cards and backdrops are TMDB's,
+fetched and kept by the server (`/api/seerr/img/:size/:file`); a logo is not there, so the title is shown as text, as for a
+library title without a clearlogo. The existing rows, cards, focus rules, item menu, backdrop, cast row and detail page
+draw it; the places that would play look at the flag:
 
-1. **Requests tab**: rows of cards in the style of Home: *Your requests* (the five newest with their state, a "Show all"
-   card), *Trending*, *Popular movies*, *Popular TV shows*, *Upcoming movies*, *Upcoming TV shows*. A card is the poster,
-   the title and a state badge (nothing for a title that can be requested; "Available", "Waiting for approval",
-   "Requested, on its way", "Partly available"). Titles already in the Jellyfin library show "Available" (Seerr knows them
-   from its own Jellyfin sync) and the card opens the Jellyfin detail page instead when the library has the title.
-2. **Title page** (backdrop, poster, title, year, runtime, score, genres, plot, as the Jellyfin details page): the main
-   button depends on the state (`requestAction` in `ui/src/seerr.ts`):
-   - movie, state none: **Request**; pressing it asks once ("Request {title}?" Request / Cancel) and posts; the button
-     turns into "Waiting for approval" or "Requested, on its way" from the answer;
-   - show with seasons left: **Request** opens the season choice; otherwise a disabled state button;
-   - already requested, available, blocklisted: a disabled button showing the state, and below it the open requests
-     ("Anna, Season 1–2, waiting for approval").
-3. **Season choice** (glass dialog): the seasons as a list of toggles, all that can still be requested selected; seasons
-   that are available or in an open request are shown with their state and cannot be selected. Buttons: Request (n seasons),
-   Cancel. 4K is not offered in this version (see the decisions).
-4. **Request list** ("Show all"): filter chips All / Waiting / Approved / Available / Failed over a list: poster, title,
-   seasons, state, who, how long ago. Select opens the title page. Twenty at a time, more on scrolling past the end.
-5. **Settings > Seerr**: address, API key, optional user id, Connect / Disconnect, and a line with the state ("Connected as
-   Admin on https://seerr…").
+- a **card** has a badge with the state (Requested, On its way, Partly there);
+- the **detail page** has no Play: the pills are the actions below, under them the status line, the progress, the 4K line
+  and the seasons;
+- the **item menu** (`c`, Options) of a card offers Request where a request can be made from the state alone, and on the
+  page it offers what the buttons offer.
 
-### D-pad
+### The title page
 
-The same rules as Home and Search: left and right move through a row, up and down between rows, Select opens, Back goes up one
-level (dialog, title page, tab). On the title page the focus starts on the main button. In the season choice Up/Down move,
-Select toggles, and the focus goes to Request, then Cancel; Back cancels. The context key ("c") on a card of the request
-list offers **Cancel request** for a request of the user that is still pending (`DELETE /request/{id}`; not built yet).
-Search takes its text with the Apple-TV-style keyboard that the phone remote follows, as the Jellyfin search does; the
-remote needs nothing new.
+Seerr is asked each time the page opens and again every fifteen seconds while it is open (so that the download moves).
 
-### Language and strings
+| What Seerr says | Buttons | Status line |
+|---|---|---|
+| not in Seerr / nothing requested | **Request** | Not in the library |
+| a request waits for approval | **Cancel request** | Waiting for approval · requested by Admin |
+| approved, nothing downloading yet | **Cancel request** | Approved, waiting for the download |
+| downloading | **Cancel request** | Downloading 42 % · 13 min left, with a bar (`scaleX`, no repaint) |
+| Seerr says available, Jellyfin has not got it | none | Downloaded, waiting for Jellyfin to add it |
+| failed | **Retry**, **Remove request** | The request failed |
+| show, partly available or requested | **Request more seasons** (if seasons are left), **Cancel request**, **Open in your library** (if Jellyfin has part of it) | Partly available, chips `S1 ✓  S2 …  S3` |
+| available and in Jellyfin | the library's own page, Play / Resume exactly as before | |
+| blocklisted | none | Not available |
 
-Seerr is asked with `language=` the screens' language, so titles and plots come in German or English like the rest.
-Texts are English keys with German in `ui/src/i18n-de.ts`; the ones the data layer uses are in `ui/src/seerr.ts`
-(`stateLabel`, `requestStateLabel`, `requestAction`), the German wording is added with the screens:
+"Available and in Jellyfin" is decided by the server: Seerr's `jellyfinMediaId` is believed only when the library has that
+id, else the title is found by its IMDb id; a movie the library has, or a show that is all there, opens the library's page
+(the page replaces itself, Back goes to where it came from). A title that Seerr calls available and the library lacks counts as
+processing. The 4K state, when there is one, is a second line ("4K: Waiting for approval").
 
-| English | Deutsch |
-|---------|---------|
-| Requests | Anfragen |
-| Request | Anfragen |
-| Request more seasons | Weitere Staffeln anfragen |
-| Not in the library | Nicht in der Mediathek |
-| Waiting for approval | Wartet auf Freigabe |
-| Requested, on its way | Angefragt, unterwegs |
-| Partly available | Teilweise verfügbar |
-| Available | Verfügbar |
-| Not available | Nicht verfügbar |
-| Approved / Declined / Failed / Completed | Freigegeben / Abgelehnt / Fehlgeschlagen / Abgeschlossen |
-| Seerr does not answer | Seerr antwortet nicht |
-| Seerr refused the API key | Seerr hat den API-Schlüssel abgelehnt |
+### The dialog
+
+One dialog, in the glass style of the item menu, Back closes it (not while a call is out), up and down move, left and right
+change a choice, Select toggles or presses:
+
+- **Request** (movie): `4K` toggle (only when Seerr has a 4K server, and locked with its state when the title has a 4K
+  version already), `Quality` (only when the chosen server has two or more profiles), **Request**, **Cancel**.
+- **Request** (show): a toggle per season (seasons that are there or in an open request are locked with their state; all that can
+  be requested start on), then the same rows; the button counts the seasons, and is locked at none.
+- **Cancel the request?** and **Try the request again?**: one confirmation and Keep it / Cancel.
+- While a call is out the dialog says so and ignores keys; a refusal stays in the dialog in red with Seerr's reason, and the
+  choices are kept so that it can be tried again.
+
+Failures in words: Seerr down ("Seerr does not answer."), key refused ("Seerr refused the API key. Enter it again under
+Settings > Seerr."), already requested, quota used up; other messages are Seerr's own.
+
+### Settings > Seerr
+
+Address and API key (the on-screen keyboard, which the phone remote follows; the key is a secret entry, so the TV page
+never reports its text), **Save and connect** (checks `GET /auth/me`, then keeps both), **Test connection** (asks the saved
+account who it is), **Disconnect**. The line under the list says "Connected to https://…". The key is cleared from the page
+as soon as it is sent and is never read back.
+
+### Who acts
+
+Seerr's administrator, through the API key. The settings file can hold a map `users` (Jellyfin user id to Seerr user id) in the
+`seerr` section; it is empty and has no screen. When the box acts as a Jellyfin user that is in it, `X-Api-User` is sent
+with that Seerr id; otherwise it is not sent (a fixed `user_id`, if set, applies to all).
 
 ### What is cached
 
-- Discover lists: ten minutes in the server's memory, per list, page and language, dropped on a new request and a new key.
-- Titles of the request list: until the server restarts, by kind and TMDB id (a request carries only the id).
-- Pictures: on first use, in `LUMON_ART/seerr/<size>/<file>` (`GET /api/seerr/img/:size/:file`, sizes and names checked),
-  served with a week of browser cache. The page never contacts `image.tmdb.org`.
-- Not cached: search, a title page and the request list, because the state is what they are for.
+- Discover lists (not used by a screen yet): ten minutes in the server's memory.
+- Titles of the request list (not used by a screen yet): until the server restarts.
+- Pictures: on first use in `LUMON_ART/seerr/<size>/<file>`, a week of browser cache; the page never contacts `image.tmdb.org`.
+- Searches: five minutes in the page. Not cached: a title page, which is read when it opens and every fifteen seconds.
 
-### Failure modes
+## 4K: the options
 
-| Case | What the TV shows |
-|------|-------------------|
-| No account | no Requests tab; the Settings > Seerr line says "Not connected" |
-| Seerr down, no network | "Seerr does not answer" in place of the rows, with Retry; the rest of Lumon is untouched (every call has a 15 s limit and runs on a blocking thread) |
-| Key refused or regenerated (401) | "Seerr refused the API key", with a button to the settings; the key is kept until replaced |
-| Title already requested or available (409) | the page is read again and shows the state; nobody sees an error |
-| A request needs approval | the answer's state is `pending`: "Waiting for approval", not "on its way" |
-| No permission or over quota (403) | Seerr's own message ("Request quota exceeded") in a dialog |
-| Seerr up, Radarr or Sonarr down | nothing the box can see: the request stays "approved" / "on its way" |
-| A title Seerr cannot look up | a request-list line keeps its place with `TMDB {id}` as its title |
-| A request that is declined or failed | shown in the list with that state; for a show its seasons can be requested again |
+The user kept 4K out of normal requests by restricting a quality profile in Radarr/Sonarr. There are three better ways, and
+Seerr has a place for each:
+
+| Option | How it works | Needs | Verdict |
+|---|---|---|---|
+| **A. A second server for 4K** (Seerr's own way) | Radarr/Sonarr each get a second instance (or Seerr is given a second entry for the same kind) marked "4K Server" in Seerr > Settings. A request with `is4k: true` goes to it, with its own profile, folder and state (`status4k`); a normal request never goes there. Both versions of a title can exist side by side | a second Radarr and a second Sonarr, with their own root folders (usually `/movies4k`, `/tv4k`) | the clean separation; costs a second instance of each |
+| **B. One server, a profile per request** | the dialog offers the profiles of the server (`Quality`), `POST /request` carries `serverId`, `profileId` and `rootFolder`; a "UHD" profile in the same Radarr then fetches the 4K release, a normal request keeps the default profile | an administrator's key; at least two profiles | no second instance; but 4K and HD cannot both exist (one file per title in Radarr), and a title's state is one |
+| **C. The profile restriction as today** | the default profile excludes 4K; an administrator changes the profile in Seerr/Radarr per title | nothing | works, but not from the TV |
+
+**Built:** A and B both, because they cost one row each and do not exclude each other: the `4K` toggle appears only when
+`GET /service/radarr` (or `/service/sonarr`) lists a server with `is4k`, and goes to that server's defaults; the `Quality` row
+appears when the server the request would go to (the 4K one when the toggle is on) has two or more profiles, and sends
+`serverId`, `profileId` and the server's `rootFolder` together (Seerr wants them together). The server refuses a 4K request
+when Seerr has no 4K server, and a profile that is not on the server, before anything reaches Seerr.
+
+**Recommendation:** A for anything you want in both qualities, as Seerr intends it: the toggle then means "also in 4K" and
+the normal request stays untouched, so the restricted profile can stay restricted. Use B only where a second instance is too
+much. The Sonarr language profile (Sonarr v3) is not sent; Sonarr v4 has none.
 
 ## Built
 
-- `crates/server/src/seerr.rs`: the account, a blocking client (`X-Api-Key`, `X-Api-User`), the mapping of Seerr's answers
-  to `Card`, `Detail`, `RequestItem`, and the routes `GET /api/seerr`, `POST /api/seerr/key`, `POST /api/seerr/forget`,
-  `GET /api/seerr/discover?list=trending|movies|shows|upcomingMovies|upcomingShows&page=`, `/search?q=&page=`,
-  `/title/:kind/:tmdbId` (`kind` is `movie` or `show`), `/requests?filter=&skip=`, `POST /request`
-  `{kind, tmdbId, seasons?, is4k?}` and `GET /img/:size/:file`. Settings: `seerr` in the settings file, `SEERR_URL`,
-  `SEERR_KEY`. The routes are on the loopback listener only, not on the phone remote's.
-- Tests against a mock Seerr (the mock-server style of `mdblist.rs`): the mapping, the states, the key being checked and kept
-  and never returned, no key in an error, discover kept and in the screens' language, search escaped, a request for shows
-  with and without seasons, refusals (409, 403, 404), the requests list with its title lookups, pictures checked and kept.
-- `ui/src/seerr.ts` with `seerrApi` in `ui/src/data.ts`: types, the rules of the main button and the season choice, the
-  request body, picture addresses; tested in `ui/src/seerr.test.ts`.
+- `crates/server/src/seerr.rs`: the account (address, key, optional `user_id` and a `users` map per Jellyfin user), a blocking
+  client (`X-Api-Key`, `X-Api-User` only when set; the key is taken out of any message Seerr echoes), the mapping of Seerr's
+  answers, and the routes: `GET /api/seerr`, `POST /api/seerr/key|forget|test`, `GET /api/seerr/discover|search|requests`,
+  `GET /api/seerr/title/:kind/:tmdbId` (with `libraryId`, `download`, `people`, `syncing`), `GET /api/seerr/targets?kind=`,
+  `POST /api/seerr/request` (`kind`, `tmdbId`, `seasons`, `is4k`, `profileId`), `POST /api/seerr/request/:id/cancel|retry`,
+  `GET /api/seerr/img/:size/:file`. All are on the loopback listener only. 25 tests against a mock Seerr.
+- `ui/src/seerr.ts`: types, `seerrItem`, the actions and the status of a page, the dialog's rows and keys, request bodies,
+  failure texts; `ui/src/seerr.test.ts` (17 tests). `seerrApi` and the search row in `ui/src/data.ts`; the dialog, the page, the card
+  badge, the item menu and Settings > Seerr in `ui/src/app.tsx`; German in `ui/src/i18n-de.ts`.
+- `tools/seerr-check.py`: drives the screens in WebKit against a fake of the server and Seerr that remembers a request, with the
+  keyboard only (see its header). It checks the search row, each state of the page, the dialog with and without 4K and
+  with a quality, season choice, cancel, retry, the item menu, a failing request, a title the library has, Settings > Seerr
+  including the keyboard, German and English, and that Back closes everything.
 
-## Decisions for the user
+## The first run with the real instance
 
-1. **Which Seerr user does the box act as?** The key alone is the first administrator: everything is auto-approved and the
-   requests carry that name. Options: (a) the administrator (simplest); (b) one fixed user id for the box; (c) the Seerr user
-   that matches the Jellyfin user chosen in the user switch (Seerr users imported from Jellyfin know their Jellyfin id;
-   `GET /user` lists them, so the box can map them). (c) is the right one for a household and costs one more call per
-   user switch; it is not built.
-2. **Should a request need confirmation on the TV, and may anyone in front of the TV request?** The design asks once; with
-   an administrator key there is no approval step behind it.
-3. **4K requests.** Seerr has separate 4K servers; a title has `status4k`. Offer a "4K" toggle only when the instance has a
-   4K Radarr/Sonarr (`GET /settings/radarr` needs the admin permission), or never?
-4. **Tab or search only?** The design has both; the cheapest first version is the Search row and the title page, with the
-   Requests tab following.
-5. **Hidden titles.** Titles already in the Jellyfin library: hide them from the discover rows, or show them as "Available"?
-6. **Cancelling a request** from the TV (`DELETE /request/{id}`) and the other write actions (retry a failed one) are left out.
+Compare what the box shows with Seerr's web interface, once, with the key entered under Settings > Seerr:
+
+1. **Connect**: Save and connect answers "Connected as <your Seerr user>". If it says the key was refused, check the key and that
+   the address is Seerr's own (not behind a login proxy that answers HTML).
+2. **Search**: a title you know is not in the library appears under "Not in your library" with its poster; one you do have does not.
+   A title Seerr lists as available is left out of the row (see Open).
+3. **A request**: request a movie; the page says "Waiting for approval" or, with an administrator's key, "Approved, waiting for the
+   download", and Seerr's web interface shows the same request under the administrator's name.
+4. **Progress**: while Radarr downloads, the page shows a percentage and a time. This is the least certain field: if it shows no
+   progress while Seerr's web interface does, compare `mediaInfo.downloadStatus` in `GET /api/v1/movie/<id>`.
+5. **Library link**: when Jellyfin has scanned it, the same title opens the library's page with Play. If a title that Jellyfin has
+   keeps showing the Seerr page, compare `mediaInfo.jellyfinMediaId` with the item's id in Jellyfin.
+6. **4K**: the toggle shows only if Seerr's Settings list a server marked 4K; check Seerr > Settings > Radarr.
+7. **Cancel / Retry**: cancel the request again; the title returns to "Request". A failed one (stop Radarr, request, start it, press Retry) is the
+   only way to see Retry for real.
+
+## Open
+
+- The Requests tab with the discover rows and the list of requests (the server routes exist: `discover`, `requests`).
+- A Seerr user per Jellyfin user has no screen; fill `users` in the settings file by hand if wanted.
+- 4K and quality are sent for movies and shows alike; a Sonarr v3 language profile is not.
+- A title that Seerr calls available but that Jellyfin has not scanned is missing from the search row (it is dropped as
+  "available"); it appears as soon as the library has it.

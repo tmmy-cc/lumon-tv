@@ -61,6 +61,7 @@ kernel's own `/dev/amstream_*` interface. The box runs a read-only NixOS image w
 | `tools/wpe/` | Probes for the box: DRM properties, frame buffer and video layer capture, tile and frame-rate checks |
 | `tools/mock-services.py` | A mock Jellyfin and OMDb for trying the server and the UI on a development machine |
 | `tools/remote-check.py` | Drives the phone remote and the UI in WebKit against a running server |
+| `tools/seerr-check.py` | Drives the Seerr screens (search row, request dialog, cancel, retry, settings) in WebKit against a fake server and Seerr |
 
 ## Design rules
 
@@ -102,8 +103,8 @@ HDMI-CEC volume, switching the TV on at start and standby at power off are setti
 
 ## Tests
 
-`cargo test --workspace` has 371 Rust tests (aml 137, jellyfin 34, server 93, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 69 tests of
-the text entry, the details marks, the player prompts, the keyboard and the power dialog. They cover the IEC 61937
+`cargo test --workspace` has 396 Rust tests (aml 137, jellyfin 34, server 118, shell 76, ratings 12, vframe-cap 8, vframe-gl 10, splash 1); `npm test` in `ui/` has 86 tests of
+the text entry, the details marks, the player prompts, the keyboard, the power dialog and the Seerr request rules. They cover the IEC 61937
 packers against FFmpeg's output, the audio thread with a fake sound card, the clock and the frame release, the demuxers and the player's
 track choice, the Jellyfin mapping and sync against a mock server, the artwork cache, the OMDb and MDBList clients (the key never in an error),
 the settings and account endpoints, the CEC frames and the power actions.
