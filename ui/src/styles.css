@@ -496,3 +496,21 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
 .volume-bar { width: 420px; height: 10px; border-radius: 5px; background: rgba(255, 255, 255, 0.25); overflow: hidden; }
 .volume-fill { height: 100%; background: #fff; border-radius: 5px; transition: width 0.12s; }
 .volume-level { min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ---------- Seerr: titles that are not in the library ---------- */
+.card .sbadge { position: absolute; left: 14px; bottom: 14px; max-width: calc(100% - 28px); padding: 4px 14px; border-radius: 16px; background: rgba(12, 14, 20, 0.72); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.22); font: 600 20px/28px Inter; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seerr-status { position: absolute; width: 1200px; }
+.seerr-status .sline { font: 600 30px/42px Inter; color: var(--text); }
+.seerr-status .sline.work { color: #ffd60a; }
+.seerr-status .sline.good { color: #30d158; }
+.seerr-status .sline.bad { color: #ff6961; }
+.seerr-status .sline.sub { font: 500 24px/34px Inter; color: var(--text-dim); }
+.seerr-status .sbar { margin-top: 8px; width: 640px; height: 10px; border-radius: 5px; background: rgba(255,255,255,0.18); overflow: hidden; }
+.seerr-status .sbar i { display: block; width: 100%; height: 100%; border-radius: 5px; background: #ffd60a; transform-origin: left center; transition: transform 400ms var(--ease); will-change: transform; }
+.seerr-status .schips { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; width: 1100px; }
+.seerr-status .schip { padding: 2px 14px; border-radius: 16px; font: 600 22px/30px Inter; background: rgba(255,255,255,0.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.2); color: var(--text-dim); }
+.seerr-status .schip.available { color: #30d158; }
+.seerr-status .schip.pending, .seerr-status .schip.processing, .seerr-status .schip.partial { color: #ffd60a; }
+.dialog.seerr .sview { position: absolute; overflow: hidden; }
+.dialog .sinfo.bad { color: #ff6961; }
+.dialog.seerr .slabel, .dialog.seerr .sdesc { right: 470px; }

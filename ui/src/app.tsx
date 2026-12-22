@@ -3,7 +3,7 @@ import { markFrames } from "./fps";
 import { Keyboard, keyboardKey, newKeyboard, type KbState } from "./keyboard";
 import {
   accountApi, api, art, cardSubtitle, defaultDisplay, defaultSettings, episodes as fixtureEpisodes, fmtClock, fmtRuntime, itemById, loadDetail, metaLine, powerApi,
-  loadTabRows, mdblistApi, ratingsApi, usersApi, rows as homeRows, settingsApi, tabIds, tabs,
+  loadTabRows, mdblistApi, ratingsApi, usersApi, rows as homeRows, settingsApi, tabIds, tabs, seerrApi, forgetSeerrSearches,
   type AccountData, type MdblistStatus, type UsersStatus, type Detail, type DisplayData, type LocaleInfo, type Item, type Person, type PlayerStatus, type RatingsStatus, type Row, type SettingsData,
 } from "./data";
 import { detailMarks } from "./marks";
@@ -17,15 +17,19 @@ import { episodeCode, resumeIndex } from "./episodes";
 import { choicesFor, powerChoices, powerStep } from "./power-logic";
 import { Auro3dLogo, DolbyAtmosLogo, DolbyDigitalLogo, DolbyDigitalPlusLogo, DolbyTrueHdLogo, DolbyVisionLogo, DtsCoreLogo, DtsHdHighResolutionLogo, DtsHdMasterAudioLogo, DtsXLogo, HdrLogo, ImdbMark, MetacriticMark, TomatoMark } from "./logos";
 import { playerMarks, type Mark } from "./formats.ts";
+import {
+  cardActions, cardBadge, dlgRows, isSeerrId, seerrId, dlgStep, failureText, newDlg, requestBody, requestFor, seasonChips, seerr4kLine, seerrActions, seerrStatus, stateLabel, targetServer,
+  type SeerrActionId, type SeerrDetail, type SeerrDlg, type SeerrStatus, type SeerrTargets,
+} from "./seerr";
 
 /* ---------------------------------------------------------------- state */
 
 type Route = "home" | "detail" | "player";
 /** A dialog over the home screen. */
-type Dialog = null | "settings" | "power" | "item" | "users";
-type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "cec" | "region" | "timezone" | "ratings" | "mdblist" | "jellyfin" | "about";
-type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search";
-type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey" | "mdblistLogin" | "mdblistCancel" | "mdblistLogout";
+type Dialog = null | "settings" | "power" | "item" | "users" | "seerr";
+type SettingsPage = "menu" | "video" | "audio" | "display" | "playback" | "cec" | "region" | "timezone" | "ratings" | "mdblist" | "jellyfin" | "seerr" | "about";
+type FormField = "url" | "user" | "password" | "token" | "omdbKey" | "search" | "seerrUrl" | "seerrKey";
+type Act = "login" | "token" | "logout" | "saveKey" | "forgetKey" | "mdblistLogin" | "mdblistCancel" | "mdblistLogout" | "seerrSave" | "seerrTest" | "seerrForget";
 type Menu = null | MenuKind;
 
 export type State = {
@@ -53,6 +57,12 @@ export type State = {
   usersError: string;
   /** The MDBList account and a sign-in that waits, once the server has answered. */
   mdblist: MdblistStatus | null;
+  /** The Seerr account (null until the settings asked), the dialog that requests, cancels or retries, the servers it may
+   * choose from, and an action of the details page that waits for the title's page to be read. */
+  seerr: SeerrStatus | null;
+  seerrDlg: SeerrDlg | null;
+  seerrTargets: SeerrTargets | null;
+  seerrAction: SeerrActionId | null;
   zone: "tabs" | "rows";
   /** The rows the home screen shows: those of the active tab. */
   rows: Row[];
@@ -70,7 +80,7 @@ export type State = {
   /** The focused person of the cast row. */
   castIdx: number;
   /** The button of the details page that has the focus: 0 plays (resumes), 1 plays from the beginning. */
-  detailBtn: 0 | 1;
+  detailBtn: number;
   /** Selected season filter on a multi-season series detail page (`null` = auto `"all"`). */
   season: "all" | number | null;
   /** Focused tab index inside the season selector bar (`0` = `"All seasons"`). */
@@ -138,8 +148,9 @@ export const initialState = (): State => ({
   activeTab: 0, search: "", tabNote: "", tab: 0, row: 0,
   detailId: "", detailZone: "button", castIdx: 0, detailBtn: 0, season: null, seasonTab: 0, ep: 0,
   osd: true, pzone: "transport", pidx: 3, menu: null, menuIdx: 0, playerCmd: null, playItem: null, nextEpisode: null, dismissedPrompt: {}, playing: true, pos: 0.0006, live: null, seek: null,
-  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "" }, kb: null, account: null, notice: "", act: null,
+  setRow: 0, settingsPage: "menu", form: { url: "", user: "", password: "", token: "", omdbKey: "", search: "", seerrUrl: "", seerrKey: "" }, kb: null, account: null, notice: "", act: null,
   settings: null, display: null, about: null, locale: null, save: null, mdblist: null, users: null, userIdx: 0, userSwitch: null, usersError: "",
+  seerr: null, seerrDlg: null, seerrTargets: null, seerrAction: null,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -158,6 +169,7 @@ export function reducer(s: State, a: Action): State {
   if (a.type === "tick") return s.route === "player" && s.playing && !s.live ? syncPromptFocus({ ...s, pos: Math.min(1, s.pos + a.dt / 3600) }) : s;
   const k = a.key;
   if (s.kb) return keyboardStep(s, k);
+  if (s.dialog === "seerr") return seerrDialogKey(s, k);
   if (s.dialog === "users") return usersKey(s, k);
   if (s.dialog === "power") return powerKey(s, k);
   if (s.dialog === "item") return itemMenuKey(s, k);
@@ -218,9 +230,11 @@ export function refreshRows(s: State, rows: Row[]): State {
 }
 
 /** Opens the context menu for an item, when it has one. */
-function openItemMenu(s: State, item: Item | undefined, detailId: string, playId: string): State {
-  if (!item || !hasItemMenu(item)) return s;
-  return { ...s, dialog: "item", itemMenu: { item, detailId, playId, row: 0 } };
+function openItemMenu(s: State, item: Item | undefined, detailId: string, playId: string, seerrActionIds?: SeerrActionId[]): State {
+  if (!item) return s;
+  const menuItem = item.seerr ? { ...item, seerrActions: seerrActionIds ?? cardActions(item.seerr) } : item;
+  if (!hasItemMenu(menuItem)) return s;
+  return { ...s, dialog: "item", itemMenu: { item: menuItem, detailId, playId, row: 0 } };
 }
 
 function itemMenuKey(s: State, k: string): State {
@@ -230,6 +244,7 @@ function itemMenuKey(s: State, k: string): State {
   const step = itemMenuStep(rows, menu.row, k);
   const closed: State = { ...s, dialog: null, itemMenu: null };
   if (!step.close) return { ...s, itemMenu: { ...menu, row: step.row } };
+  if (step.choice?.startsWith("seerr:")) return { ...closed, route: "detail", detailId: menu.detailId, ...(s.route === "detail" ? {} : { detailZone: "button" as const, castIdx: 0, detailBtn: 0, detail: null }), seerrAction: step.choice.slice(6) as SeerrActionId };
   if (step.choice === "fromStart") return { ...startPlayer(closed, menu.playId), detailId: menu.detailId, fromStart: true };
   if (step.choice === "watched" || step.choice === "unwatched") return { ...closed, watchReq: { id: menu.item.id, watched: step.choice === "watched" } };
   return closed;
@@ -367,6 +382,18 @@ function settingRowsEn(s: State): SettingRow[] {
         : [{ kind: "action", id: "mdblistLogin", label: "Connect MDBList", desc: "Adds the Rotten Tomatoes and Metacritic scores of TV shows. You sign in on your phone.", enabled: true } as SettingRow]),
     ];
   }
+  if (s.settingsPage === "seerr") {
+    const f = s.form;
+    const address = f.seerrUrl || s.seerr?.url || "";
+    const configured = Boolean(s.seerr?.configured);
+    return [
+      { kind: "text", id: "seerrUrl", label: "Seerr address", desc: "For example https://seerr.example.com or 192.168.1.5:5055", value: address, secret: false },
+      { kind: "text", id: "seerrKey", label: "API key", desc: "Seerr > Settings > General > API Key. The box keeps it and never shows it.", value: f.seerrKey, secret: true },
+      { kind: "action", id: "seerrSave", label: "Save and connect", desc: "Checks the address and the key, then keeps them in the settings file.", enabled: Boolean(address && f.seerrKey) },
+      { kind: "action", id: "seerrTest", label: "Test connection", desc: configured ? "Asks Seerr who the saved key is." : "Nothing saved yet.", enabled: configured },
+      { kind: "action", id: "seerrForget", label: "Disconnect", desc: configured ? "Forgets the address and the key. Search stops offering requests." : "Not connected.", enabled: configured },
+    ];
+  }
   if (s.settingsPage === "jellyfin") {
     const signedIn = s.account?.signedIn ?? false;
     const f = s.form;
@@ -389,6 +416,7 @@ function settingRowsEn(s: State): SettingRow[] {
     { kind: "link", id: "cec", label: "HDMI control", desc: "Volume keys for the receiver, TV on and off over HDMI-CEC." },
     { kind: "link", id: "region", label: "Region", desc: "Language, time zone, time and date formats." },
     { kind: "link", id: "ratings", label: "Ratings", desc: "IMDb, Rotten Tomatoes and Metacritic scores of your titles." },
+    { kind: "link", id: "seerr", label: "Seerr", desc: s.seerr?.configured ? t("Connected to {url}.", { url: s.seerr.url ?? "Seerr" }) : "Request movies and shows that are not in your library." },
     { kind: "link", id: "jellyfin", label: "Jellyfin", desc: s.account?.signedIn ? t("Signed in as {user}.", { user: s.account.user ?? "?" }) : "Sign in to play your library." },
     { kind: "link", id: "about", label: "About", desc: "Lumon TV, its version and your library." },
   ];
@@ -463,7 +491,7 @@ function displayCapabilityRows(d: DisplayData): SettingRow[] {
   ];
 }
 
-const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", cec: "HDMI control", region: "Region", timezone: "Time zone", ratings: "Ratings", mdblist: "MDBList", jellyfin: "Jellyfin", about: "About" };
+const pageTitles: Record<SettingsPage, string> = { menu: "", video: "Video", audio: "Audio", display: "Display capabilities", playback: "Playback", cec: "HDMI control", region: "Region", timezone: "Time zone", ratings: "Ratings", mdblist: "MDBList", jellyfin: "Jellyfin", seerr: "Seerr", about: "About" };
 
 /** The line under the list: what the display and the receiver support. */
 export function capabilityLine(s: State): string {
@@ -483,6 +511,7 @@ export function capabilityLine(s: State): string {
     if (login?.error) return t("The sign-in ended: {reason}. Select starts a new one.", { reason: t(login.error) });
     return login ? t("Waiting for the sign-in on your phone…") : s.notice || t("Asking MDBList for a code…");
   }
+  if (s.settingsPage === "seerr") return s.notice || (s.seerr?.configured ? t("Connected to {url}.", { url: s.seerr.url ?? "Seerr" }) : t("Not connected."));
   if (s.settingsPage === "ratings") {
     if (s.notice) return s.notice;
     const r = s.ratings;
@@ -624,8 +653,47 @@ export function resumeEpisode(s: State): number {
   return Math.max(0, at);
 }
 
+/** The page of a title that is not in the library: Left and Right move over its buttons, Select presses one. */
+function seerrDetailKey(s: State, k: string): State {
+  const cast = s.detail?.item.people ?? [];
+  const actions = seerrActions(s.detail?.seerr ?? null);
+  if (k === "Escape" || k === "Backspace") return { ...s, route: "home", seerrAction: null };
+  if (s.detailZone === "cast") {
+    if (k === "ArrowLeft") return { ...s, castIdx: clamp(s.castIdx - 1, 0, cast.length - 1) };
+    if (k === "ArrowRight") return { ...s, castIdx: clamp(s.castIdx + 1, 0, cast.length - 1) };
+    if (k === "ArrowUp") return { ...s, detailZone: "button" };
+    return s;
+  }
+  const btn = clamp(s.detailBtn, 0, Math.max(0, actions.length - 1));
+  if (k === "ArrowLeft") return { ...s, detailBtn: clamp(btn - 1, 0, actions.length - 1) };
+  if (k === "ArrowRight") return { ...s, detailBtn: clamp(btn + 1, 0, actions.length - 1) };
+  if (k === "ArrowDown" && cast.length) return { ...s, detailZone: "cast", castIdx: clamp(s.castIdx, 0, cast.length - 1) };
+  if (k === "c") return openItemMenu(s, s.detail?.item, s.detailId, s.detailId, actions.map((a) => a.id));
+  if (k === "Enter" && actions[btn]) return { ...s, seerrAction: actions[btn].id };
+  return s;
+}
+
+/** An action of the page of a Seerr title, now that the page has been read: a dialog, or the library's own page. */
+export function seerrPerform(s: State, action: SeerrActionId): State {
+  const d = s.detail?.seerr;
+  const base = { ...s, seerrAction: null };
+  if (!d) return base;
+  if (action === "open") return d.libraryId ? { ...base, detailId: d.libraryId, detail: null, detailZone: "button", detailBtn: 0 } : base;
+  if (!seerrActions(d).some((a) => a.id === action)) return base;
+  return { ...base, dialog: "seerr", seerrDlg: newDlg(action === "request" ? "request" : action === "cancel" ? "cancel" : "retry", d), seerrTargets: null };
+}
+
+/** The dialog that requests, cancels or retries: its rows are in seerr.ts. */
+function seerrDialogKey(s: State, k: string): State {
+  const dlg = s.seerrDlg;
+  if (!dlg) return { ...s, dialog: null };
+  const step = dlgStep(dlgRows(s.detail?.seerr ?? null, s.seerrTargets, dlg), s.seerrTargets, dlg, k);
+  return step.close ? { ...s, dialog: null, seerrDlg: null } : { ...s, seerrDlg: step.dlg };
+}
+
 function detailKey(s: State, k: string): State {
   const item = itemById(s.detailId);
+  if (item?.seerr) return seerrDetailKey(s, k);
   const isSeries = item?.kind === "series";
   const choices = seasonChoices(s);
   const hasSeasons = isSeries && choices.length > 1;
@@ -929,6 +997,7 @@ const Card = memo(function Card({ item, style, left, focus, past }: { item: Item
         {item.played && <div className="seen" aria-label="watched">✓</div>}
         {item.progress != null && <div className="pbar" style={{ ["--p" as string]: item.progress }} />}
         {item.unwatched != null && <div className="count">{item.unwatched}</div>}
+        {item.seerr && cardBadge(item.seerr.state) && <div className="sbadge">{t(cardBadge(item.seerr.state)!)}</div>}
       </div>
       <div className="ring" />
       <div className="label">
@@ -1156,6 +1225,45 @@ function ItemMenuDialog({ s }: { s: State }) {
   );
 }
 
+/** Requests a title, takes a request back, or sends a failed one again: the same glass, rows and keys as the other dialogs. */
+function SeerrDialog({ s }: { s: State }) {
+  const glass = glassArt(s);
+  const kind = glassKind(glass, dialogOverVideo(s));
+  const dlg = s.seerrDlg!;
+  const d = s.detail?.seerr ?? null;
+  const rows = dlgRows(d, s.seerrTargets, dlg);
+  const pitch = 104;
+  const visible = 6;
+  const first = clamp(dlg.row - (visible - 2), 0, Math.max(0, rows.length - visible));
+  const shown = Math.min(rows.length, visible);
+  const note = dlg.busy ? t(dlg.mode === "request" ? "Asking Seerr…" : "Working…") : dlg.error;
+  const height = 140 + shown * pitch - 12 + 48 + 70;
+  const title = dlg.mode === "request" ? (s.detail?.item.title ?? "") : dlg.mode === "cancel" ? t("Cancel the request?") : t("Try the request again?");
+  return (
+    <div className="dialog-layer">
+      <div className="dialog-scrim" />
+      {kind === "shell" && <GlassCanvas layer="top" />}
+      <div className={cx("dialog item seerr", kindClass(kind))} style={{ height, top: Math.round((1080 - height) / 2) }}>
+        {kind === "shell" && <LiquidGlass src={glass!} video={dialogOverVideo(s)} layer="top" />}
+        <div className="stitle">{title}</div>
+        <div className="sview" style={{ height: shown * pitch - 12, left: 40, width: 1120 }}>
+          <div className="plist" style={{ transform: `translate3d(0, ${-first * pitch}px, 0)`, left: 0, top: 0 }}>
+            {rows.map((r, i) => (
+              <div key={r.id} className={cx("srow", dlg.row === i && "f", !r.enabled && "off")} style={{ top: i * pitch }}>
+                <div className="slabel">{t(r.label)}</div>
+                <div className="sdesc">{t(r.desc)}</div>
+                {(r.kind === "toggle" || r.kind === "season") && <div className={cx("toggle", r.on && r.enabled && "on")}><i /></div>}
+                {r.kind === "choice" && <div className="svalue">‹ {r.value} ›</div>}
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className={cx("sinfo", dlg.error && !dlg.busy && "bad")}>{note}</div>
+      </div>
+    </div>
+  );
+}
+
 /** The user switch: the whole screen under liquid glass, the users as round pictures with their names. */
 function UsersDialog({ s }: { s: State }) {
   const glass = glassArt(s);
@@ -1348,7 +1456,14 @@ function Detail({ s }: { s: State }) {
   const base = itemById(s.detailId);
   if (!base) return <div className="page detail" />;
   const item = s.detail?.item ?? base;
-  const isSeries = item.kind === "series";
+  // a title of Seerr's has no episodes to play: its page shows where the request stands
+  const isSeerr = Boolean(item.seerr);
+  const sd = s.detail?.seerr ?? null;
+  const isSeries = item.kind === "series" && !isSeerr;
+  const sActions = isSeerr ? seerrActions(sd) : [];
+  const sStatus = isSeerr ? seerrStatus(sd, s.detail?.error ? failureText(s.detail.error) : "") : null;
+  const s4k = isSeerr ? seerr4kLine(sd) : null;
+  const chips = isSeerr ? seasonChips(sd) : [];
   const choices = seasonChoices(s);
   const hasSeasons = isSeries && choices.length > 1;
   const curSeason = activeSeason(s);
@@ -1362,7 +1477,7 @@ function Detail({ s }: { s: State }) {
   const people = s.detail?.item.people ?? [];
   // the cast row: under the buttons, or under the episodes of a series, where the page moves up to show it
   const episodesTop = hasSeasons ? 706 : 636;
-  const castTop = isSeries ? episodesTop + 350 : 640;
+  const castTop = isSeries ? episodesTop + 350 : isSeerr ? 800 : 640;
   const lift = s.detailZone === "cast" ? Math.max(0, castTop + CAST_HEIGHT - 1010) : 0;
   return (
     <div className="page detail">
@@ -1381,9 +1496,19 @@ function Detail({ s }: { s: State }) {
           </div>
           <div className="plot">{item.plot}</div>
           <div className="pills" style={{ left: 110, top: 516 }}>
-            <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{label}</div>
-            {restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
+            {isSeerr ? sActions.map((a, i) => (
+              <div key={a.id} className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && clamp(s.detailBtn, 0, sActions.length - 1) === i && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}{t(a.label)}</div>
+            )) : <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 0 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{label}</div>}
+            {!isSeerr && restartTarget(s) && <div className={cx("pill", kindClass(glassKind(glass)), s.detailZone === "button" && s.detailBtn === 1 && "f")}>{glassKind(glass) === "shell" && <LiquidGlass src={glass!} radius={40} />}<span className="tri" />{t("Play from the beginning")}</div>}
           </div>
+          {isSeerr && sStatus && (
+            <div className="seerr-status" style={{ left: 110, top: 626 }}>
+              <div className={cx("sline", sStatus.tone)}>{sStatus.text}</div>
+              {sStatus.progress != null && <div className="sbar"><i style={{ transform: `scaleX(${sStatus.progress / 100})` }} /></div>}
+              {s4k && <div className="sline sub">{s4k}</div>}
+              {chips.length > 0 && <div className="schips">{chips.map((c) => <span key={c.label} className={cx("schip", c.state)}>{c.label}{c.state === "available" ? " ✓" : c.state === "none" ? "" : " …"}</span>)}</div>}
+            </div>
+          )}
           {hasSeasons && (
             <SeasonTabs labels={choices.map((c) => (c === "all" ? t("All seasons") : t("Season {n}", { n: c })))} cur={Math.max(0, choices.indexOf(curSeason ?? "all"))}
               focus={s.detailZone === "seasons" ? seasonFocus : null} glass={glass} />
@@ -1773,8 +1898,8 @@ export function App() {
     if (s.dialog !== "settings") return;
     let cancelled = false;
     const health = fetch(`${import.meta.env.BASE_URL}api/health`).then((r) => r.json() as Promise<{ version?: string; items?: number }>).catch(() => null);
-    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status(), health, mdblistApi.status()]).then(([settings, display, account, ratings, h, mdblist]) => {
-      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings, mdblist, about: h?.version ? { version: h.version, items: h.items ?? 0 } : null } });
+    void Promise.all([settingsApi.get(), settingsApi.display(), accountApi.status(), ratingsApi.status(), health, mdblistApi.status(), seerrApi.status()]).then(([settings, display, account, ratings, h, mdblist, seerr]) => {
+      if (!cancelled) dispatch({ type: "set", patch: { settings: settings ?? s.settings ?? defaultSettings, display: display ?? defaultDisplay, account, ratings, mdblist, seerr, about: h?.version ? { version: h.version, items: h.items ?? 0 } : null } });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1855,15 +1980,68 @@ export function App() {
   useEffect(() => {
     if (s.route !== "detail" || !s.detailId) return;
     let cancelled = false;
-    void loadDetail(s.detailId).then((detail) => { if (!cancelled && detail) dispatch({ type: "set", patch: { detail } }); });
-    return () => { cancelled = true; };
+    const load = () => void loadDetail(s.detailId).then((detail) => {
+      if (cancelled || !detail) return;
+      // a Seerr title that the library has opens the library's own page: the same Play and Resume as any title of it
+      if (detail.libraryId) dispatch({ type: "set", patch: { detailId: detail.libraryId, detail: null, detailZone: "button", detailBtn: 0 } });
+      else dispatch({ type: "set", patch: { detail } });
+    });
+    load();
+    // a title that is on its way shows how far it is: read again every fifteen seconds
+    const timer = isSeerrId(s.detailId) ? setInterval(() => { if (!stateRef.current.dialog) load(); }, 15000) : undefined;
+    return () => { cancelled = true; clearInterval(timer); };
   }, [s.route === "detail", s.detailId]);
+
+  // what the page of a Seerr title was asked to do (a button, the menu) waits for the page to be read
+  useEffect(() => {
+    if (!s.seerrAction || s.route !== "detail") return;
+    if (s.detail?.seerr && seerrId(s.detail.seerr.kind, s.detail.seerr.tmdbId) === s.detailId) dispatch({ type: "set", patch: seerrPerform(stateRef.current, s.seerrAction) });
+  }, [s.seerrAction, s.detail, s.route, s.detailId]);
+
+  // the request dialog reads the servers Seerr sends requests to: whether there is a 4K one, and the profiles to choose from
+  const dlgKind = s.dialog === "seerr" && s.seerrDlg?.mode === "request" ? s.detail?.seerr?.kind ?? null : null;
+  useEffect(() => {
+    if (!dlgKind) return;
+    let cancelled = false;
+    void seerrApi.targets(dlgKind).then((result) => { if (!cancelled && result.ok) dispatch({ type: "set", patch: { seerrTargets: result.data } }); });
+    return () => { cancelled = true; };
+  }, [dlgKind]);
+
+  // a request, a cancel or a retry that was chosen is sent once; the page is read again for what Seerr made of it
+  const dlgBusy = s.dialog === "seerr" && s.seerrDlg?.busy === true;
+  useEffect(() => {
+    const now = stateRef.current;
+    const dlg = now.seerrDlg;
+    const d = now.detail?.seerr;
+    if (!dlgBusy || !dlg || !d) return;
+    const target = dlg.mode === "request" ? null : requestFor(d, dlg.mode);
+    const call = dlg.mode === "request" ? seerrApi.request(requestBody(d, dlg)) : target ? (dlg.mode === "cancel" ? seerrApi.cancel(target.id) : seerrApi.retry(target.id)) : null;
+    if (!call) { dispatch({ type: "set", patch: { seerrDlg: { ...dlg, busy: false, error: t("That request is gone.") } } }); return; }
+    void call.then((result) => {
+      if (!result.ok) { dispatch({ type: "set", patch: { seerrDlg: { ...dlg, busy: false, error: failureText(result.error) } } }); return; }
+      forgetSeerrSearches();
+      dispatch({ type: "set", patch: { dialog: null, seerrDlg: null } });
+      void loadDetail(stateRef.current.detailId).then((detail) => { if (detail) dispatch({ type: "set", patch: { detail } }); });
+    });
+  }, [dlgBusy]);
 
   // a sign-in or sign-out is sent to the server once; the password and the token are cleared as soon as they are sent
   useEffect(() => {
     if (!s.act) return;
     const act = s.act;
     // the MDBList account: the answer is the new state of the account
+    if (act === "seerrSave" || act === "seerrTest" || act === "seerrForget") {
+      const st = stateRef.current;
+      dispatch({ type: "set", patch: { act: null, notice: act === "seerrForget" ? "" : t("Connecting…"), ...(act === "seerrSave" ? { form: { ...st.form, seerrKey: "" } } : {}) } });
+      const call = act === "seerrSave" ? seerrApi.setKey(st.form.seerrUrl || st.seerr?.url || "", st.form.seerrKey) : act === "seerrTest" ? seerrApi.test() : seerrApi.forget();
+      void call.then((result) => {
+        forgetSeerrSearches();
+        if (!result.ok) { dispatch({ type: "set", patch: { notice: failureText(result.error) } }); return; }
+        const data = result.data;
+        dispatch({ type: "set", patch: { seerr: data, notice: act === "seerrForget" ? t("Disconnected from Seerr.") : t("Connected as {user}.", { user: data.user ?? "?" }) } });
+      });
+      return;
+    }
     if (act === "mdblistLogin" || act === "mdblistCancel" || act === "mdblistLogout") {
       dispatch({ type: "set", patch: { act: null } });
       const call = act === "mdblistLogin" ? mdblistApi.login() : act === "mdblistCancel" ? mdblistApi.cancel() : mdblistApi.logout();
@@ -1987,7 +2165,7 @@ export function App() {
   setCssGlassDim((s.settings ?? defaultSettings).glassDim);
   const backdrop = backdropId(s);
   // a dialog over the home or details screen opens when the shell has taken a snapshot of the screen beneath it
-  const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "power" || s.dialog === "users" || (s.dialog === "item" && s.itemMenu !== null));
+  const dialogOpen = s.route !== "player" && (s.dialog === "settings" || s.dialog === "seerr" || s.dialog === "power" || s.dialog === "users" || (s.dialog === "item" && s.itemMenu !== null));
   const dialogReady = useSnapshotGate(dialogOpen);
   const dialogShown = dialogOpen && dialogReady;
   useEffect(() => {
@@ -2011,6 +2189,7 @@ export function App() {
       {dialogReady && s.route === "home" && s.dialog === "power" && <PowerDialog s={s} />}
       {dialogReady && s.route !== "player" && s.dialog === "users" && <UsersDialog s={s} />}
       {dialogReady && s.dialog === "item" && s.itemMenu && <ItemMenuDialog s={s} />}
+      {dialogReady && s.route === "detail" && s.dialog === "seerr" && s.seerrDlg && <SeerrDialog s={s} />}
       {volume && (
         <div className="volume-osd glass-fallback" role="status">
           <span className="volume-label">{volume.muted ? t("Muted") : t("Volume")}</span>

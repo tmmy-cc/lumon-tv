@@ -1,6 +1,6 @@
 import { formatRuntime, type DateFormat, type Language, type TimeFormat } from "./locale";
 import raw from "../fixtures/library.json";
-import type { SeerrDetail, SeerrList, SeerrPage, SeerrRequestInfo, SeerrRequests, SeerrStatus } from "./seerr";
+import { notInLibrary, parseSeerrId, seerrArt, seerrItem, type SeerrDetail, type SeerrList, type SeerrMark, type SeerrPage, type SeerrRequestInfo, type SeerrRequests, type SeerrStatus, type SeerrTargets } from "./seerr";
 
 export type Ratings = { imdb?: number; rottenTomatoes?: number; metacritic?: number };
 export type AudioTrackInfo = { language: string; format: string; channels: number; atmos: boolean; dtsx: boolean; auro3d?: boolean; default: boolean };
@@ -50,6 +50,8 @@ export type Item = {
   season?: number;
   episode?: number;
   premiere?: string;
+  /** A title of Seerr's that the library does not have (see seerr.ts): it is drawn like a library title but cannot play. */
+  seerr?: SeerrMark;
 };
 
 export type Row = {
@@ -68,7 +70,7 @@ const known = new Map<string, Item>();
 export const itemById = (id: string): Item | undefined => known.get(id) ?? library.find((i) => i.id === id);
 
 export const art = (id: string, file: "poster.jpg" | "card.jpg" | "backdrop.jpg" | "logo.png" | "person.jpg") =>
-  `${import.meta.env.BASE_URL}art/${id}/${file}`;
+  id.startsWith("seerr") ? seerrArt(id, file, import.meta.env.BASE_URL) : `${import.meta.env.BASE_URL}art/${id}/${file}`;
 
 const byTitle = (prefix: string) => {
   const hit = library.find((i) => i.title.startsWith(prefix));
@@ -131,8 +133,14 @@ export async function loadRows(): Promise<void> {
 }
 
 /** A title with its tracks and, for a series, its episodes (`/api/item/:id`); null without a server. */
-export type Detail = { item: Item; episodes: Item[]; nextEpisode?: Item | null };
+export type Detail = {
+  item: Item; episodes: Item[]; nextEpisode?: Item | null;
+  /** A title of Seerr's: what Seerr says of it and, when the library has it, the id of the library's own page. */
+  seerr?: SeerrDetail; libraryId?: string; error?: string;
+};
 export async function loadDetail(id: string): Promise<Detail | null> {
+  const seerrTitle = parseSeerrId(id);
+  if (seerrTitle) return loadSeerrDetail(id, seerrTitle.kind, seerrTitle.tmdbId);
   try {
     const response = await fetch(`${import.meta.env.BASE_URL}api/item/${encodeURIComponent(id)}`);
     if (!response.ok) return null;
@@ -142,6 +150,19 @@ export async function loadDetail(id: string): Promise<Detail | null> {
   } catch {
     return null;
   }
+}
+
+/** The page of a Seerr title. A movie the library has, or a show that is all there, goes to the library's own page
+ * (`libraryId`); a failure comes back as `error` so that the page can say why. */
+async function loadSeerrDetail(id: string, kind: "movie" | "show", tmdbId: number): Promise<Detail | null> {
+  const result = await seerrApi.title(kind, tmdbId);
+  const base = known.get(id);
+  if (!result.ok) return base ? { item: base, episodes: [], error: result.error } : null;
+  const d = result.data;
+  const item = seerrItem(d);
+  known.set(id, item);
+  const inLibrary = d.libraryId && (kind === "movie" || d.state === "available");
+  return { item, episodes: [], seerr: d, ...(inLibrary ? { libraryId: d.libraryId! } : {}) };
 }
 
 export const tabs = ["Home", "Movies", "TV shows", "Favourites", "Search", "Settings"];
@@ -163,8 +184,38 @@ export async function loadTabRows(tab: TabId, query = ""): Promise<Row[] | null>
   if (!response.ok) return null;
   const body = (await response.json()) as { rows: Row[] };
   for (const row of body.rows) for (const item of row.items) known.set(item.id, item);
+  // a search goes on to Seerr: what the library does not have can be requested
+  if (tab === "search" && query.trim()) {
+    const more = await seerrSearchRow(query);
+    if (more) return [...body.rows, more];
+  }
   return body.rows;
 }
+
+/** Searches are kept a few minutes, so that the screen's half-minute refresh does not ask Seerr again. */
+const seerrSearches = new Map<string, { at: number; row: Row | null }>();
+const SEERR_SEARCH_TTL_MS = 5 * 60 * 1000;
+
+/** "Not in your library": the results of Seerr (movies and shows) that the library does not have. Null without an account,
+ * when Seerr does not answer, or when nothing is left; a failure here never hides the library's own results. */
+async function seerrSearchRow(query: string): Promise<Row | null> {
+  const key = query.trim().toLowerCase();
+  const kept = seerrSearches.get(key);
+  if (kept && Date.now() - kept.at < SEERR_SEARCH_TTL_MS) return kept.row;
+  const result = await seerrApi.search(query);
+  if (!result.ok) return null;
+  const items = notInLibrary(result.data).map((card) => {
+    const item = seerrItem(card);
+    known.set(item.id, item);
+    return item;
+  });
+  const row: Row | null = items.length ? { id: "seerr-found", title: "Not in your library", style: "poster", items } : null;
+  seerrSearches.set(key, { at: Date.now(), row });
+  return row;
+}
+
+/** Forgets the kept searches: after a request, a new account or a disconnect. */
+export const forgetSeerrSearches = () => seerrSearches.clear();
 
 export function fixtureTabRows(tab: TabId, query: string): Row[] {
   const poster = (id: string, title: string, items: Item[]): Row[] => (items.length ? [{ id, title, style: "poster", items }] : []);
@@ -421,6 +472,10 @@ export const seerrApi = {
   search: (query: string, page = 1) => getOutcome<SeerrPage>(`api/seerr/search?q=${encodeURIComponent(query)}&page=${page}`),
   title: (kind: "movie" | "show", tmdbId: number) => getOutcome<SeerrDetail>(`api/seerr/title/${kind}/${tmdbId}`),
   requests: (filter = "all", skip = 0) => getOutcome<SeerrRequests>(`api/seerr/requests?filter=${filter}&skip=${skip}`),
-  request: (body: { kind: "movie" | "show"; tmdbId: number; seasons?: number[]; is4k?: boolean }) => postJson<SeerrRequestInfo>("api/seerr/request", body),
+  request: (body: { kind: "movie" | "show"; tmdbId: number; seasons?: number[]; is4k?: boolean; profileId?: number }) => postJson<SeerrRequestInfo>("api/seerr/request", body),
+  cancel: (id: number) => postJson<{ ok: boolean }>(`api/seerr/request/${id}/cancel`),
+  retry: (id: number) => postJson<SeerrRequestInfo>(`api/seerr/request/${id}/retry`),
+  targets: (kind: "movie" | "show") => getOutcome<SeerrTargets>(`api/seerr/targets?kind=${kind}`),
+  test: () => postJson<SeerrStatus>("api/seerr/test"),
   image: (size: string, path: string) => `${import.meta.env.BASE_URL}api/seerr/img/${size}/${path.replace(/^\/+/, "")}`,
 };
