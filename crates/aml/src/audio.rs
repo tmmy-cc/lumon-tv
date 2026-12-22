@@ -729,7 +729,11 @@ impl Api {
     }
 }
 
-/// The values of the Amlogic "IEC958 mode codec" controls.
+/// The values of the Amlogic "IEC958 mode codec" controls, which tell the HDMI transmitter what the stream is. The kernel
+/// (CoreELEC 5.15, read from the box with `amixer cget`) lists them as: 0 Stereo PCM, 1 DTS RAW Mode, 2 Dolby Digital,
+/// 3 DTS, 4 Dolby Digital Plus, 5 DTS-HD, 6 Multi-channel LPCM, 7 Dolby TrueHD, 8 DTS-HD MA, 9 HIGH SR Stereo LPCM,
+/// 10 Dolby Digital(Layout B), 11 One Bit Audio. DTS-HD MA and DTS:X are 8: item 5 is the high-resolution variant, with
+/// which the receiver does not accept the stream.
 fn codec_item(kind: AudioKind) -> u32 {
     match kind {
         AudioKind::Pcm { channels, downmix_stereo, .. } | AudioKind::Decoded { channels, downmix_stereo, .. } => {
@@ -738,7 +742,7 @@ fn codec_item(kind: AudioKind) -> u32 {
         AudioKind::Ac3 { .. } => 2,
         AudioKind::Dts { .. } => 3,
         AudioKind::Eac3 { .. } => 4,
-        AudioKind::DtsHd { .. } => 5,
+        AudioKind::DtsHd { .. } => 8,
         AudioKind::TrueHd { .. } => 7,
     }
 }
@@ -869,6 +873,20 @@ impl Drop for Alsa {
 
 #[cfg(test)]
 mod tests {
+    /// The numbers are the items of the kernel's list of the codec controls on the box (see `codec_item`).
+    #[test]
+    fn the_codec_controls_name_the_format_the_kernel_lists() {
+        assert_eq!(codec_item(AudioKind::Ac3 { sample_rate: 48000 }), 2, "Dolby Digital");
+        assert_eq!(codec_item(AudioKind::Dts { sample_rate: 48000 }), 3, "DTS");
+        assert_eq!(codec_item(AudioKind::Eac3 { sample_rate: 48000 }), 4, "Dolby Digital Plus");
+        assert_eq!(codec_item(AudioKind::TrueHd { sample_rate: 48000 }), 7, "Dolby TrueHD");
+        assert_eq!(codec_item(AudioKind::DtsHd { sample_rate: 48000 }), 8, "DTS-HD MA, not item 5, the high-resolution DTS-HD");
+        // DTS-HD and TrueHD are sent over TDM-B (3), the others over SPDIF-B (1)
+        let source = |kind| route_controls(kind).iter().find(|(name, _)| *name == "HDMITX Audio Source Select").map(|(_, value)| *value);
+        assert_eq!(source(AudioKind::DtsHd { sample_rate: 48000 }), Some(3));
+        assert_eq!(source(AudioKind::Dts { sample_rate: 48000 }), Some(1));
+    }
+
     use super::*;
 
     const AC3: &[u8] = include_bytes!("../tests/tone.ac3");

@@ -19,7 +19,7 @@ DTS-HD MA and DTS:X have a packer (`pack_dtshd`: IEC 61937-5 type 4, a 32768-byt
 
 Before the device opens, the mixer controls are set for the S7D as follows:
 `HDMITX Audio Source Select` (Spdif_b for Dolby Digital, Dolby Digital Plus and DTS; Tdm_B for TrueHD)
-and the codec of `Audio spdif_b format`, `Audio I2S to HDMITX Format` and `Audio spdif format`. The
+and the codec of `Audio spdif_b format`, `Audio I2S to HDMITX Format` and `Audio spdif format` (item 2 Dolby Digital, 3 DTS, 4 Dolby Digital Plus, 7 Dolby TrueHD, 8 DTS-HD MA; item 5 is the high-resolution DTS-HD, which a receiver does not accept for DTS-HD MA). The
 channel status comes from the device name (`AES0=0x06,AES1=0x82,AES2=0x00,AES3=0x02` for 48 kHz,
 `0x0e` for 192 kHz). TrueHD opens `hw:CARD=AMLAUGESOUND,DEV=3` (TDM-B). When the playback ends the controls are set back
 to stereo PCM on Spdif_b.
