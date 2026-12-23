@@ -925,7 +925,9 @@ function Marks({ item }: { item: Item }) {
   return (
     <>
       {detailMarks(item).map((b) =>
-        b === "DOLBY VISION" ? <DolbyVisionLogo key={b} /> : b === "ATMOS" ? <DolbyAtmosLogo key={b} /> : b === "AURO-3D" ? <Auro3dLogo key={b} /> : <span className="badge" key={b}>{b}</span>)}
+        b === "DOLBY VISION" ? <DolbyVisionLogo key={b} /> : b === "ATMOS" ? <DolbyAtmosLogo key={b} /> : b === "AURO-3D" ? <Auro3dLogo key={b} />
+          : b === "DTS" ? <DtsCoreLogo key={b} /> : b === "DTS-HD MA" ? <DtsHdMasterAudioLogo key={b} /> : b === "DTS-HD HRA" ? <DtsHdHighResolutionLogo key={b} /> : b === "DTS:X" ? <DtsXLogo key={b} />
+          : <span className="badge" key={b}>{b}</span>)}
     </>
   );
 }

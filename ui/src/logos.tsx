@@ -67,12 +67,18 @@ export function DtsLogo({ suffix = "" }: { suffix?: string }) {
   );
 }
 
-/** The DTS marks: the official artwork when it is in `public/logos` (`dts.svg`, `dts-hd-ma.svg`, `dts-x.svg`, light lettering for a
- * dark screen), the drawn lettering otherwise. DTS-HD High Resolution has no artwork of its own: it is always the lettering. */
+/** The DTS marks: the official artwork when it is in `public/logos` (`dts.svg`, `dts-x.svg`, `dts-hd-ma.svg` and `dts-hd.svg`, light
+ * lettering for a dark screen), the drawn lettering otherwise. */
 export const DtsCoreLogo = () => <Official name="dts" label="DTS"><DtsLogo /></Official>;
 export const DtsHdMasterAudioLogo = () => <Official name="dts-hd-ma" label="DTS-HD Master Audio"><DtsLogo suffix="-HD MA" /></Official>;
 export const DtsXLogo = () => <Official name="dts-x" label="DTS:X"><DtsLogo suffix=":X" /></Official>;
-export const DtsHdHighResolutionLogo = () => <DtsLogo suffix="-HD HRA" />;
+/** DTS-HD High Resolution has no logo of its own (DTS retired the product-line marks): the DTS-HD mark with a badge. */
+export const DtsHdHighResolutionLogo = () => (
+  <>
+    <Official name="dts-hd" label="DTS-HD"><DtsLogo suffix="-HD" /></Official>
+    <span className="badge">HRA</span>
+  </>
+);
 
 export function HdrLogo({ label }: { label: "HDR10" | "HDR10+" | "HLG" }) {
   const drawn = (

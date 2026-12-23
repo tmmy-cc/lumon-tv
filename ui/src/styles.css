@@ -349,7 +349,9 @@ body { font-family: Inter, sans-serif; color: var(--text); -webkit-font-smoothin
    its second line */
 .brand-img[alt="DTS"], .brand-img[alt="DTS:X"] { height: 34px; width: auto; }
 .brand-img[alt="DTS-HD Master Audio"] { height: 44px; width: auto; }
-.detail .meta.marks .brand-img[alt="DTS"], .detail .meta.marks .brand-img[alt="DTS:X"] { height: 34px; }
+.brand-img[alt="DTS-HD"] { height: 34px; width: auto; }
+.detail .meta.marks .brand-img[alt="DTS"], .detail .meta.marks .brand-img[alt="DTS:X"], .detail .meta.marks .brand-img[alt="DTS-HD"] { height: 34px; }
+.detail .meta.marks .brand-img[alt="DTS-HD Master Audio"] { height: 44px; }
 
 /* a watched title carries a check in the corner of its card */
 .seen { position: absolute; right: 10px; top: 10px; width: 40px; height: 40px; border-radius: 20px; background: rgba(255,255,255,0.9); color: #000; font: 700 24px/40px Inter; text-align: center; }
