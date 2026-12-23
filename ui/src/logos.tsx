@@ -72,12 +72,13 @@ export function DtsLogo({ suffix = "" }: { suffix?: string }) {
 export const DtsCoreLogo = () => <Official name="dts" label="DTS"><DtsLogo /></Official>;
 export const DtsHdMasterAudioLogo = () => <Official name="dts-hd-ma" label="DTS-HD Master Audio"><DtsLogo suffix="-HD MA" /></Official>;
 export const DtsXLogo = () => <Official name="dts-x" label="DTS:X"><DtsLogo suffix=":X" /></Official>;
-/** DTS-HD High Resolution has no logo of its own (DTS retired the product-line marks): the DTS-HD mark with a badge. */
+/** DTS-HD High Resolution Audio: its own artwork when `public/logos/dts-hd-hra.svg` (or `.png`) exists, else the DTS-HD mark with a
+ * badge, because no logo of its own is published any more (DTS retired the product-line marks). */
 export const DtsHdHighResolutionLogo = () => (
-  <>
+  <Official name="dts-hd-hra" label="DTS-HD High Resolution Audio">
     <Official name="dts-hd" label="DTS-HD"><DtsLogo suffix="-HD" /></Official>
     <span className="badge">HRA</span>
-  </>
+  </Official>
 );
 
 export function HdrLogo({ label }: { label: "HDR10" | "HDR10+" | "HLG" }) {
